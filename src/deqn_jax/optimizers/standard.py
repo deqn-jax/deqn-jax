@@ -10,7 +10,7 @@ family owns its own grad-step variant — paired with ``mao.py``,
 ``lbfgs.py``, ``gauss_newton.py``, and ``pcgrad.py``.
 """
 
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Tuple
 
 import equinox as eqx
 import jax
@@ -18,21 +18,28 @@ import jax.numpy as jnp
 import optax
 from jax import Array
 
-from deqn_jax.optimizers._step_common import finalize_step, make_loss_call
+from deqn_jax.optimizers._step_common import (
+    StepCapabilities,
+    StepConfig,
+    finalize_step,
+    make_loss_call,
+)
 from deqn_jax.types import Metrics, ModelSpec, TrainState
 
+CAPABILITIES = StepCapabilities(
+    weights=True,
+    reweighting=True,
+    loss_choice=True,
+    composite=True,
+    aux_terms=True,
+    coverage=True,
+    grad_clip=True,
+    two_stage=True,
+    def_bounds=True,
+)
 
-def make_grad_step_standard(
-    model: ModelSpec,
-    opt: Any,
-    mc_samples: int,
-    quad_nodes: Optional[Array],
-    quad_weights: Optional[Array],
-    loss_reweight: str,
-    reweight_alpha: float,
-    use_target_network: bool,
-    compute_loss_fn: Optional[Callable],
-):
+
+def make_grad_step_standard(model: ModelSpec, opt: Any, cfg: StepConfig):
     """JIT'd: one STANDARD gradient update on an explicit minibatch.
 
     No rollout is run here; the cycle (``training/cycle.py``) supplies the
@@ -42,7 +49,7 @@ def make_grad_step_standard(
     """
     n_eq = len(model.equation_names) if model.equation_names else 1
     loss_call = make_loss_call(
-        model, mc_samples, quad_nodes, quad_weights, compute_loss_fn
+        model, cfg.mc_samples, cfg.quad_nodes, cfg.quad_weights, cfg.compute_loss_fn
     )
 
     @jax.jit
@@ -53,7 +60,7 @@ def make_grad_step_standard(
         shock_scale: Array = jnp.array(1.0),
     ) -> Tuple[TrainState, Metrics]:
         loss_key, new_key = jax.random.split(state.key)
-        target_fn = state.target_params if use_target_network else None
+        target_fn = state.target_params if cfg.use_target_network else None
 
         def loss_fn(params):
             loss, eq_losses = loss_call(
@@ -90,8 +97,8 @@ def make_grad_step_standard(
             loss=loss,
             eq_losses=eq_losses,
             grad_norm=grad_norm,
-            loss_reweight=loss_reweight,
-            reweight_alpha=reweight_alpha,
+            loss_reweight=cfg.loss_reweight,
+            reweight_alpha=cfg.reweight_alpha,
             n_eq=n_eq,
             equation_names=model.equation_names,
         )

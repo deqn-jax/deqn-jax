@@ -19,6 +19,7 @@ import numpy as np
 import optax
 import pytest
 
+from deqn_jax.optimizers._step_common import StepConfig
 from deqn_jax.optimizers.pcgrad import make_grad_step_pcgrad
 from deqn_jax.training.loss import compute_loss
 from deqn_jax.types import ModelSpec, TrainState, make_reweight_state
@@ -118,13 +119,15 @@ def _step_once(model, compute_loss_fn):
     grad_step = make_grad_step_pcgrad(
         model,
         opt,
-        mc_samples=2,
-        quad_nodes=QN,
-        quad_weights=QW,
-        loss_reweight="none",
-        reweight_alpha=0.9,
-        use_target_network=False,
-        compute_loss_fn=compute_loss_fn,
+        StepConfig(
+            mc_samples=2,
+            quad_nodes=QN,
+            quad_weights=QW,
+            loss_reweight="none",
+            reweight_alpha=0.9,
+            use_target_network=False,
+            compute_loss_fn=compute_loss_fn,
+        ),
     )
     new_state, metrics = grad_step(state, BATCH, jnp.array(1.0), jnp.array(1.0))
     return float(new_state.params.a) - A0, metrics
@@ -203,13 +206,15 @@ def test_real_composite_loss_runs_under_pcgrad():
     grad_step = make_grad_step_pcgrad(
         model,
         opt,
-        mc_samples=2,
-        quad_nodes=jnp.array(qn),
-        quad_weights=jnp.array(qw),
-        loss_reweight="none",
-        reweight_alpha=0.9,
-        use_target_network=False,
-        compute_loss_fn=loss_fn,
+        StepConfig(
+            mc_samples=2,
+            quad_nodes=jnp.array(qn),
+            quad_weights=jnp.array(qw),
+            loss_reweight="none",
+            reweight_alpha=0.9,
+            use_target_network=False,
+            compute_loss_fn=loss_fn,
+        ),
     )
     new_state, metrics = grad_step(state, batch, jnp.array(1.0), jnp.array(1.0))
     assert "aux_anchor" in metrics.residuals

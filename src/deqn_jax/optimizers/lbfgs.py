@@ -4,7 +4,7 @@ Thin wrapper around optax.lbfgs() which is a GradientTransformationExtraArgs --
 it needs ``value`` and ``value_fn`` passed to update() for line search.
 """
 
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Tuple
 
 import equinox as eqx
 import jax
@@ -12,9 +12,24 @@ import jax.numpy as jnp
 import optax
 from jax import Array
 
-from deqn_jax.optimizers._step_common import finalize_step, make_loss_call
+from deqn_jax.optimizers._step_common import (
+    StepCapabilities,
+    StepConfig,
+    finalize_step,
+    make_loss_call,
+)
 from deqn_jax.optimizers.registry import OptimizerKind, register_optimizer
 from deqn_jax.types import Metrics, ModelSpec, TrainState
+
+CAPABILITIES = StepCapabilities(
+    weights=True,
+    reweighting=True,
+    loss_choice=True,
+    composite=True,
+    aux_terms=True,
+    two_stage=True,
+    def_bounds=True,
+)
 
 
 @register_optimizer("lbfgs", kind=OptimizerKind.LBFGS)
@@ -25,21 +40,11 @@ def _lbfgs(config):
     )
 
 
-def make_grad_step_lbfgs(
-    model: ModelSpec,
-    opt: Any,
-    mc_samples: int,
-    quad_nodes: Optional[Array],
-    quad_weights: Optional[Array],
-    loss_reweight: str,
-    reweight_alpha: float,
-    use_target_network: bool,
-    compute_loss_fn: Optional[Callable],
-):
+def make_grad_step_lbfgs(model: ModelSpec, opt: Any, cfg: StepConfig):
     """JIT'd: one L-BFGS gradient update on a minibatch (with line search)."""
     n_eq = len(model.equation_names) if model.equation_names else 1
     loss_call = make_loss_call(
-        model, mc_samples, quad_nodes, quad_weights, compute_loss_fn
+        model, cfg.mc_samples, cfg.quad_nodes, cfg.quad_weights, cfg.compute_loss_fn
     )
 
     @jax.jit
@@ -50,7 +55,7 @@ def make_grad_step_lbfgs(
         shock_scale: Array = jnp.array(1.0),
     ) -> Tuple[TrainState, Metrics]:
         loss_key, new_key = jax.random.split(state.key)
-        target_fn = state.target_params if use_target_network else None
+        target_fn = state.target_params if cfg.use_target_network else None
 
         params_arrays = eqx.filter(state.params, eqx.is_array)
         params_static = eqx.filter(state.params, lambda x: not eqx.is_array(x))
@@ -106,8 +111,8 @@ def make_grad_step_lbfgs(
             loss=loss,
             eq_losses=eq_losses,
             grad_norm=grad_norm,
-            loss_reweight=loss_reweight,
-            reweight_alpha=reweight_alpha,
+            loss_reweight=cfg.loss_reweight,
+            reweight_alpha=cfg.reweight_alpha,
             n_eq=n_eq,
             equation_names=model.equation_names,
         )

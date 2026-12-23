@@ -23,14 +23,8 @@ import jax.numpy as jnp
 from jax import Array
 
 from deqn_jax.networks.factory import build_policy_net
-from deqn_jax.optimizers.gauss_newton import make_grad_step_gn as _make_grad_step_gn
-from deqn_jax.optimizers.lbfgs import make_grad_step_lbfgs as _make_grad_step_lbfgs
-from deqn_jax.optimizers.mao import make_grad_step_mao as _make_grad_step_mao
-from deqn_jax.optimizers.pcgrad import make_grad_step_pcgrad as _make_grad_step_pcgrad
+from deqn_jax.optimizers._step_common import StepConfig, step_variant
 from deqn_jax.optimizers.registry import OptimizerKind, create_optimizer
-from deqn_jax.optimizers.standard import (
-    make_grad_step_standard as _make_grad_step_standard,
-)
 from deqn_jax.training.cycle import make_cycle_step as _make_cycle_step
 from deqn_jax.training.cycle import make_rollout_fn as _make_rollout_fn
 from deqn_jax.training.episode import sample_initial_states
@@ -230,68 +224,22 @@ def make_train_step(
         reset_std=reset_std,
     )
 
-    if gradient_surgery == "pcgrad" and kind == OptimizerKind.STANDARD:
-        grad_step = _make_grad_step_pcgrad(
-            model,
-            opt,
-            mc_samples,
-            quad_nodes,
-            quad_weights,
-            loss_reweight,
-            reweight_alpha,
-            use_target_network,
-            compute_loss_fn,
-        )
-    elif kind == OptimizerKind.MAO:
-        grad_step = _make_grad_step_mao(
-            model,
-            opt,
-            mc_samples,
-            quad_nodes,
-            quad_weights,
-            loss_reweight,
-            reweight_alpha,
-            use_target_network,
-            compute_loss_fn,
-            grad_clip,
-        )
-    elif kind == OptimizerKind.LBFGS:
-        grad_step = _make_grad_step_lbfgs(
-            model,
-            opt,
-            mc_samples,
-            quad_nodes,
-            quad_weights,
-            loss_reweight,
-            reweight_alpha,
-            use_target_network,
-            compute_loss_fn,
-        )
-    elif kind == OptimizerKind.GN:
-        grad_step = _make_grad_step_gn(
-            model,
-            opt,
-            mc_samples,
-            batch_size,
-            quad_nodes,
-            quad_weights,
-            loss_reweight,
-            reweight_alpha,
-            use_target_network,
-            compute_loss_fn,
-        )
-    else:
-        grad_step = _make_grad_step_standard(
-            model,
-            opt,
-            mc_samples,
-            quad_nodes,
-            quad_weights,
-            loss_reweight,
-            reweight_alpha,
-            use_target_network,
-            compute_loss_fn,
-        )
+    factory, _ = step_variant(kind, gradient_surgery)
+    grad_step = factory(
+        model,
+        opt,
+        StepConfig(
+            mc_samples=mc_samples,
+            batch_size=batch_size,
+            quad_nodes=quad_nodes,
+            quad_weights=quad_weights,
+            loss_reweight=loss_reweight,
+            reweight_alpha=reweight_alpha,
+            use_target_network=use_target_network,
+            compute_loss_fn=compute_loss_fn,
+            grad_clip=grad_clip,
+        ),
+    )
 
     return _make_cycle_step(
         rollout_fn=rollout_fn,
@@ -392,114 +340,62 @@ def _optimizer_configs(config):
 # train_from_config setup helpers
 # ---------------------------------------------------------------------------
 
-# Step variants that update from the per-equation residual vector (MAO's
-# per-equation Jacobian, the GN family's residual Jacobian) instead of the
-# gradient of the configured scalar loss: anything folded only into that
-# scalar -- loss weights, reweighting, ``aux_`` terms -- never reaches their
-# parameter update. PCGrad surgery on a STANDARD optimizer shares this for
-# everything but the composite aux stack (see ``optimizers/pcgrad.py``).
-_RESIDUAL_VECTOR_KINDS = frozenset({OptimizerKind.MAO, OptimizerKind.GN})
-
-
-def _drops_scalar_only_terms(kind: OptimizerKind, gradient_surgery: str) -> bool:
-    """True when the step variant's update never sees ``aux_`` loss terms."""
-    return kind in _RESIDUAL_VECTOR_KINDS or gradient_surgery == "pcgrad"
-
 
 def _validate_optimizer_options(config, opt_cfg, field: str) -> None:
-    """Reject configured options that ``opt_cfg``'s step variant would drop.
-
-    The variant is the ``OptimizerKind`` the registry returns for the
-    optimizer (``deqn-jax optimizers`` lists each name with its kind),
-    together with ``config.gradient_surgery``. ``field`` names the config
-    field that chose the optimizer, for the error message.
-    """
+    """Reject options that ``opt_cfg``'s step variant declares unsupported."""
     _, kind = create_optimizer(opt_cfg)
-    who = f"{field} '{opt_cfg.name}' ({kind.value} step)"
     pcgrad = config.gradient_surgery == "pcgrad"
+    who = f"{field} '{opt_cfg.name}' ({kind.value} step)"
+    surgery = " + gradient_surgery='pcgrad'" if pcgrad else ""
     hint = "`deqn-jax optimizers` lists each optimizer with its kind"
 
-    # Ordered first because this is the more specific / silent-correctness
-    # class of mistake. LBFGS differentiates the configured loss (the
-    # `make_loss_call` closure built in optimizers/_step_common.py), so a
-    # composite/custom loss genuinely reaches its gradient and line search.
-    # PCGrad × composite is supported since 2026-07-07: the PCGrad step
-    # projects only the per-equation core gradients and adds the exact
-    # auxiliary gradient grad(total) − grad(base) unprojected.
-    if config.loss_type == "composite" and kind in _RESIDUAL_VECTOR_KINDS:
-        raise ValueError(
-            f"loss_type='composite' is not supported with {who}. Composite "
-            "auxiliary losses (anchor, Jacobian, barriers, Newton) would "
-            "appear in logs but not affect parameter updates on this path. "
-            "Use a STANDARD optimizer (with or without "
-            f"gradient_surgery='pcgrad') or an LBFGS one ({hint}), or switch "
-            "to loss_type='mse'."
-        )
-
-    # PCGrad is only wired for the STANDARD grad-step variant (the dispatch
-    # in make_train_step requires kind == STANDARD); with any other optimizer
-    # the setting silently does nothing. Reject unconditionally rather than
-    # only when some other ignored feature happens to be configured too.
     if pcgrad and kind != OptimizerKind.STANDARD:
         raise ValueError(
             f"gradient_surgery='pcgrad' has no effect with {who}: PCGrad is "
-            "only wired for the STANDARD grad-step variant, so the setting "
-            f"would be silently ignored. Use a STANDARD optimizer ({hint}) or "
-            "set gradient_surgery='none'."
+            "only wired for the STANDARD grad-step variant. "
+            f"Use a STANDARD optimizer ({hint}) or set gradient_surgery='none'."
         )
 
-    # grad_clip is chained into the optax pipeline for STANDARD kinds and
-    # forwarded to MAO; the other update paths never apply it. Reject an
-    # explicitly-set value rather than silently dropping it.
-    if opt_cfg.grad_clip is not None and kind not in (
-        OptimizerKind.STANDARD,
-        OptimizerKind.MAO,
+    _, caps = step_variant(kind, config.gradient_surgery)
+
+    if config.loss_type == "composite" and not caps.composite:
+        raise ValueError(
+            f"loss_type='composite' is not supported with {who}. "
+            f"Use a STANDARD optimizer or LBFGS ({hint}), or switch to loss_type='mse'."
+        )
+
+    if opt_cfg.grad_clip is not None and not caps.grad_clip:
+        raise ValueError(
+            f"optimizer.grad_clip is not applied on the {who} update path. "
+            "Remove grad_clip or use a STANDARD optimizer (or MAO)."
+        )
+
+    ignored = []
+    if (
+        not caps.weights
+        and config.loss_weights is not None
+        and len(set(config.loss_weights)) > 1
     ):
+        ignored.append("loss_weights (non-uniform)")
+    if not caps.reweighting and config.loss_reweight != "none":
+        ignored.append(f"loss_reweight='{config.loss_reweight}'")
+    if not caps.loss_choice and config.loss_choice != "mse":
+        ignored.append(f"loss_choice='{config.loss_choice}'")
+    if not caps.aux_terms and config.barrier_weight > 0:
+        ignored.append("barrier_weight>0")
+    if not caps.aux_terms and config.moment_matching.enabled:
+        ignored.append("moment_matching.enabled")
+    if ignored:
         raise ValueError(
-            f"optimizer.grad_clip is not applied on the {who} update path "
-            "(clipping is chained only for STANDARD optimizers and MAO). "
-            "Remove grad_clip or use a STANDARD optimizer."
+            f"{who}{surgery} ignores these configured options on its update path: "
+            f"{', '.join(ignored)}. Use a STANDARD optimizer with "
+            f"gradient_surgery='none' or LBFGS ({hint}), or remove them."
         )
 
-    # Weighting / custom-loss features on a variant whose update only sees
-    # base, UNWEIGHTED MSE residuals (PCGrad differentiates the raw
-    # per-equation vector; MAO passes weights=None; GN builds a raw residual
-    # vector) would appear in logs/config but never affect parameter updates
-    # (audit JAX-SILENT-02/03). LBFGS consumes weights=state.loss_weights,
-    # runs update_reweighting, and differentiates any custom loss fn.
-    if _drops_scalar_only_terms(kind, config.gradient_surgery):
-        ignored = []
-        if config.loss_weights is not None and len(set(config.loss_weights)) > 1:
-            ignored.append("loss_weights (non-uniform)")
-        if config.loss_reweight != "none":
-            ignored.append(f"loss_reweight='{config.loss_reweight}'")
-        if config.loss_choice != "mse":
-            ignored.append(f"loss_choice='{config.loss_choice}'")
-        if config.barrier_weight > 0:
-            ignored.append("barrier_weight>0")
-        if config.moment_matching.enabled:
-            ignored.append("moment_matching.enabled")
-        if ignored:
-            surgery = " + gradient_surgery='pcgrad'" if pcgrad else ""
-            raise ValueError(
-                f"{who}{surgery} ignores these configured options on its "
-                f"update path: {', '.join(ignored)}. They appear in "
-                "logs/config but do NOT affect parameter updates (PCGrad, MAO "
-                "and the GN family update from base, unweighted MSE "
-                "residuals). Use a STANDARD optimizer with "
-                f"gradient_surgery='none' or an LBFGS one ({hint}) to use "
-                "these options, or remove them."
-            )
-
-    # The coverage stress/local pools are folded into the scalar total, which
-    # only the plain STANDARD step differentiates.
-    if config.coverage.enabled and (kind != OptimizerKind.STANDARD or pcgrad):
+    if config.coverage.enabled and not caps.coverage:
         raise ValueError(
-            f"coverage.enabled requires a STANDARD optimizer; {who}"
-            + (" + gradient_surgery='pcgrad'" if pcgrad else "")
-            + " differentiates the per-equation/residual vector, so the "
-            "stress/local pools (folded into the scalar total) would be "
-            f"silently dropped from the gradient ({hint})."
+            f"coverage.enabled requires a STANDARD optimizer; {who}{surgery} "
+            f"does not backprop through coverage pools ({hint})."
         )
 
 
@@ -737,52 +633,29 @@ def _resolve_model_for_training(config) -> Tuple[ModelSpec, int]:
                 "discrete-chain shock models in v1 (Gaussian quadrature only)."
             )
 
-    # GN-family optimizers build their residual vector from equations_fn
-    # averaged over shocks, ignoring a model's two-stage inside_fn/combine_fn
-    # hooks — on a two-stage model they would minimize the biased E[f(r)]
-    # objective (the exact bias the two-stage path exists to remove) while
-    # LOGGING the correct f(E[r]) loss. Reject rather than silently training
-    # the wrong objective. MAO/LBFGS differentiate compute_loss (which takes
-    # the two-stage path) and are fine.
-    for field, opt_cfg in _optimizer_configs(config):
-        if (
-            create_optimizer(opt_cfg)[1] == OptimizerKind.GN
-            and model.combine_fn is not None
-        ):
-            raise ValueError(
-                f"{field} '{opt_cfg.name}' (gn step) is not supported on "
-                f"two-stage model '{model.name}' (combine_fn set): the GN "
-                "residual vector uses equations_fn averaged over shocks, which "
-                "optimizes the biased E[f(r)] objective while the logged loss "
-                "is the correct f(E[r]). Use a STANDARD optimizer, MAO, or LBFGS."
-            )
-
     model = calibrate_model(model, config)
 
-    # Declarative definition_bounds add their soft penalty to the scalar loss
-    # as the ``aux_definition_bounds`` term (training/loss.py). Variants that
-    # update from the per-equation residual vector never see it: the penalty
-    # would be logged but would not move the policy. (state_bounds penalize
-    # the sampled states, which carry no parameter gradient on any variant.)
-    if model.definition_bounds:
-        for field, opt_cfg in _optimizer_configs(config):
-            kind = create_optimizer(opt_cfg)[1]
-            if _drops_scalar_only_terms(kind, config.gradient_surgery):
-                surgery = (
-                    " + gradient_surgery='pcgrad'"
-                    if config.gradient_surgery == "pcgrad"
-                    else ""
-                )
-                raise ValueError(
-                    f"model '{model.name}' declares definition_bounds, whose "
-                    "penalty enters the scalar loss as an aux_ term; "
-                    f"{field} '{opt_cfg.name}' ({kind.value} step){surgery} "
-                    "updates from the per-equation residual vector, so the "
-                    "penalty would be logged but never reach the update. Use a "
-                    "STANDARD optimizer with gradient_surgery='none' or an "
-                    "LBFGS one (`deqn-jax optimizers` lists each optimizer with "
-                    "its kind)."
-                )
+    for field, opt_cfg in _optimizer_configs(config):
+        kind = create_optimizer(opt_cfg)[1]
+        _, caps = step_variant(kind, config.gradient_surgery)
+        surgery = (
+            " + gradient_surgery='pcgrad'"
+            if config.gradient_surgery == "pcgrad"
+            else ""
+        )
+        if model.combine_fn is not None and not caps.two_stage:
+            raise ValueError(
+                f"{field} '{opt_cfg.name}' ({kind.value} step) is not supported on "
+                f"two-stage model '{model.name}' (combine_fn set). "
+                "Use a STANDARD optimizer, MAO, or LBFGS."
+            )
+        if model.definition_bounds and not caps.def_bounds:
+            raise ValueError(
+                f"model '{model.name}' declares definition_bounds; "
+                f"{field} '{opt_cfg.name}' ({kind.value} step){surgery} does not "
+                "apply definition_bounds penalties on its update path. Use a "
+                "STANDARD optimizer with gradient_surgery='none' or LBFGS."
+            )
 
     n_equations = len(model.equation_names) if model.equation_names else 1
 

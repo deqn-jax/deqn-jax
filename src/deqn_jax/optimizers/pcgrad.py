@@ -24,7 +24,7 @@ UNIT loss weights, which the config validator enforces for this combo —
 so the only behavioural delta vs a STANDARD step is the surgery itself.
 """
 
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Tuple
 
 import equinox as eqx
 import jax
@@ -32,27 +32,26 @@ import jax.numpy as jnp
 import optax
 from jax import Array
 
-from deqn_jax.optimizers._step_common import finalize_step, make_loss_call
+from deqn_jax.optimizers._step_common import (
+    StepCapabilities,
+    StepConfig,
+    finalize_step,
+    make_loss_call,
+)
 from deqn_jax.training.loss import eq_losses_to_array
 from deqn_jax.types import Metrics, ModelSpec, TrainState
 
+CAPABILITIES = StepCapabilities(composite=True, grad_clip=True, two_stage=True)
 
-def make_grad_step_pcgrad(
-    model: ModelSpec,
-    opt: Any,
-    mc_samples: int,
-    quad_nodes: Optional[Array],
-    quad_weights: Optional[Array],
-    loss_reweight: str,
-    reweight_alpha: float,
-    use_target_network: bool,
-    compute_loss_fn: Optional[Callable],
-):
+
+def make_grad_step_pcgrad(model: ModelSpec, opt: Any, cfg: StepConfig):
     """JIT'd: one PCGrad gradient update on an explicit minibatch."""
     n_eq = len(model.equation_names) if model.equation_names else 1
-    base_loss_call = make_loss_call(model, mc_samples, quad_nodes, quad_weights)
+    base_loss_call = make_loss_call(
+        model, cfg.mc_samples, cfg.quad_nodes, cfg.quad_weights
+    )
     total_loss_call = make_loss_call(
-        model, mc_samples, quad_nodes, quad_weights, compute_loss_fn
+        model, cfg.mc_samples, cfg.quad_nodes, cfg.quad_weights, cfg.compute_loss_fn
     )
 
     @jax.jit
@@ -63,7 +62,7 @@ def make_grad_step_pcgrad(
         shock_scale: Array = jnp.array(1.0),
     ) -> Tuple[TrainState, Metrics]:
         loss_key, new_key = jax.random.split(state.key)
-        target_fn = state.target_params if use_target_network else None
+        target_fn = state.target_params if cfg.use_target_network else None
 
         def base_call(params):
             return base_loss_call(
@@ -88,7 +87,7 @@ def make_grad_step_pcgrad(
 
         def eq_loss_vector(params):
             _, eq_losses = base_call(params)
-            return eq_losses_to_array(eq_losses)
+            return eq_losses_to_array(eq_losses, model.equation_names)
 
         eq_jac = jax.jacrev(eq_loss_vector)(state.params)
         params_arrays = eqx.filter(state.params, eqx.is_array)
@@ -107,7 +106,7 @@ def make_grad_step_pcgrad(
         coeffs = jnp.where(gram < 0, gram / (norms_sq[None, :] + 1e-8), 0.0)
         coeffs = coeffs.at[jnp.diag_indices(n_eq)].set(0.0)
         projected = flat_eq_grads - coeffs @ flat_eq_grads
-        if compute_loss_fn is None:
+        if cfg.compute_loss_fn is None:
             final_flat_grad = jnp.sum(projected, axis=0)
         else:
             # Aux-compatible surgery: core equations projected at the base
@@ -149,8 +148,8 @@ def make_grad_step_pcgrad(
             loss=loss,
             eq_losses=eq_losses,
             grad_norm=grad_norm,
-            loss_reweight=loss_reweight,
-            reweight_alpha=reweight_alpha,
+            loss_reweight=cfg.loss_reweight,
+            reweight_alpha=cfg.reweight_alpha,
             n_eq=n_eq,
             equation_names=model.equation_names,
         )
