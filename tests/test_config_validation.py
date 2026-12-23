@@ -144,16 +144,20 @@ class TestNetworkConfigValidation:
 
     def test_options_on_a_type_that_owns_none_raise(self):
         with pytest.raises(ValueError, match="silently ignored"):
-            NetworkConfig(type="linear_plus_mlp", options={"bk_pin": True})
+            NetworkConfig(type="linear_plus_mlp", options={"kf_names": ["F_p"]})
 
     def test_disaster_options_are_validated_by_their_owner(self):
         cfg = NetworkConfig(
-            type="disaster_policy_net", options={"bk_pin": True, "kf_names": ["F_p"]}
+            type="disaster_policy_net",
+            bk_pin=True,
+            options={"kf_names": ["F_p"]},
         )
         opts = cfg.typed_options()
-        assert opts.bk_pin and opts.kf_names == ("F_p",) and not opts.use_zlb_feature
-        with pytest.raises(ValueError, match="bk_pinn"):
-            NetworkConfig(type="disaster_policy_net", options={"bk_pinn": True})
+        assert cfg.bk_pin and opts.kf_names == ("F_p",) and not opts.use_zlb_feature
+        with pytest.raises(ValueError, match="bk_pin"):
+            NetworkConfig(type="disaster_policy_net", options={"bk_pin": True})
+        with pytest.raises(ValueError, match="kf_namess"):
+            NetworkConfig(type="disaster_policy_net", options={"kf_namess": ["F_p"]})
 
     def test_set_override_reaches_one_option_and_keeps_the_rest(self):
         base = TrainConfig(
@@ -162,8 +166,19 @@ class TestNetworkConfigValidation:
                 type="disaster_policy_net", options={"use_zlb_feature": True}
             ),
         )
-        cfg = base.with_overrides({"network.options.bk_pin": "true"})
-        assert cfg.network.options == {"use_zlb_feature": True, "bk_pin": True}
+        cfg = base.with_overrides({"network.options.zlb_feature_kind": "kink"})
+        assert cfg.network.options == {
+            "use_zlb_feature": True,
+            "zlb_feature_kind": "kink",
+        }
+
+    def test_bk_pin_supported_on_linear_plus_mlp_and_rejected_on_mlp(self):
+        cfg = NetworkConfig(type="linear_plus_mlp", bk_pin=True)
+        assert cfg.bk_pin is True
+        with pytest.raises(ValueError, match="silently ignored"):
+            NetworkConfig(type="mlp", bk_pin=True)
+        with pytest.raises(ValueError, match="silently ignored"):
+            NetworkConfig(type="lstm", bk_pin=True)
 
     @pytest.mark.parametrize(
         "kwargs",
@@ -173,9 +188,10 @@ class TestNetworkConfigValidation:
             {"type": "linear_plus_mlp", "activations": ("tanh", "relu")},
             {"type": "mlp", "history_len": 4},
             {"type": "mlp", "init_scale": 0.1},
+            {"type": "mlp", "bk_pin": True},
             {"type": "lstm", "output_links": ("linear",)},
             {"type": "rss_market_clearing_net", "activation": "relu"},
-            {"type": "mlp", "options": {"bk_pin": True}},
+            {"type": "mlp", "options": {"use_zlb_feature": True}},
         ],
     )
     def test_field_the_network_type_does_not_read_raises(self, kwargs):
