@@ -151,6 +151,19 @@ def test_disaster_branches_inactive_and_active():
     assert branches[1] == (pytest.approx(0.05), {"d_disaster": 1.0})
 
 
+def test_disaster_risk_is_never_dropped_silently():
+    model = load_model("disaster")
+    model = model._replace(constants={**model.constants, "p_disaster": 0.05})
+    step = model.step_fn
+
+    wrapped = model._replace(step_fn=lambda *args, **kwargs: step(*args, **kwargs))
+    assert disaster_branches(wrapped) == disaster_branches(model)
+
+    blind = model._replace(step_fn=lambda s, p, shock, c: step(s, p, shock, c))
+    with pytest.raises(ValueError, match="p_disaster=0.05"):
+        disaster_branches(blind)
+
+
 # ---------------------------------------------------------------------------
 # 2. expected_residuals integration rules & decomposition
 # ---------------------------------------------------------------------------

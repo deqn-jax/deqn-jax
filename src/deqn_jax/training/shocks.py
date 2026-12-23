@@ -40,30 +40,36 @@ def has_discrete_chain(model) -> bool:
 
 
 def step_accepts_disaster(step_fn: Callable) -> bool:
-    """Does ``step_fn`` accept a ``d_disaster`` kwarg?
+    """Does ``step_fn`` accept a ``d_disaster`` kwarg, by name or via ``**kwargs``?
 
     Inspected from the function signature. Safe to call at setup time
     (outside JIT); returns a plain Python bool that becomes a
     compile-time constant when used inside a JIT-compiled function.
     """
     try:
-        return "d_disaster" in inspect.signature(step_fn).parameters
+        parameters = inspect.signature(step_fn).parameters
     except (ValueError, TypeError):
         return False
+    return "d_disaster" in parameters or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()
+    )
 
 
 def disaster_branches(model) -> Tuple[Tuple[float, Dict[str, Any]], ...]:
     """Discrete disaster mixture branches as ``(probability, step_kwargs)`` pairs.
 
-    Returns ``((1.0, {}),)`` when the model has no active disaster risk
-    (``step_fn`` does not accept ``d_disaster`` or ``p_disaster <= 0``), and
+    Returns ``((1.0, {}),)`` when ``p_disaster <= 0``, and
     ``((1.0 - p, {"d_disaster": 0.0}), (p, {"d_disaster": 1.0}))`` when active.
+    Raises when the risk is positive but ``step_fn`` cannot take the branch.
     """
-    if not step_accepts_disaster(model.step_fn):
-        return ((1.0, {}),)
     p = float((model.constants or {}).get("p_disaster", 0.0))
     if p <= 0.0:
         return ((1.0, {}),)
+    if not step_accepts_disaster(model.step_fn):
+        raise ValueError(
+            f"model {model.name!r} has p_disaster={p} but its step_fn takes no "
+            "d_disaster argument, so the risk would be dropped from the expectation"
+        )
     return (
         (1.0 - p, {"d_disaster": 0.0}),
         (p, {"d_disaster": 1.0}),
