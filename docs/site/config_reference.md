@@ -37,8 +37,8 @@ Top-level training configuration.
 | `warm_start_linearize` | `bool` | `False` | With `warm_start=True`, fit the network to the Blanchard-Kahn linear policy (from linearizing the model around SS) at sampled states near SS instead of to the constant SS policy. Rejected at setup for sequence networks. |
 | `warm_start_dynare` | `Union[str, None]` | `None` | With `warm_start=True`, directory holding Dynare's `dynare_ghx.csv` and `dynare_ghu.csv`; the network is fitted (with Adam) to the Dynare first-order policy instead. Takes precedence over `warm_start_linearize`. Rejected at setup for sequence networks. Rare. |
 | `loss_weights` | `Union[list[float], None]` | `None` | Manual per-equation weight vector of length `n_equations`. Default None = uniform weight 1.0. |
-| `loss_reweight` | `str` | `'none'` | Adaptive reweighting: `none` (default), `lr_annealing` (inverse-EMA), `relobralo` (softmax of loss ratios). |
-| `reweight_alpha` | `float` | `0.9` | For `lr_annealing`: EMA decay of the per-equation losses (higher = slower adaptation). For `relobralo`: weight on the balancing term built from the ratio to the previous step's losses, against the ratio to the first step's losses. |
+| `loss_reweight` | `str` | `'none'` | Adaptive reweighting: `none` (default), `lr_annealing` (gradient-norm balancing; STANDARD optimizers only), `relobralo` (relative loss balancing with random lookback). |
+| `reweight_alpha` | `float` | `0.9` | EMA weight on historical weights for `lr_annealing` and `relobralo` (higher = slower adaptation). |
 | `log_every` | `int` | `100` | Episodes between console / TensorBoard scalar logs and cycle_hook invocations. |
 | `verbose` | `bool` | `True` | If False, suppress console output (the CLI `-q` flag sets this). |
 | `fp64` | `bool` | `False` | Enable JAX x64 mode for higher numerical precision. Applied at `train_from_config` entry. |
@@ -81,7 +81,7 @@ Optimizer choice and hyperparameters; nested under ``optimizer:`` in YAML.
 |---|---|---|---|
 | `name` | `str` | `'adam'` | Optimizer name. Options: `adam`, `sgd`, `adamw`, `lion`, `muon`, `ngd`, `shampoo`, `lbfgs`, `mao`, `gn`, `ign`, `lm`. |
 | `learning_rate` | `float` | `0.001` | Peak learning rate (or constant LR when `lr_schedule='constant'`). |
-| `grad_clip` | `Union[float, None]` | `None` | Global-norm clipping threshold. None disables. Chained before the update for STANDARD optimizers; MAO clips the norm of its update (Adam-normalized and already scaled by `learning_rate`) instead. Rejected for `lbfgs`, `gn`, `ign` and `lm`, whose update paths do not apply it. |
+| `grad_clip` | `Union[float, None]` | `None` | Global-norm clipping threshold. None disables. Chained before the update for STANDARD optimizers; MAO clips each equation's gradient independently before updating its moments. Rejected for `lbfgs`, `gn`, `ign` and `lm`, whose update paths do not apply it. |
 | `beta1` | `float` | `0.9` | Adam / MAO first-moment decay. |
 | `beta2` | `float` | `0.999` | Adam / MAO second-moment decay. |
 | `epsilon` | `float` | `1e-08` | Adam / MAO numerical floor. |
@@ -94,7 +94,7 @@ Optimizer choice and hyperparameters; nested under ``optimizer:`` in YAML.
 | `cg_tol` | `float` | `1e-06` | Implicit Gauss-Newton relative conjugate-gradient residual tolerance. |
 | `lr_schedule` | `str` | `'constant'` | LR schedule: `constant` or `cosine`. |
 | `lr_warmup` | `int` | `0` | With `lr_schedule='cosine'`: episodes of linear warmup from 0 to `learning_rate`, counted inside the schedule's `episodes` horizon. Ignored by `constant`. |
-| `weight_decay` | `float` | `0.0` | Decoupled weight decay for `adamw`. At 0.0, `adamw` is `adam`. Not read by any other optimizer; note that `lion` applies optax's own default decay (1e-3) whatever this field says. |
+| `weight_decay` | `float` | `0.0` | Decoupled weight decay for `adamw` and `lion`. At 0.0, `adamw` is `adam` and `lion` applies no decay. Not read by other optimizers. |
 | `lr_min_factor` | `float` | `0.0` | Minimum LR as a fraction of peak (cosine floor). |
 
 ## `NetworkConfig`

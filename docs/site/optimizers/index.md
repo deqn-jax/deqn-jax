@@ -66,12 +66,12 @@ uv run deqn-jax optimizers   # the 12 registered optimizers, live
     | `adam` | STANDARD | **validated** | **The default.** Start here; only move if it stalls. |
     | `sgd` | STANDARD | baseline | Plain gradient descent at the configured learning rate. Useful as a reference point for the others. |
     | `adamw` | STANDARD | baseline | Adam with decoupled weight decay set by `optimizer.weight_decay`. At `weight_decay: 0.0` it is `adam`. |
-    | `lion` | STANDARD | baseline | Sign-based update with momentum (Chen et al., 2023). Usually needs a smaller learning rate than `adam`. |
+    | `lion` | STANDARD | baseline | Sign-based update with momentum (Chen et al., 2023) and decoupled weight decay set by `optimizer.weight_decay` (0.0 disables decay). Usually needs a smaller learning rate than `adam`. |
     | `gn` | GN | Newton-style *(exp.)* | Dense Gauss–Newton (H&asymp;J&#7488;J). Quadratic convergence *near* a solution — a polish step. The estimation solver you know, on residuals. |
     | `lm` | GN | Newton-style *(exp.)* | Levenberg–Marquardt: damped Gauss–Newton, the robust GN member. |
     | `ign` | GN | Newton-style *(exp.)* | Matrix-free implicit Gauss–Newton: solves `(J&#7488;J + &lambda;I)&delta; = -J&#7488;r` by conjugate gradients on JVP/VJP products — GN without forming the dense Jacobian. |
     | `lbfgs` | LBFGS | Newton-style *(exp.)* | Quasi-Newton with line search; also the **steady-state warm-start engine**. |
-    | `mao` | MAO | multi-eq *(exp.)* | **Multi-equation models.** A separate Adam moment per equation, so a loud equation can't drown a quiet one — built for the 11-equation disaster system. |
+    | `mao` | MAO | multi-eq *(exp.)* | **Multi-equation models.** A separate Adam moment per equation, so a loud equation can't drown a quiet one — built for the 11-equation disaster system. With `optimizer.grad_clip`, clips each equation's gradient independently before updating its moments. |
     | `muon` | STANDARD | DL — skip | Newton–Schulz orthogonalized updates. Deep-learning optimizer; you won't need it. |
     | `ngd` | STANDARD | DL — skip | Diagonal-Fisher natural gradient. Deep-learning optimizer; you won't need it. |
     | `shampoo` | STANDARD | DL — skip | Kronecker-factored second-order. Deep-learning optimizer; you won't need it. |
@@ -87,7 +87,7 @@ uv run deqn-jax optimizers   # the 12 registered optimizers, live
     gradient_surgery: pcgrad
     ```
 
-    Per-equation gradients are computed and conflicting ones projected off each other before summing. Reach for it on multi-equation models where equations pull the policy in competing directions — the same problem `mao` addresses, attacked at the gradient rather than the moment. Currently compatible only with STANDARD-variant optimizers. (experimental)
+    Per-equation gradients are computed, conflicting components are projected off each other (exact zero-norm mask), and the projected gradients are averaged across equations to match `compute_loss`'s mean-over-equations scale. Reach for it on multi-equation models where equations pull the policy in competing directions — the same problem `mao` addresses, attacked at the gradient rather than the moment. Currently compatible only with STANDARD-variant optimizers and unit `loss_weights`. (experimental)
 
 ??? abstract "The five train-step variants — why the table has a 'Variant' column"
     The optimizer's variant determines how gradients are formed inside the single JIT'd train step, dispatched once at construction time. Four of the five are selected by the optimizer's registered kind; the fifth (PCGRAD) is selected by the `gradient_surgery` flag.

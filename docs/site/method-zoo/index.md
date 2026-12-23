@@ -154,7 +154,7 @@ packaged API.
     | Optimizer | Variant | Status | When to reach for it |
     |---|---|---|---|
     | `adam` | STANDARD | validated | **The default.** Start here; only move if it stalls. |
-    | `sgd`, `adamw`, `lion` | STANDARD | baseline | Plain gradient descent, Adam with decoupled weight decay, sign-based momentum -- reference points for the others. |
+    | `sgd`, `adamw`, `lion` | STANDARD | baseline | Plain gradient descent, Adam with decoupled weight decay, and sign-based momentum with decoupled weight decay (`optimizer.weight_decay`) -- reference points for the others. |
     | `muon` | STANDARD | experimental | Newton-Schulz orthogonalized updates. (DL optimizer -- see footnote.) |
     | `ngd` | STANDARD | experimental | Diagonal-Fisher natural gradient. (DL optimizer -- see footnote.) |
     | `shampoo` | STANDARD | experimental | Kronecker-factored second-order. (DL optimizer -- see footnote.) |
@@ -165,9 +165,11 @@ packaged API.
     | `lm` | GN | experimental | Levenberg-Marquardt: damped Gauss-Newton, the robust GN member. |
 
     **Gradient surgery (orthogonal to the choice above).** PCGrad projects
-    conflicting per-equation gradients off each other before summing. It wraps any
-    STANDARD optimizer: `gradient_surgery: pcgrad` (experimental). Reach for it on
-    multi-equation models where equations pull the policy in competing directions.
+    conflicting per-equation gradients off each other before averaging across
+    equations (matching `compute_loss`'s mean scale). It wraps any STANDARD
+    optimizer with unit `loss_weights`: `gradient_surgery: pcgrad` (experimental).
+    Reach for it on multi-equation models where equations pull the policy in
+    competing directions.
 
     > ML &harr; econ: "optimizer" is just *how you solve for the approximation's
     > coefficients* -- the inner solve of a projection method. Adam is the
@@ -226,7 +228,9 @@ packaged API.
     terms -- solved globally, no special-casing the optimizer or the loss.
     **Two-stage / nested expectation** (when a model defines
     `combine_fn`/`inside_fn`) is wired automatically (experimental). **Adaptive
-    reweighting** (`lr_annealing`, `relobralo`) balances multi-equation losses;
+    reweighting** balances multi-equation losses: `lr_annealing` balances
+    per-equation gradient magnitudes (STANDARD optimizers only) and `relobralo`
+    uses relative loss ratios with stochastic lookback (incompatible with `aio`);
     any term keyed with an `aux_` prefix is excluded from reweighting and gradient
     surgery by construction.
 

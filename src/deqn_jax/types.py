@@ -243,7 +243,7 @@ class ReweightState(NamedTuple):
     per-equation loss history for dynamic weight adjustment.
 
     Attributes:
-        running_ema: EMA of per-equation losses (for lr_annealing)
+        running_ema: EMA of per-equation weights (for lr_annealing and relobralo)
         prev_losses: Previous step losses (for relobralo)
         init_losses: First step losses (for relobralo)
         initialized: Whether init_losses has been set

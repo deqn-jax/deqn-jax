@@ -58,6 +58,26 @@ in any minor version bump.
 
 ### Changed
 
+- First-order optimizers and adaptive loss reweighting:
+  - PCGrad (`gradient_surgery: pcgrad`) removes the `+1e-8` denominator bias
+    with an exact zero-norm mask, averages projected gradients across equations
+    on both bare-MSE and composite loss paths, and eliminates redundant
+    forward/backward passes.
+  - Setup rejects any non-unit `loss_weights` (including uniform non-unit and
+    all-zero vectors) on PCGrad and MAO instead of silently ignoring them.
+  - `lion` forwards `optimizer.weight_decay` (at default `0.0`, no decay is
+    applied; pass `weight_decay: 1e-3` to reproduce optax's previous default).
+  - MAO with `optimizer.grad_clip` clips each equation's gradient independently
+    by global L2 norm before updating its per-equation moments rather than
+    clipping the post-Adam update.
+  - `loss_reweight: relobralo` implements Bischof & Kraus (2021) with EMA over
+    historical weights, Bernoulli stochastic lookback, and per-equation
+    scale-invariant ratios (preserving `TrainState.reweight_state`'s pytree);
+    setup rejects `loss_reweight: relobralo` with `loss_choice: aio`.
+  - `loss_reweight: lr_annealing` implements gradient-based balancing (Wang,
+    Teng & Perdikaris, 2021) over per-equation mean absolute gradients on
+    STANDARD optimizers and is rejected at setup for step variants without
+    per-equation gradients (such as `lbfgs`).
 - Module layout: `deqn_jax.irf` → `deqn_jax.evaluate.irf` (IRFs) with
   `load_policy_from_checkpoint` in `deqn_jax.training.checkpointing`;
   `deqn_jax.dynare_io` → `deqn_jax.evaluate.dynare_io`; `deqn_jax.metrics` →

@@ -79,8 +79,7 @@ def test_anchors_and_pin_survive_decaying_optimizer(pinned, opt_name):
     np.testing.assert_allclose(np.asarray(J_trained), np.asarray(J_net), atol=1e-9)
 
 
-# ``lion`` decays at optax's default rate; ``config.weight_decay`` is not passed.
-@pytest.mark.parametrize("opt_name, rate", [("adamw", WD), ("lion", 1e-3)])
+@pytest.mark.parametrize("opt_name, rate", [("adamw", WD), ("lion", WD)])
 def test_weight_decay_still_shrinks_the_mlp(pinned, opt_name, rate):
     # Zero gradient: the update is pure decay, w <- w (1 - lr rate) per step.
     _, net = pinned
