@@ -288,7 +288,31 @@ def test_discrete_chain_checkpoint_save_load_verify(tmp_path, monkeypatch):
     )
 
     loaded_net, _ = load_policy_from_checkpoint(str(ckpt_path))
+    changed = model._replace(transition_matrix=jnp.array([[0.9, 0.1], [0.2, 0.8]]))
+    monkeypatch.setattr("deqn_jax.models.load_model", lambda name: changed)
+    with pytest.raises(ValueError, match="transition_matrix"):
+        load_policy_from_checkpoint(str(ckpt_path))
     probe_s = jnp.asarray(record["probe"]["states"])
     np.testing.assert_allclose(
         jax.vmap(loaded_net)(probe_s), jax.vmap(state.params)(probe_s), rtol=1e-12
     )
+
+
+def test_discrete_report_skips_continuous_irf(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from deqn_jax.evaluate import report
+
+    model = _make_chain_model(np.array([[0.7, 0.3], [0.4, 0.6]]))
+    check = SimpleNamespace(solved=True, gates=[], errors=jnp.zeros((2, 1)))
+    for name in (
+        "plot_equation_errors",
+        "plot_against_exact",
+        "plot_policies_on_path",
+        "plot_simulated_states",
+    ):
+        monkeypatch.setattr(report, name, lambda *a: None)
+    path = report.write_report(tmp_path, check, lambda s: s, model)
+    assert "discrete" in path.read_text().lower()
+    assert "impulse response" in path.read_text().lower()
+    assert not (tmp_path / "figures" / "irf.png").exists()

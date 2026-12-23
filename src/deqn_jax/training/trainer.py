@@ -122,6 +122,8 @@ def _run_training_loop(
         shock_scale = _episode_shock_scale(config, ep_num)
 
         state, metrics = runtime.train_step(state, lr_scale, shock_scale)
+        # Recovery restores optimizer/parameters, not the outer schedule's clock.
+        state = state._replace(episode=ep_num)
         episodes_run += 1
         last_metrics = metrics
         state = _maybe_update_target(config, state, ep_num, use_target)

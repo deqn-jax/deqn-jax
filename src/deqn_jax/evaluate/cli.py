@@ -20,6 +20,7 @@ from deqn_jax.evaluate.dynare import (
     compare_to_dynare_moments,
     print_dynare_comparison,
 )
+from deqn_jax.training.checkpoint_record import read_checkpoint_config, record_path
 from deqn_jax.training.checkpointing import load_policy_from_checkpoint
 
 
@@ -30,10 +31,27 @@ def run_evaluate_cli(args):
     ckpt_dir = Path(args.checkpoint).parent
     config_path = args.config or str(ckpt_dir / "config.yaml")
     cfg = {}
-    if Path(config_path).exists():
-        with open(config_path) as f:
-            cfg = yaml.safe_load(f) or {}
+    if record_path(args.checkpoint).exists() or Path(config_path).exists():
+        cfg, _ = read_checkpoint_config(args.checkpoint, config_path)
     resolve_runtime(cfg)
+    # Policy reconstruction stays bound to the record. Only integration settings
+    # are explicitly overridable for this evaluation.
+    if args.config:
+        with open(args.config) as f:
+            override = yaml.safe_load(f) or {}
+        cfg = {
+            **cfg,
+            **{
+                k: override[k]
+                for k in ("expectation_type", "n_quadrature_points")
+                if k in override
+            },
+        }
+        print(
+            f"Evaluation integration override: {args.config} "
+            f"(expectation_type={cfg.get('expectation_type', 'mc')}, "
+            f"n_quadrature_points={cfg.get('n_quadrature_points')})"
+        )
 
     print(f"Loading checkpoint: {args.checkpoint}")
     policy_net, model = load_policy_from_checkpoint(
@@ -59,6 +77,7 @@ def run_evaluate_cli(args):
         print("\n  FATAL: Simulation produced NaN. Cannot continue evaluation.")
         sys.exit(1)
 
+    burn_in = min(500, max(0, args.periods // 5))
     print(f"\n[2/4] Euler equation errors ({args.periods} periods)...")
     ee_result = euler_equation_errors(
         policy_net,
@@ -66,16 +85,20 @@ def run_evaluate_cli(args):
         n_periods=args.periods,
         seed=args.seed,
         conditional_expectation=True,
+        burn_in=burn_in,
         **expectation_kwargs,
     )
     print_euler_errors(ee_result, label=label)
 
-    print("[3/4] Market clearing...")
+    print(
+        f"[3/4] Market clearing (single draws; burn-in={burn_in}, same as Euler table)..."
+    )
     mc = market_clearing_errors(
         policy_net,
         model,
         n_periods=args.periods,
         seed=args.seed,
+        burn_in=burn_in,
         **expectation_kwargs,
     )
     if "error" not in mc:

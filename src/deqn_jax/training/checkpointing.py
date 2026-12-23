@@ -53,8 +53,10 @@ def _save_snapshot(path, state, config, episode, model=None):
         from deqn_jax.training.validate import calibrate_model
 
         model = calibrate_model(load_model(config.model), config)
+    # The explicitly named snapshot episode is also the serialized resume clock.
+    state = state._replace(episode=int(episode))
     with jax.default_matmul_precision("highest"):
-        record = make_record(state, config, model, episode)
+        record = make_record(state, config, model, int(state.episode))
     # Stage both files in the target dir so errors leave any prior snapshot intact.
     with tempfile.TemporaryDirectory(dir=Path(path).parent) as temp:
         staged = Path(temp) / "state.eqx"
@@ -189,9 +191,7 @@ def final_save_best_fallback(
     fallback_state = nan.last_good_state if nan.last_good_state is not None else state
     finite_losses = [v for v in history.get("loss", []) if math.isfinite(v)]
     fallback_loss = min(finite_losses) if finite_losses else float("nan")
-    fallback_episode = (
-        nan.last_good_episode if nan.last_good_state is not None else config.episodes
-    )
+    fallback_episode = int(fallback_state.episode)
     save_best_checkpoint(
         fallback_state,
         config.checkpoint_dir,
@@ -261,6 +261,9 @@ def _load_checkpoint(checkpoint_path, cfg, record, *, allow_mismatch, policy_onl
 
         precision_context = enable_x64(use_x64)
     with precision_context, jax.default_matmul_precision("highest"):
+        from deqn_jax.models.folder import register_checkpoint_model
+
+        register_checkpoint_model(checkpoint_path, config.model)
         template, _, _, model = build_state_from_config(
             config, checkpoint_episode=episode
         )
@@ -277,9 +280,17 @@ def _load_checkpoint(checkpoint_path, cfg, record, *, allow_mismatch, policy_onl
                     f"Checkpoint {checkpoint_path} policy leaves do not fit its "
                     f"network/precision template: {err}"
                 ) from err
-            state = template._replace(params=params)
+            state = template._replace(params=params, episode=episode)
         else:
+            from deqn_jax.training.checkpoint_record import check_resume_training_state
+
+            check_resume_training_state(config, record, checkpoint_path)
             state = resume_from(template, checkpoint_path)
+            if record is not None and int(state.episode) != episode:
+                raise CheckpointMismatchError(
+                    f"Checkpoint {checkpoint_path}: state episode {int(state.episode)} "
+                    f"differs from record episode {episode}; cannot safely resume"
+                )
         verify_record(
             state, model, record, checkpoint_path, allow_mismatch=allow_mismatch
         )

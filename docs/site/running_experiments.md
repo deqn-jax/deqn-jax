@@ -177,13 +177,15 @@ copy, not the authoritative record for every later save.
 
 Every saved `.eqx` has a sibling `<filename>.eqx.json`. Keep the pair together.
 The JSON contains the **full config at that save**, effective dtype, package
-version, resolved model constants, bounds/input normalization, and a probe:
+version, resolved model constants, the discrete-chain transition matrix (when
+present), bounds/input normalization, and a probe:
 16 stored states in the model's initialization region (contracted toward its
 steady state), policy outputs, zero-shock next states, and residuals by equation
 name. Sequence policies use constant history windows at current and next states.
 This checks reconstruction, **not** whether the policy solves the model.
 
-Loading uses the sidecar config even if `--config` names another file. A second
+Policy reconstruction uses the sidecar config even if `--config` names another
+file; evaluation integration can be explicitly overridden as described below. A second
 run's config therefore cannot relabel an earlier checkpoint. Snapshot names still
 have their usual overwrite semantics: use separate directories to retain runs
 with the same episode numbers or their best snapshots. Writes stage both files
@@ -221,6 +223,16 @@ batch, **PRNG key**, counters, loss weights, reweighting statistics, history,
 replay buffer, and target params when enabled. The template uses the optimizer
 active at the saved episode, including a post-switch best snapshot.
 
+The episode in the record, serialized state, and resume start is the same outer
+loop episode. NaN rollback restores parameters and optimizer state without
+rewinding that clock; the next retained update is labeled by its outer episode.
+A fallback snapshot uses its actual state's episode, not the requested run limit.
+`switch_episode: 0` is refused; use `1` to switch at the first episode.
+Resume refuses a state/record episode disagreement rather than guessing the
+optimizer phase. It also refuses a `training_state_version` newer than this code.
+Legacy `network.options.bk_pin` is migrated when loading saved records or when
+using `--config` with `--resume`; fresh configs must use `network.bk_pin`.
+
 Allowed changes:
 - **Episodes, learning rate, LR schedule, optimizer settings** (including explicit
   optimizer switches). Changed optimizer settings re-initialize optimizer state
@@ -243,7 +255,22 @@ uv run deqn-jax evaluate runs/brock_mirman/checkpoint_best.eqx
 uv run deqn-jax irf runs/brock_mirman/checkpoint_best.eqx --shock eps_z --horizon 40
 ```
 
-Evaluation's conditional residuals use the same expectation operator as training.
+Evaluation defaults to the **checkpoint record's integration settings**, not
+the directory's first `config.yaml` (that file is only a legacy fallback).
+`evaluate --config other.yaml` explicitly overrides `expectation_type` and
+`n_quadrature_points` supplied in that file and prints the override; it does not
+change the recorded policy or model calibration. The Euler table prints the
+actual integration rule and total node count, including any fallback: `mc` uses
+Gauss–Hermite for evaluation, and oversized Gauss–Hermite grids use monomial
+quadrature. Discrete chains use exact enumeration. Market clearing uses single
+draws with the same burn-in as the Euler table: `min(500, periods // 5)`.
+
+Both `evaluate` and `irf` register a folder run's frozen
+`runs/NN/model.py` beside its `checkpoints/`, so they work in a fresh process
+without importing the live model folder. `verify` still checks discrete-chain
+runs, but skips the continuous-shock impulse-response figure and explains why
+in the report.
+
 The Python diagnostic also offers single-draw rows; its output names the measure.
 Residual units come from the model, not an automatic relative-error conversion.
 The memoryless diagnostics refuse sequence policies.

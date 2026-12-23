@@ -184,7 +184,9 @@ def test_nan_rollback_and_checkpoint_reject_nonfinite_params_with_finite_loss(tm
     nan = _NanRollback(enabled=True, last_good_state=good_state, last_good_episode=1)
     rolled, action = _handle_nan(cfg, bad_state, nan, ep_num=2, loss_val=0.1)
     assert action == "rollback"
-    assert rolled is good_state
+    assert rolled.params is good_state.params
+    assert rolled.opt_state is good_state.opt_state
+    assert int(rolled.episode) == 2
     assert nan.count == 1
 
     # Without a last_good_state: maybe_checkpoint must NOT accept NaN params as last_good.

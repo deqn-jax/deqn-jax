@@ -271,6 +271,8 @@ def build_state_from_config(
 
     if isinstance(config, dict):
         config = TrainConfig.from_dict(config)
+    if config.switch_optimizer and config.switch_episode == 0:
+        raise ValueError("switch_episode must be at least 1 (the first episode)")
     if model is None:
         model = calibrate_model(load_model(config.model), config)
     if key is None:
