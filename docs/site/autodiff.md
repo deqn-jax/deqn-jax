@@ -9,12 +9,12 @@ This document sketches how that path fits into DEQN-JAX today and where it's hea
 For a representative-agent problem with capital `K` as the intertemporal state, the minimal input is one function:
 
 ```python
-def period_return(K, K_next, z, constants):
+def period_return(K, K_next, z, policy, constants):
     """Pi(K_t, K_{t+1}, z_t) = u(C_t)."""
     alpha, delta, gamma = constants["alpha"], constants["delta"], constants["gamma"]
-    Z = jnp.exp(z)
+    Z = jnp.exp(z[0])
     y = Z * K ** alpha
-    c = y - (K_next - (1 - delta) * K)          # budget constraint baked in
+    c = jnp.maximum(y - (K_next - (1 - delta) * K), 1e-6)  # budget + safety floor
     return jnp.log(c) if gamma == 1.0 else (c ** (1 - gamma) - 1) / (1 - gamma)
 ```
 
@@ -27,9 +27,9 @@ Differentiating `Π(K, K', z) = u(C(K, K', z))` via `jax.grad`:
 - `∂Π/∂K_{t+1}` evaluated at `(K_t, K_{t+1}, z_t)` — the cost today of investing one more unit.
 - `∂Π/∂K_t` evaluated at `(K_{t+1}, K_{t+2}, z_{t+1})` — the marginal benefit tomorrow of having that unit.
 
-The Euler condition is their sum (in expectation over `z_{t+1}`): `0 = ∂Π/∂K_{t+1} + β·E[∂Π/∂K_t]`. That's the residual the trainer gets. `K_{t+2}` is reconstructed from `next_state + next_policy` using the model's own capital-accumulation law — the one place the dynamics reappear inside the residual.
+The Euler condition is their sum (in expectation over `z_{t+1}`): `0 = ∂Π/∂K_{t+1} + β·E[∂Π/∂K_t]`. The helper returns the negative of that sum as its raw residual. `K_{t+2}` is reconstructed from `next_state + next_policy` using the model's own capital-accumulation law — the one place the dynamics reappear inside the residual.
 
-Check: with log utility + Cobb-Douglas production, this simplifies algebraically to `-u'(C_t) + β · u'(C_{t+1})·(1 + r_{t+1} − δ)`, which is the hand-derived form up to sign. The autodiff variant passes a parity test against `brock_mirman`'s hand-derived residuals to float32 noise on a random batch of policy-consistent transitions.
+Check: with log utility + Cobb-Douglas production, this simplifies algebraically to `u'(C_t) - β · u'(C_{t+1})·(1 + r_{t+1} − δ)`, the raw hand-derived Euler residual away from the safety floor. The autodiff variant passes a parity test against `brock_mirman`'s hand-derived residuals to float32 noise on a random batch of policy-consistent transitions.
 
 ## What exists
 
@@ -37,11 +37,11 @@ Check: with log utility + Cobb-Douglas production, this simplifies algebraically
 - `residuals_from_lagrangian` in `deqn_jax.training.lagrangian` adds constraints with multipliers, Fischer–Burmeister residuals for inequality constraints and prices taken as given. The model `olg_analytic_6_autodiff` uses it.
 - Tests: `tests/test_autodiff_equations.py`, `tests/test_autodiff_multi_agent.py`, `tests/test_lagrangian_autodiff.py`, `tests/test_olg_analytic_6_autodiff.py`.
 
-## Where Claude fits in
+## Where automation fits in
 
-Simon's framing: researcher writes down the Lagrangian in something close to paper notation, Claude (or any LLM) transcribes it into the framework's `period_return` + state schema + dynamics. The mechanical part — autodiff FOCs, neural architecture search, loss reweighting, curriculum — is then framework work with no per-paper plumbing.
+A researcher writes down the Lagrangian in something close to paper notation; an external transcription tool maps it into the framework's `period_return` + state schema + dynamics. Autodiff FOCs, configurable networks, loss reweighting and curriculum are framework work; the economic transcription still needs independent checks.
 
-Concretely: a Claude-authored `bring_your_own_paper` tool would need
+Concretely: a prospective paper-transcription tool would need
 
 - a parse of the problem statement (state variables, controls, objective, constraints),
 - translation into `period_return_fn` + `step_fn` + variable/shock schema,

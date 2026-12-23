@@ -148,9 +148,9 @@ def test_train_step_feeds_per_equation_gradients_of_the_base_loss(lr_scale):
     """
     from deqn_jax.config import OptimizerConfig
     from deqn_jax.models import load_model
+    from deqn_jax.training.assemble import create_train_state
     from deqn_jax.training.episode import sample_initial_states
     from deqn_jax.training.loss import compute_loss, eq_losses_to_array
-    from deqn_jax.training.trainer import create_train_state
 
     model = load_model("bm_labor")  # two equations: euler, labor_foc
     n_eq = len(model.equation_names)

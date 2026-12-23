@@ -1,12 +1,10 @@
 """Tests for DisasterPolicyNet — disaster-specific shape priors.
 
-DisasterPolicyNet wraps the generic LinearPlusMLP residual ansatz with three
+DisasterPolicyNet wraps the generic LinearPlusMLP residual ansatz with two
 disaster-specific encodings:
 
   - K/F gauge mask: zero MLP delta at named auxiliary outputs (F_p, K_p, F_w, K_w).
   - ELB feature augmentation: prepend (R_lag − R_lb), raw or kink form.
-  - Investment-bracket reparam (`reparam_q_as_m`): treat q output as
-    M = q · 𝓑(x), recover q = M/𝓑(x) post-MLP.
 
 Properties pinned here:
   1. Default kf_indices=()  → pure residual ansatz, no masking.
@@ -20,8 +18,6 @@ Properties pinned here:
   4. Invalid kf_names raises ValueError.
   5. ``zlb_feature_kind ∈ {"raw", "kink"}`` agree above and at the floor;
      diverge below the floor (synthetic states only).
-  6. ``reparam_q_as_m=True`` produces q > 0 by construction; turning it on
-     vs off changes the q output but leaves SS policy exact.
 """
 
 from __future__ import annotations
@@ -310,106 +306,3 @@ def test_zlb_kink_feature_is_zero_below_floor():
         jnp.max(jnp.abs(kink_net(state_below) - kink_net(state_at_floor)))
     )
     assert kink_diff < raw_diff
-
-
-# ---------------------------------------------------------------------------
-# Investment-bracket reparameterization (§3.3): output M = q · 𝓑(x); recover q
-# ---------------------------------------------------------------------------
-
-
-def test_qm_reparam_off_by_default():
-    """Without explicit reparam_q_as_m, the flag is off."""
-    net = _build(kf_names=KF_NAMES)
-    assert net.q_as_m is None
-
-
-def test_qm_reparam_factory_resolves_indices():
-    """When on, factory resolves q/i indices and kappa/mu_z_ss from model."""
-    model = load_model("disaster")
-    net = create_disaster_policy_net(
-        model,
-        hidden_sizes=(8,),
-        activation="tanh",
-        reparam_q_as_m=True,
-        key=jr.PRNGKey(0),
-    )
-    assert net.q_as_m is not None
-    pn = list(model.policy_names)
-    sn = list(model.state_names)
-    assert net.q_as_m.q_idx == pn.index("q")
-    assert net.q_as_m.i_idx == pn.index("i")
-    assert net.q_as_m.i_lag_idx == sn.index("i_lag")
-    assert net.q_as_m.mu_z_idx == sn.index("mu_z")
-    assert net.q_as_m.kappa == float(model.constants["kappa"])
-    assert net.q_as_m.mu_z_ss == float(model.constants["mu_z_ss"])
-
-
-def test_qm_reparam_exact_bk_at_ss():
-    """At SS with init_scale=0, qm-reparam policy still equals BK exactly.
-
-    At SS, x_ss = µ_z_ss so 𝓑(x_ss) = 1 ⇒ M_BK = q_BK. Recovery: q = M/1 = q_BK.
-    """
-    model = load_model("disaster")
-    net = create_disaster_policy_net(
-        model,
-        hidden_sizes=(8,),
-        activation="tanh",
-        init_scale=0.0,
-        reparam_q_as_m=True,
-        key=jr.PRNGKey(0),
-    )
-    ss_state, ss_policy = model.steady_state_fn(model.constants)
-    out = net(ss_state)
-    assert float(jnp.max(jnp.abs(out - ss_policy))) < 1e-10
-
-
-def test_qm_reparam_q_positive_under_perturbation():
-    """With reparam on, q stays > 0 even when raw policy outputs are perturbed.
-
-    Without reparam, a sufficiently large negative δ at the q slot can drive q
-    negative (clipped by policy_lower). With reparam, q = M/𝓑(x) inherits its
-    sign from M (always positive after softplus-equivalent training); 𝓑(x)
-    is floored at 1e-3 in the recovery step, so q > 0 is guaranteed before
-    clipping.
-    """
-    model = load_model("disaster")
-    net = create_disaster_policy_net(
-        model,
-        hidden_sizes=(8,),
-        activation="tanh",
-        init_scale=1.0,
-        reparam_q_as_m=True,
-        key=jr.PRNGKey(11),
-    )
-    # Perturb final layer to give the network non-trivial output.
-    last = net.mlp.layers[-1]
-    new_w = last.weight + 0.5 * jr.normal(jr.PRNGKey(12), last.weight.shape)
-    new_b = last.bias + 0.5 * jr.normal(jr.PRNGKey(13), last.bias.shape)
-    new_last = eqx.tree_at(lambda l: (l.weight, l.bias), last, (new_w, new_b))
-    perturbed = eqx.tree_at(lambda m: m.layers[-1], net.mlp, new_last)
-    net = eqx.tree_at(lambda n: n.mlp, net, perturbed)
-
-    ss_state, _ = model.steady_state_fn(model.constants)
-    states = ss_state[None, :] + 0.02 * jr.normal(
-        jr.PRNGKey(99), (32, ss_state.shape[0])
-    )
-    out = net(states)
-    q_idx = list(model.policy_names).index("q")
-    q_vals = out[:, q_idx]
-    assert bool(jnp.all(q_vals > 0)), f"q went non-positive: min={float(q_vals.min())}"
-
-
-def test_qm_reparam_requires_kappa():
-    """If kappa is missing or zero, factory raises informative error."""
-    model = load_model("disaster")
-    bad_constants = dict(model.constants)
-    bad_constants["kappa"] = 0.0
-    bad_model = model._replace(constants=bad_constants)
-    with pytest.raises(ValueError, match="kappa"):
-        create_disaster_policy_net(
-            bad_model,
-            hidden_sizes=(8,),
-            activation="tanh",
-            reparam_q_as_m=True,
-            key=jr.PRNGKey(0),
-        )

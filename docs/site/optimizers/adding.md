@@ -4,7 +4,9 @@
 2. Either return an `optax.GradientTransformation` or implement a
    custom class with `.init(params)` and `.update(...)` methods.
 3. Register with `@register_optimizer("name", kind=OptimizerKind.STANDARD)`.
-4. Import in `src/deqn_jax/optimizers/__init__.py` so registration runs.
+4. Wire built-in factories into `src/deqn_jax/optimizers/registry.py` and the
+   accepted names in `src/deqn_jax/config/optimizer.py`; import optional
+   implementations inside the selected factory, not at package import time.
 
 ```python
 import optax
@@ -20,15 +22,20 @@ def your_opt_factory(config):
 
 ## OptimizerKind
 
+PCGrad is gradient surgery on a STANDARD optimizer, not an enum member.
+
 Choose the right kind for your optimizer's signature. Add a new kind
 only if you genuinely need a new train-step variant.
 
-| Kind     | Train-step signature                                            |
+| Kind / step | Train-step signature                                            |
 |----------|------------------------------------------------------------------|
 | STANDARD | `opt.update(grads, opt_state, params)`                          |
-| PCGRAD   | per-equation grads → projection → `opt.update(grads, ...)`      |
+| PCGRAD (surgery, not a kind) | per-equation grads → projection → `opt.update(grads, ...)`      |
 | MAO      | per-equation Jacobian → `opt.update(eq_jac, opt_state, params)` |
 | LBFGS    | `opt.update(grads, opt_state, params, value=v, value_fn=f)`     |
 | GN       | residual Jacobian → custom step                                 |
 
-See `optimizers/registry.py` for the `make_train_step` dispatch.
+See `src/deqn_jax/optimizers/_step_common.py` for step dispatch and
+`StepCapabilities`. The factories take a `StepConfig`; declare only features
+the update consumes so setup can refuse unsupported options. Training assembly
+lives in `src/deqn_jax/training/assemble.py`.

@@ -4,8 +4,7 @@ The small, Python-side (non-JIT) controllers that ``_run_training_loop``
 orchestrates each episode -- mid-training optimizer switch, LR / curriculum
 scaling, target-network update, NaN rollback, and early stop -- plus the three
 mutable runtime-state dataclasses they read/write. Kept out of trainer.py so
-the orchestrator body reads as the algorithm in order; trainer.py re-imports
-these under the same names.
+the orchestrator body reads as the algorithm in order.
 """
 
 import math

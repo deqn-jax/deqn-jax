@@ -4,9 +4,8 @@
 lstm / transformer) inline and the model-specific types (disaster_policy_net,
 rss_market_clearing_net) via a lazy import. It is the ONE place
 a ``NetworkConfig`` is turned into a module — checkpoint loaders must rebuild
-their template through it with the full config (static fields such as the
-disaster network's ``bk_pin`` change the forward graph and are not repaired
-by leaf deserialization).
+their template through it with the full config (static fields such as
+``bk_pin`` change the forward graph and are not repaired by leaf deserialization).
 
 Each branch passes on the fields ``NetworkConfig.FIELDS_READ`` lists for its
 type and no others; ``NetworkConfig`` rejects any other field set away from
@@ -49,6 +48,7 @@ def build_policy_net(model: ModelSpec, net_key, hidden_sizes, network_config):
     num_heads = 4
     n_layers = 2
     init_scale = 0.0
+    bk_pin = False
     output_links = None
     input_scale_mode = "ss"
     if network_config is not None:
@@ -61,6 +61,7 @@ def build_policy_net(model: ModelSpec, net_key, hidden_sizes, network_config):
         num_heads = network_config.num_heads
         n_layers = network_config.n_layers
         init_scale = network_config.init_scale
+        bk_pin = network_config.bk_pin
         # output_links: explicit YAML setting wins, then
         # model.default_output_links, then None (the residual networks
         # default to all-linear, legacy behavior).
@@ -146,6 +147,7 @@ def build_policy_net(model: ModelSpec, net_key, hidden_sizes, network_config):
             input_shift=input_shift,
             input_scale=input_scale,
             output_links=output_links,
+            bk_pin=bk_pin,
             key=net_key,
         )
     elif net_type == "disaster_policy_net":
@@ -161,6 +163,7 @@ def build_policy_net(model: ModelSpec, net_key, hidden_sizes, network_config):
             init_scale=init_scale,
             input_shift=input_shift,
             input_scale=input_scale,
+            bk_pin=bk_pin,
             **network_config.typed_options().model_dump(),
             output_links=output_links,
             key=net_key,

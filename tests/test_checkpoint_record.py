@@ -53,7 +53,7 @@ def snapshot(tmp_path, cfg=None, episode=2, best=False):
     "kind", ["mlp", "linear_plus_mlp", "disaster_policy_net", "lstm"]
 )
 def test_probe_round_trip(tmp_path, kind):
-    opts = {"options": {"bk_pin": True}} if kind == "disaster_policy_net" else {}
+    opts = {"bk_pin": True} if kind == "disaster_policy_net" else {}
     if kind == "lstm":
         opts["history_len"] = 3
     cfg = config(
@@ -251,3 +251,50 @@ def test_shipped_configs_have_known_constants():
         cfg = TrainConfig.from_yaml(str(path))
         model = load_model(cfg.model)
         assert set(cfg.constants or {}) <= set(model.constants), str(path)
+
+
+def test_legacy_saved_options_bk_pin_migrates_on_checkpoint_load(tmp_path):
+    """Saved checkpoints carrying network.options.bk_pin load via explicit
+    migration, while fresh configs reject network.options.bk_pin."""
+    from deqn_jax.training.checkpoint_record import migrate_saved_config
+
+    cfg = config(
+        tmp_path,
+        model="disaster",
+        network=NetworkConfig(
+            type="disaster_policy_net",
+            hidden_sizes=(8,),
+            bk_pin=True,
+            options={"kf_names": ()},
+        ),
+    )
+    path, state, _ = snapshot(tmp_path, cfg)
+
+    # Rewrite sidecar record to the pre-5a layout (bk_pin inside options + inert reparam).
+    rec_file = record_path(path)
+    rec = json.loads(rec_file.read_text())
+    rec["config"]["network"].pop("bk_pin")
+    rec["config"]["network"]["options"]["bk_pin"] = True
+    rec["config"]["network"]["options"]["reparam_q_as_m"] = False
+    rec_file.write_text(json.dumps(rec))
+
+    # Fresh TrainConfig.from_dict rejects the unmigrated dict (no schema alias).
+    with pytest.raises(ValueError, match="bk_pin"):
+        TrainConfig.from_dict(rec["config"])
+
+    # Checkpoint loader migrates the saved config and passes probe verification.
+    loaded, model = load_policy_from_checkpoint(str(path))
+    assert loaded.bk_pin is True
+    ss, _ = model.steady_state_fn(model.constants)
+    s_off = jnp.asarray(ss) * 1.03
+    np.testing.assert_array_equal(
+        np.asarray(loaded(s_off)), np.asarray(state.params(s_off))
+    )
+
+    # Conflicting bk_pin or enabled removed reparam flag must fail loudly.
+    with pytest.raises(ValueError, match="conflicting"):
+        migrate_saved_config(
+            {"network": {"bk_pin": False, "options": {"bk_pin": True}}}
+        )
+    with pytest.raises(ValueError, match="reparam_q_as_m"):
+        migrate_saved_config({"network": {"options": {"reparam_q_as_m": True}}})

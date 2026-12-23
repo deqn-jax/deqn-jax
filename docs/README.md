@@ -1,12 +1,8 @@
-# docs
+# Documentation
 
-Three kinds of documentation live here, each for a different reader.
+- `site/`: public MkDocs site, tutorials and source-rendered API reference.
+- `dev/`: the maintainer's research and certification records.
+- `superpowers/`: development design drafts and implementation plans.
 
-| Folder | Reader | What it is |
-|---|---|---|
-| `site/` | contributors and users who need the details | the engineering site (mkdocs): installation, the model contract, networks, optimizers, the API reference |
-| `dev/` | the maintainer and coding agents | the research record: the certification report, the program chronicle, the library review, the disaster model's specification, errata and LaTeX source (`dev/disaster/`), past audits (`dev/audits/`) |
-| `superpowers/` | coding agents | design drafts and implementation plans written during agent sessions |
-
-`composite_loss.md` and `figures/` are sources the engineering site includes.
-Agents start from `AGENTS.md` at the repository root, not from here.
+Build with `uv run --extra docs mkdocs build --strict`.
+See [the public overview](site/index.md) or [contributing](../CONTRIBUTING.md).

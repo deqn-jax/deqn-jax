@@ -26,25 +26,9 @@ from deqn_jax.networks.factory import build_policy_net
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 ZLB = {"use_zlb_feature": True}
-QM = {"reparam_q_as_m": True}
-PI = {"reparam_pi_as_kp_inner": True}
-WT = {"reparam_wtilda_as_kw_inner": True}
 
 CONSTANTS_NEEDED = [
     (ZLB, "R_lb"),
-    (QM, "kappa"),
-    (QM, "mu_z_ss"),
-    (PI, "xi_p"),
-    (PI, "lambda_f"),
-    (PI, "iota"),
-    (PI, "pi_ss"),
-    (WT, "xi_w"),
-    (WT, "lambda_w"),
-    (WT, "sigma_L"),
-    (WT, "iota_w"),
-    (WT, "psi_L"),
-    (WT, "pi_ss"),
-    (WT, "mu_z_ss"),
 ]
 
 

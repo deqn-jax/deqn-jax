@@ -19,8 +19,8 @@ from deqn_jax.config import NetworkConfig, OptimizerConfig
 from deqn_jax.models import load_model
 from deqn_jax.models.disaster.network import create_disaster_policy_net
 from deqn_jax.optimizers.registry import create_optimizer
+from deqn_jax.training.assemble import create_train_state
 from deqn_jax.training.checkpointing import load_policy_from_checkpoint
-from deqn_jax.training.trainer import create_train_state
 
 ANCHORS = ("P", "ss_state", "ss_policy")
 LR = 1e-2
@@ -93,9 +93,7 @@ def test_weight_decay_still_shrinks_the_mlp(pinned, opt_name, rate):
 def test_checkpoint_round_trip(tmp_path):
     model = load_model("disaster")
     opt_cfg = OptimizerConfig(name="adamw", learning_rate=LR, weight_decay=WD)
-    net_cfg = NetworkConfig(
-        type="disaster_policy_net", hidden_sizes=[16], options={"bk_pin": True}
-    )
+    net_cfg = NetworkConfig(type="disaster_policy_net", hidden_sizes=[16], bk_pin=True)
     state, _, _ = create_train_state(
         model,
         jax.random.PRNGKey(0),
