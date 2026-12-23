@@ -164,7 +164,20 @@ def load_config(
     Priority: overrides (--set) > cli_kwargs > YAML > defaults
     """
     if config_path:
-        config = TrainConfig.from_yaml(config_path)
+        import yaml
+
+        with open(config_path) as stream:
+            data = yaml.safe_load(stream) or {}
+        resume = cli_kwargs.get("resume") or (
+            data.get("resume") if isinstance(data, dict) else None
+        )
+        if overrides and "resume" in overrides:
+            resume = _infer_type(overrides["resume"])
+        if resume:
+            from deqn_jax.training.checkpoint_record import migrate_saved_config
+
+            data = migrate_saved_config(data)
+        config = TrainConfig.from_dict(data)
     else:
         config = TrainConfig()
 

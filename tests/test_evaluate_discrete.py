@@ -141,6 +141,21 @@ def test_euler_equation_errors_discrete_zero_at_optimum():
 # ---------------------------------------------------------------------------
 
 
+def test_market_clearing_uses_single_draws_not_chain_expectations():
+    from deqn_jax.evaluate.diagnostics import market_clearing_errors
+
+    model = _make_chain_model(np.full((2, 2), 0.5))._replace(
+        equations_fn=lambda s, p, ns, np_, c: {"resource": ns[:, 1] - 0.5},
+        equation_names=("resource",),
+    )
+    policy = _ExactPolicy()
+    integrated = euler_equation_errors(policy, model, n_periods=20, seed=0)
+    assert float(jnp.max(jnp.abs(integrated["residuals"]))) == 0
+    assert integrated["integration_rule"] == "discrete, nodes=2"
+    draws = market_clearing_errors(policy, model, n_periods=20, seed=0)
+    assert draws["mean_abs"] == 0.5
+
+
 def test_run_irf_refuses_discrete_chain_models():
     Π = np.array([[0.7, 0.3], [0.4, 0.6]])
     model = _make_chain_model(Π)

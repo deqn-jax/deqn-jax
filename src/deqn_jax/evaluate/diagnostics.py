@@ -31,14 +31,18 @@ def _sim_seed_state(model, key):
 
 
 def _evaluator_quadrature(expectation_type, n_shocks, nodes_per_dim):
-    """Deterministic ``(nodes, weights)`` for evaluation; non-quadrature types default to Gauss-Hermite, falling back to monomial if the GH grid cap trips."""
+    """Return nodes, weights and the actual rule label; MC maps to GH, oversized GH grids to monomial."""
     if expectation_type not in QUADRATURE_EXPECTATION_TYPES:
         expectation_type = "gauss_hermite"
     quadrature = build_quadrature(expectation_type, n_shocks, nodes_per_dim)
     if quadrature is None:
-        quadrature = build_quadrature("monomial", n_shocks, nodes_per_dim)
+        expectation_type = "monomial"
+        quadrature = build_quadrature(expectation_type, n_shocks, nodes_per_dim)
     qn, qw = quadrature
-    return jnp.asarray(qn), jnp.asarray(qw)
+    rule = f"{expectation_type}, nodes={len(qw)}"
+    if expectation_type == "gauss_hermite":
+        rule += f" ({nodes_per_dim} per dimension)"
+    return jnp.asarray(qn), jnp.asarray(qw), rule
 
 
 def euler_equation_errors(
@@ -50,6 +54,7 @@ def euler_equation_errors(
     expectation_type: str = "gauss_hermite",
     n_quadrature_points: Optional[int] = None,
     conditional_expectation: bool = False,
+    single_draw: bool = False,
 ) -> Dict[str, Any]:
     """Simulate a path and score Euler residuals (Azinovic et al. 2022).
 
@@ -57,9 +62,12 @@ def euler_equation_errors(
     models delegate to ``training.loss.expected_residuals`` using
     ``expectation_type`` (``mc`` maps to Gauss-Hermite; default nodes per dim:
     16 for 1D, else 3 for two-stage and 5 for conditional expectation).
+    ``single_draw=True`` bypasses expectation integration (used for market
+    clearing), including for two-stage and discrete-chain models.
     Sequence networks raise. ``burn_in=None`` defaults to ``min(500, n_periods // 5)``.
 
-    Returns ``{"residuals": [T, n_eq], "equation_names": [...], "states": [T, n_states], "measure": str}``.
+    Returns residuals ``[T, n_eq]``, equation names, states ``[T, n_states]``,
+    measure, the actual integration rule (or None), and effective burn-in.
     """
     reject_sequence_policy(policy_net, "euler_equation_errors")
 
@@ -76,14 +84,16 @@ def euler_equation_errors(
 
     eq_names = list(model.equation_names) if model.equation_names else []
     has_disaster = len(disaster_branches(model)) > 1
-    use_discrete = has_discrete_chain(model)
+    use_discrete = has_discrete_chain(model) and not single_draw
     use_two_stage = (
-        not use_discrete
+        not single_draw
+        and not use_discrete
         and model.inside_fn is not None
         and model.combine_fn is not None
     )
     use_conditional = (
         conditional_expectation
+        and not single_draw
         and (n_shocks > 0 or has_disaster)
         and not use_discrete
         and not use_two_stage
@@ -91,11 +101,12 @@ def euler_equation_errors(
     use_expectation = use_discrete or use_two_stage or use_conditional
 
     qn, qw = None, None
+    rule = None
     if (use_two_stage or use_conditional) and n_shocks > 0:
         nodes_per_dim = n_quadrature_points
         if nodes_per_dim is None:
             nodes_per_dim = 16 if n_shocks == 1 else (3 if use_two_stage else 5)
-        qn, qw = _evaluator_quadrature(expectation_type, n_shocks, nodes_per_dim)
+        qn, qw, rule = _evaluator_quadrature(expectation_type, n_shocks, nodes_per_dim)
 
     def _batched_policy(s):
         return _eval_policy(policy_net, s)
@@ -130,9 +141,15 @@ def euler_equation_errors(
             step_kwargs = {"d_disaster": d_disaster} if has_disaster else {}
             next_state = model.step_fn(state, policy, shock, constants, **step_kwargs)
             next_policy = _batched_policy(next_state)
-            residuals = model.equations_fn(
-                state, policy, next_state, next_policy, constants
-            )
+            if model.inside_fn is not None and model.combine_fn is not None:
+                inside = model.inside_fn(
+                    state, policy, next_state, next_policy, constants
+                )
+                residuals = model.combine_fn(state, policy, inside, constants)
+            else:
+                residuals = model.equations_fn(
+                    state, policy, next_state, next_policy, constants
+                )
             row = jnp.stack(
                 [
                     residuals[name][0] if residuals[name].ndim > 0 else residuals[name]
@@ -141,6 +158,12 @@ def euler_equation_errors(
             )
             return next_state, row, state[0]
 
+    if use_discrete:
+        rule = f"discrete, nodes={jnp.asarray(model.transition_matrix).shape[0]}"
+    elif use_expectation and rule is None and has_disaster:
+        rule = f"disaster branches, nodes={len(disaster_branches(model))}"
+    if rule is not None and has_disaster and n_shocks > 0 and not use_discrete:
+        rule += f"; {len(disaster_branches(model))} disaster branches"
     if use_expectation and n_shocks == 0 and has_disaster:
         measure = "exact conditional expectation over disaster branches"
     elif use_two_stage:
@@ -179,6 +202,8 @@ def euler_equation_errors(
         "equation_names": eq_names,
         "states": jnp.stack(all_states),
         "measure": measure,
+        "integration_rule": rule,
+        "burn_in": burn_in,
     }
 
 
@@ -194,6 +219,10 @@ def print_euler_errors(result: Dict, label: str = ""):
         header += f" — {label}"
     print(f"\n{header}")
     print(f"Measure (basis of the grade): {result['measure']}")
+    if result.get("integration_rule"):
+        print(f"Integration rule: {result['integration_rule']}")
+    if "burn_in" in result:
+        print(f"Burn-in: {result['burn_in']}")
     print("=" * 100)
     print(
         f"{'Equation':>30s}  {'Mean':>7s}  {'p50':>7s}  {'p95':>7s}  {'p99':>7s}  {'p99.9':>7s}  {'Max':>7s}  {'Grade':>12s}"
@@ -252,11 +281,11 @@ def market_clearing_errors(
     model,
     n_periods: int = 10_000,
     seed: int = 123,
-    burn_in: int = 500,
+    burn_in: Optional[int] = None,
     expectation_type: str = "gauss_hermite",
     n_quadrature_points: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Summarize the first equation whose name contains ``"resource"`` along a simulated path (or ``{"error": ...}``)."""
+    """Summarize the first ``"resource"`` equation on single draws, with Euler's default burn-in (or return ``{"error": ...}``)."""
     result = euler_equation_errors(
         policy_net,
         model,
@@ -265,6 +294,7 @@ def market_clearing_errors(
         burn_in,
         expectation_type=expectation_type,
         n_quadrature_points=n_quadrature_points,
+        single_draw=True,
     )
     residuals = result["residuals"]
     eq_names = result["equation_names"]

@@ -44,6 +44,15 @@ def _affected_training_state_options(saved_config, episode=None) -> list[str]:
 
 def check_resume_training_state(saved_config, record, checkpoint_path) -> None:
     """Refuse resuming when a saved run used state whose meaning changed."""
+    if (
+        record is not None
+        and record.get("training_state_version", 1) > TRAINING_STATE_VERSION
+    ):
+        raise ValueError(
+            f"Cannot resume {checkpoint_path}: training_state_version="
+            f"{record['training_state_version']} is newer than current "
+            f"{TRAINING_STATE_VERSION}; update deqn-jax"
+        )
     episode = record["episode"] if record is not None else None
     affected = _affected_training_state_options(saved_config, episode)
     if not affected:
@@ -253,6 +262,11 @@ def make_record(state, config, model, episode):
         "package_version": __version__,
         "episode": episode,
         "constants": {k: np.asarray(v).tolist() for k, v in model.constants.items()},
+        "transition_matrix": (
+            np.asarray(model.transition_matrix).tolist()
+            if model.transition_matrix is not None
+            else None
+        ),
         "policy_fields": policy_fields(state.params),
         "probe": probe,
     }
@@ -295,6 +309,15 @@ def verify_record(state, model, record, checkpoint_path, *, allow_mismatch=False
     differences = _differences(
         record["constants"], model.constants, "constants", tolerance
     )
+    if "transition_matrix" in record:
+        saved_matrix = record["transition_matrix"]
+        current_matrix = model.transition_matrix
+        if (saved_matrix is None) != (current_matrix is None):
+            differences.append("transition_matrix presence differs")
+        elif saved_matrix is not None:
+            differences += _differences(
+                saved_matrix, current_matrix, "transition_matrix", tolerance
+            )
     differences += _differences(
         record["policy_fields"],
         policy_fields(state.params),

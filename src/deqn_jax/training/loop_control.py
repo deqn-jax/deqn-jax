@@ -79,7 +79,7 @@ def _maybe_switch_optimizer(
     switch_cfg = switch_optimizer_config(config)
     new_opt, new_kind = build_optimizer(switch_cfg, n_equations)
     new_opt_state = new_opt.init(eqx.filter(state.params, eqx.is_array))
-    state = state._replace(opt_state=new_opt_state)
+    state = state._replace(opt_state=new_opt_state, episode=ep_num)
 
     runtime.opt = new_opt
     runtime.kind = new_kind
@@ -89,7 +89,7 @@ def _maybe_switch_optimizer(
     if nan is not None:
         if _params_are_finite(state.params):
             nan.last_good_state = state
-            nan.last_good_episode = ep_num - 1
+            nan.last_good_episode = ep_num
         else:
             nan.last_good_state = None
     if config.verbose:
@@ -183,7 +183,7 @@ def _handle_nan(
                 f"reducing LR to {effective_lr:.1e} "
                 f"(rollback {nan.count}/{nan.max_rollbacks})"
             )
-        return nan.last_good_state, "rollback"
+        return nan.last_good_state._replace(episode=ep_num), "rollback"
     if nan.count >= nan.max_rollbacks:
         if config.verbose:
             print(

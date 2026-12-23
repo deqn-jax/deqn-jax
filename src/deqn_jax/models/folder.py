@@ -53,6 +53,18 @@ def load_model_file(source: Path, name: str) -> tuple[ModelSpec, ModuleType]:
     return model, module
 
 
+def register_checkpoint_model(checkpoint: str | Path, name: str) -> None:
+    """Register a folder run's frozen model, never the live parent folder.
+
+    Folder checkpoints live at ``runs/NN/checkpoints/*.eqx``. Prefer the
+    snapshot even when this name already exists in the process registry.
+    Built-in checkpoints have no adjacent frozen model and need no action.
+    """
+    run = Path(checkpoint).resolve().parent.parent
+    if (run / "model.py").is_file():
+        load_model_file(run, name)
+
+
 def load_exact_policy(source: Path) -> Optional[Callable]:
     """``exact_policy(state, constants)`` from ``source/exact.py``, or None."""
     path = Path(source) / "exact.py"

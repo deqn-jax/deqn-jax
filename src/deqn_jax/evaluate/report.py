@@ -32,6 +32,7 @@ from deqn_jax.training.checkpointing import (  # noqa: E402
     best_checkpoint_path,
     load_policy_from_checkpoint,
 )
+from deqn_jax.training.shocks import has_discrete_chain  # noqa: E402
 
 CSS = """body{font-family:-apple-system,Helvetica,Arial,sans-serif;max-width:1100px;
 margin:2em auto;padding:0 1em;color:#222;line-height:1.45}
@@ -73,9 +74,11 @@ def _loss_figure(run: Path):
 
 
 def _irf_figure(net, model):
-    if model.steady_state_fn is None or not model.n_shocks:
+    if has_discrete_chain(model) or model.steady_state_fn is None or not model.n_shocks:
         return None
-    shocks = list(model.shock_names) or [f"shock_{i}" for i in range(model.n_shocks)]
+    shocks = list(model.shock_names or ()) or [
+        f"shock_{i}" for i in range(model.n_shocks)
+    ]
     irfs = {s: run_irf(net, model, s, shock_size=1.0, horizon=40) for s in shocks}
     variables = (list(model.state_names) + list(model.policy_names))[:6]
     return plot_irf_grid(
@@ -142,15 +145,22 @@ def write_report(run: Path, check: SolutionCheck, net, model) -> Path:
         (_loss_figure(run), "training", "A falling loss is necessary, not sufficient."),
     ]
     body = "".join(_embed(f, figs / f"{name}.png", cap) for f, name, cap in pictures)
+    if has_discrete_chain(model):
+        body += "<p>Impulse response figure skipped: continuous-shock impulse responses are not defined for a discrete Markov chain.</p>"
     model_md = run / "model.md"
     text = model_md.read_text() if model_md.exists() else "(no model.md)"
     title = f"{run.parent.parent.name}, run {run.name}"
+    integration = (
+        "exact enumeration of the discrete chain"
+        if has_discrete_chain(model)
+        else "quadrature"
+    )
     page = (
         f'<!doctype html><meta charset="utf-8"><title>{html.escape(title)}</title>'
         f"<style>{CSS}</style><h1>{html.escape(title)}</h1>{verdict}"
         f"<p>The same fixed checks for every model: the equilibrium conditions on a "
         f"{check.errors.shape[0]:,}-period simulation, with next period's expectation computed "
-        f"by quadrature.</p><table><tr><th></th><th>Check</th><th>Value</th>"
+        f"by {integration}.</p><table><tr><th></th><th>Check</th><th>Value</th>"
         f"<th>What it means</th></tr>{rows}</table>{body}"
         f"<h2>The model as given</h2><pre>{html.escape(text)}</pre>"
     )

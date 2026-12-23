@@ -291,6 +291,17 @@ def test_legacy_saved_options_bk_pin_migrates_on_checkpoint_load(tmp_path):
         np.asarray(loaded(s_off)), np.asarray(state.params(s_off))
     )
 
+    import yaml
+
+    from deqn_jax.config import load_config
+
+    legacy_yaml = tmp_path / "legacy.yaml"
+    legacy_yaml.write_text(yaml.safe_dump(rec["config"]))
+    resumed_cfg = load_config(str(legacy_yaml), resume=str(path))
+    resumed, _, _, start, _ = resume(resumed_cfg, model)
+    assert resumed.params.bk_pin is True
+    assert start == int(resumed.episode) == rec["episode"]
+
     # Conflicting bk_pin or enabled removed reparam flag must fail loudly.
     with pytest.raises(ValueError, match="conflicting"):
         migrate_saved_config(
