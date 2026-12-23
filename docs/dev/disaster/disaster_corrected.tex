@@ -133,17 +133,17 @@ its analytical value; the recursion equation has clean gradient $\partial r/\par
 \toprule
 Variable & Lower & Upper & SS value & Bounding \\
 \midrule
-$\lambda_{z,t}$ & 0.20 & $\infty$ & 0.6018 & softplus \\
-$i_t$            & 0.40 & $\infty$ & 0.7947 & softplus \\
-$\pi_t$          & 0.95 & 1.10     & 1.0123 & sigmoid \\
-$\tilde{w}_t$    & 1.00 & $\infty$ & 1.9202 & softplus \\
-$h_t$            & 0.60 & $\infty$ & 0.9440 & softplus \\
-$F_{w,t}$        & 0.30 & $\infty$ & 0.8853 & softplus \\
-$F_{p,t}$        & 2.00 & $\infty$ & 4.7359 & softplus \\
+$\lambda_{z,t}$ & 0.20 & $\infty$ & 0.5985 & softplus \\
+$i_t$            & 0.40 & $\infty$ & 0.7992 & softplus \\
+$\pi_t$          & 0.95 & 1.10     & 1.0060 & sigmoid \\
+$\tilde{w}_t$    & 1.00 & $\infty$ & 1.9234 & softplus \\
+$h_t$            & 0.60 & $\infty$ & 0.9463 & softplus \\
+$F_{w,t}$        & 0.30 & $\infty$ & 0.8947 & softplus \\
+$F_{p,t}$        & 2.00 & $\infty$ & 4.5299 & softplus \\
 $q_t$            & 0.50 & $\infty$ & 1.0000 & softplus \\
-$c_t$            & 0.50 & $\infty$ & 1.5937 & softplus \\
-$K_{p,t}$        & 1.00 & $\infty$ & 4.7774 & softplus \\
-$K_{w,t}$        & 0.50 & $\infty$ & 2.1825 & softplus \\
+$c_t$            & 0.50 & $\infty$ & 1.6025 & softplus \\
+$K_{p,t}$        & 1.00 & $\infty$ & 4.5299 & softplus \\
+$K_{w,t}$        & 0.50 & $\infty$ & 2.2335 & softplus \\
 \bottomrule
 \end{tabular}
 \caption{Per-variable output bounding. Softplus:
@@ -195,7 +195,7 @@ definition equations (Eq.~2a, 4a).
     &= \pi_{\text{ss}}^{\,\iota_w}\;\textcolor{green!60!black}{\pi_{t-1}}^{1-\iota_w}
   \\
   \textcolor{brown}{\pi_{w,t}}
-    &= \textcolor{orange!80!black}{\pi_t}\;
+    &= \textcolor{orange!80!black}{\pi_t}\,\textcolor{green!60!black}{\mu_{z,t}}\;
        \frac{\textcolor{orange!80!black}{\tilde{w}_t}}{\textcolor{green!60!black}{\tilde{w}_{t-1}}}
 \end{align*}
 
@@ -317,7 +317,7 @@ The consumption Euler (Eq.~5) uses the network output $\textcolor{orange!80!blac
 
 \paragraph{Interest rate (Taylor rule).}
 \begin{equation*}
-  \textcolor{brown}{R_t}
+  \textcolor{brown}{R^{\text{Taylor}}_t}
     = R_{\text{ss}} \left(\frac{\textcolor{green!60!black}{R_{t-1}}}{R_{\text{ss}}}\right)^{\!\rho_p}
       \!\left[
         \left(\frac{\textcolor{orange!80!black}{\pi_t}}{\pi_{\text{ss}}}\right)^{\!\alpha_\pi}
@@ -335,7 +335,7 @@ $\varepsilon = 0.01$, $s=10$.
   \right\rfloor_{0.01}
   \\
   \textcolor{brown}{K_{w,\text{inner}}} &= \left\lfloor
-    \frac{1 - \xi_w\bigl(\tilde\pi_{w,t}\mu_{z,\text{ss}}/\pi_{w,t}\bigr)^{1/(1-\lambda_w)}}{1-\xi_w}
+    \frac{1-\xi_w\bigl(\tilde\pi_{w,t}\mu_{z,t}^{\iota_\mu}\mu_{z,\text{ss}}^{1-\iota_\mu}/\pi_{w,t}\bigr)^{1/(1-\lambda_w)}}{1-\xi_w}
   \right\rfloor_{0.01}
 \end{align*}
 These are used only in the definition equations (Eq.~2a, 4a).
@@ -423,7 +423,7 @@ Gradient w.r.t.\ $K_{p,t}$ is exactly 1:
   \textcolor{orange!80!black}{K_{w,t}}
   - \textcolor{orange!80!black}{h_t}^{1+\sigma_L}
   - \beta\,\xi_w\;\mathds{E}_t\!\left[
-    \left(\frac{\textcolor{brown}{\tilde\pi_{w,t+1}}\,\mu_{z,\text{ss}}}
+    \left(\frac{\textcolor{brown}{\tilde\pi_{w,t+1}}\,\textcolor{magenta}{\mu_{z,t+1}}^{\iota_\mu}\mu_{z,\text{ss}}^{1-\iota_\mu}}
          {\textcolor{brown}{\pi_{w,t+1}}}\right)^{\!\frac{\lambda_w}{1-\lambda_w}(1+\sigma_L)}
     \!\textcolor{blue}{K_{w,t+1}}
   \right] = 0
@@ -517,7 +517,7 @@ Output & Primary equations \\
 $\lambda_{z,t}$ & Eq.~1, 2b, 5, 6, 7 \\
 $i_t$ & Eq.~7, 9 (via $k_t$, $y_z$, $c^{\text{impl}}$) \\
 $\pi_t$ & Eq.~2a (via $K_{p,\text{inner}}$), Eq.~6 (via $R$), Eq.~9 \\
-$\tilde{w}_t$ & Eq.~3, 4a, 9 (via $s$, $y_z$) \\
+$\tilde{w}_t$ & Eq.~4a directly; Eqs.~3 and 4b through next period's lagged wage; Eq.~9 via marginal cost and returns \\
 $h_t$ & Eq.~3, 4b, 9 (via $y_z$) \\
 $F_{w,t}$ & Eq.~3, 4a \\
 $F_{p,t}$ & Eq.~1, 2a \\
@@ -875,8 +875,8 @@ Idiosyncratic dispersion & $\sigma_\omega$ & 0.26822 & CMR steady state \\
 Monitoring cost & $\mu$ & 0.22 & CMR calibration \\[3pt]
 SS inflation target & $\pi_{\text{ss}}$ & 1.006 & CMR calibration \\
 SS growth rate & $\mu_{z,\text{ss}}$ & 1.0041 & CMR calibration \\
-SS interest rate & $R_{\text{ss}}$ & 1.011678 & Steady state (Fisher-consistent value: 1.0116421) \\
-SS output & $y_{\text{ss}}$ & 3.0308 & \emph{Miscalibrated} (solved-SS GDP $= 3.0044$; see \S\ref{sec:steady_state}) \\
+Taylor intercept & $R_{\text{ss}}$ & 1.01160248 & Derived before smoothing and flooring \\
+SS output & $y_{\text{ss}}$ & 3.01771489 & Derived steady-state GDP \\
 SS government spending & $g_{\text{ss}}$ & 0.616 & CMR calibration \\[3pt]
 $\rho_\epsilon$ / $\sigma_\epsilon$ & & 0.809 / 0.0046 & CMR estimation \\
 $\rho_{\mu_\Upsilon}$ / $\sigma_{\mu_\Upsilon}$ & & 0.987 / 0.004 & CMR estimation \\
@@ -924,20 +924,20 @@ All 11 residuals $< 6\times 10^{-8}$.
 \toprule
 Variable & Value & Bounding \\
 \midrule
-$\lambda_z$  & 0.6018 & softplus \\
-$i$          & 0.7947 & softplus \\
-$\pi$        & 1.0123 & sigmoid \\
-$\tilde{w}$  & 1.9202 & softplus \\
-$h$          & 0.9440 & softplus \\
-$F_w$        & 0.8853 & softplus \\
-$F_p$        & 4.7359 & softplus \\
+$\lambda_z$  & 0.5985 & softplus \\
+$i$          & 0.7992 & softplus \\
+$\pi$        & 1.0060 & sigmoid \\
+$\tilde{w}$  & 1.9234 & softplus \\
+$h$          & 0.9463 & softplus \\
+$F_w$        & 0.8947 & softplus \\
+$F_p$        & 4.5299 & softplus \\
 $q$          & 1.0000 & softplus \\
-$c$          & 1.5937 & softplus \\
-$K_p$        & 4.7774 & softplus \\
-$K_w$        & 2.1825 & softplus \\
+$c$          & 1.6025 & softplus \\
+$K_p$        & 4.5299 & softplus \\
+$K_w$        & 2.2335 & softplus \\
 \midrule
 $\bar\omega$ & 0.4885 & Newton \\
-$s$          & 0.8330 & analytical \\
+$s$          & 0.8333 & analytical \\
 $L$          & 1.9657 & analytical \\
 \bottomrule
 \end{tabular}
@@ -949,13 +949,13 @@ $L$          & 1.9657 & analytical \\
 \toprule
 State & Value \\
 \midrule
-$\pi_{t-1}$        & 1.0123 \\
-$k_{t-1}$          & 27.421 \\
-$c_{t-1}$          & 1.5937 \\
+$\pi_{t-1}$        & 1.0060 \\
+$k_{t-1}$          & 27.578 \\
+$c_{t-1}$          & 1.6025 \\
 $q_{t-1}$          & 1.0000 \\
-$i_{t-1}$          & 0.7947 \\
-$R_{t-1}$          & 1.0180 \\
-$\tilde{w}_{t-1}$  & 1.9202 \\
+$i_{t-1}$          & 0.7992 \\
+$R_{t-1}$          & 1.0116 \\
+$\tilde{w}_{t-1}$  & 1.9234 \\
 $L_{t-1}$          & 1.9657 \\
 \midrule
 $\epsilon_t$       & 1.0000 \\
@@ -967,7 +967,13 @@ $m_t^p$            & 0.0000 \\
 \end{tabular}
 \bigskip
 
-\textbf{Note on the target/solved gap (mechanism corrected July 2026).}
+\textbf{Current derived targets (November 2026).}
+At the derived targets the guarded deterministic solve gives $\pi=1.006000234$,
+$R=1.01164230$ and $y^{\mathrm{GDP}}=3.01771489$. At target inflation the floor
+adds $T-u\simeq5.94\times10^{-6}$ to the raw rate; the intercept already
+compensates for this.
+
+\textbf{Historical note on the prior target/solved gap (mechanism corrected July 2026, pre-2026-11-11 hardcoded targets).}
 The CMR calibration targets $\pi_{ss} = 1.006$, but the nonlinear solver
 lands at $\pi = 1.0123$, a $+0.6$pp gap. \emph{The pin is the monetary
 block}: at any stationary point the bond Euler fixes the real rate
