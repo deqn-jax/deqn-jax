@@ -22,30 +22,44 @@ class CheckpointMismatchError(ValueError):
     """A checkpoint no longer reconstructs the behavior recorded at save time."""
 
 
-# Incremented whenever serialized optimizer or reweighting state changes
-# semantics without changing pytree shape. Checked only on resume and only
+# Incremented when serialized optimizer/reweighting state changes shape or
+# semantics. Checked only on resume and only
 # when the saved run used an affected option (loading the policy alone ignores
 # optimizer and reweighting state).
-TRAINING_STATE_VERSION = 2
+TRAINING_STATE_VERSION = 3
 
 
-def _affected_training_state_options(saved_config) -> list[str]:
+def _affected_training_state_options(saved_config, episode=None) -> list[str]:
     """Saved-run options whose serialized training state changed meaning."""
     affected = []
     if getattr(saved_config, "loss_reweight", "none") == "lr_annealing":
         affected.append("loss_reweight='lr_annealing'")
+    name = saved_config.optimizer.name
+    switch = getattr(saved_config, "switch_optimizer", None)
+    switch_episode = getattr(saved_config, "switch_episode", None)
+    if switch is not None and (episode is None or episode >= switch_episode):
+        name = switch
+    if name == "shampoo" or (
+        episode is None and saved_config.optimizer.name == "shampoo"
+    ):
+        affected.append("optimizer='shampoo'")
     return affected
 
 
 def check_resume_training_state(saved_config, record, checkpoint_path) -> None:
     """Refuse resuming when a saved run used state whose meaning changed."""
-    affected = _affected_training_state_options(saved_config)
+    episode = record["episode"] if record is not None else None
+    affected = _affected_training_state_options(saved_config, episode)
     if not affected:
         return
     saved_version = (
         record.get("training_state_version", 1) if record is not None else None
     )
-    if saved_version == TRAINING_STATE_VERSION:
+    required_version = 3 if "optimizer='shampoo'" in affected else 2
+    if (
+        saved_version is not None
+        and required_version <= saved_version <= TRAINING_STATE_VERSION
+    ):
         return
     opts = ", ".join(affected)
     if record is None:
@@ -57,7 +71,7 @@ def check_resume_training_state(saved_config, record, checkpoint_path) -> None:
         )
     raise ValueError(
         f"Cannot resume {checkpoint_path}: saved run used {opts}, whose "
-        f"serialized optimizer/reweighting state changed meaning, and the "
+        f"serialized optimizer/reweighting state changed layout or meaning, and the "
         f"checkpoint {reason}. Loading the policy alone with "
         "load_policy_from_checkpoint still works; retrain to create a "
         "resumable checkpoint."

@@ -130,6 +130,22 @@ in any minor version bump.
 
 ### Fixed
 
+- GN/IGN/LM now differentiate the logged weighted MSE, including non-uniform
+  equation weights and two-stage models. Damping has matching recorded/solve
+  units; LM uses a relative gain test and preserves state at zero learning
+  rate. fp32 solves use recorded relative safety damping and stop CG breakdown.
+- L-BFGS forms secants on common minibatch data, costing one extra gradient
+  evaluation after the first step. Schedule scaling enters the line-search
+  trials; safe decreasing fallbacks are accepted and failed searches reset history.
+- Shampoo accumulates every gradient and caches relatively regularized roots,
+  refreshing each warm-up step before switching to periodic refreshes. Zero
+  statistics and rank-deficient fp32 blocks no longer amplify updates catastrophically.
+  Its cached-root state is versioned: old Shampoo checkpoints refuse training
+  resume clearly, but policy-only loading ignores optimizer/reweighting leaves
+  and still verifies the saved behavioral probe.
+- AiO rejects undeclared two-stage models and uses the exact residual/disaster
+  expectation without Gaussian shocks, including `mc_samples=1`.
+
 - The residual-Sobolev loss differentiates the same expected residual used
   by training and conditional evaluation, including disaster risk. Any
   positive disaster probability retains both branches.

@@ -7,8 +7,8 @@ For 2D parameters (weight matrices), maintains Kronecker factors:
 For 1D parameters (biases), reshapes to [1, n] to avoid data-dependent branching.
 
 ``L`` and ``R`` start at zero and accumulate every gradient. Inverse fourth
-roots are computed on step 1 and multiples of ``precond_update_freq``,
-and cached in between. Through the registry only ``learning_rate`` and
+roots are computed every step during the first ``precond_update_freq`` steps,
+then at multiples of that interval, and cached in between. Only ``learning_rate`` and
 ``precond_update_freq`` are configurable; ``beta`` and ``epsilon`` keep the
 defaults of ``shampoo()``.
 """
@@ -40,9 +40,14 @@ def _matrix_power_neg_quarter(M: Array, ridge: float = 1e-6) -> Array:
     """Compute M^{-1/4} via eigendecomposition."""
     M = (M + M.T) / 2.0
     eigvals, eigvecs = jnp.linalg.eigh(M)
-    eigvals = jnp.maximum(eigvals, ridge)
-    inv_quarter = eigvecs @ jnp.diag(eigvals ** (-0.25)) @ eigvecs.T
-    return inv_quarter
+    # Condition caps 1e3 (fp32) and 1e4 (fp64) bound nullspace amplification;
+    # fp32 needs the larger relative ridge to dominate eigensolver roundoff.
+    relative = 1e-3 if M.dtype == jnp.float32 else 1e-4
+    largest = jnp.maximum(jnp.max(eigvals), 0.0)
+    floor = jnp.maximum(ridge, relative * largest)
+    eigvals = jnp.maximum(eigvals, floor)
+    inv_quarter = (eigvecs * eigvals ** (-0.25)) @ eigvecs.T
+    return jnp.where(largest == 0, jnp.eye(M.shape[0], dtype=M.dtype), inv_quarter)
 
 
 def shampoo(
@@ -56,8 +61,9 @@ def shampoo(
     Args:
         learning_rate: Step size
         beta: EMA decay for preconditioner statistics
-        precond_update_freq: Refresh roots at multiples of this interval and on step 1
-        epsilon: Ridge for numerical stability
+        precond_update_freq: Refresh every step through this warm-up, then at multiples
+        epsilon: Absolute eigenvalue floor, alongside a block-relative floor of
+            1e-4 (fp64) or 1e-3 (fp32). Zero-statistic blocks use the raw gradient.
 
     Returns:
         optax.GradientTransformation
@@ -102,7 +108,9 @@ def shampoo(
         params: Optional[Any] = None,
     ) -> Tuple[Any, ShampooState]:
         count = state.count + 1
-        refresh_roots = (count == 1) | (count % precond_update_freq == 0)
+        refresh_roots = (count <= precond_update_freq) | (
+            count % precond_update_freq == 0
+        )
 
         def update_L(g, L_old):
             if g.ndim < 2:

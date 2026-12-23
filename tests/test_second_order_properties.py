@@ -283,7 +283,7 @@ def test_setup_rejects_two_stage_aio():
         _resolve_model_for_training(cfg)
 
 
-@pytest.mark.parametrize("mc_samples", [2, 3, 5, 8])
+@pytest.mark.parametrize("mc_samples", [1, 2, 3, 5, 8])
 def test_aio_no_gaussian_shocks_uses_exact_disaster_expectation(mc_samples):
     model = _model(n_shocks=0, disaster=True)
     batch = jnp.array([[0.2], [1.0]])
@@ -452,7 +452,12 @@ def test_lbfgs_failed_nonfinite_search_rolls_back_parameters_and_history():
 
 def _root(matrix, epsilon):
     vals, vecs = np.linalg.eigh((matrix + matrix.T) / 2)
-    return (vecs * np.maximum(vals, epsilon) ** -0.25) @ vecs.T
+    largest = max(vals.max(), 0)
+    if largest == 0:
+        return np.eye(matrix.shape[0])
+    relative = 1e-3 if matrix.dtype == np.float32 else 1e-4
+    floor = max(epsilon, relative * largest)
+    return (vecs * np.maximum(vals, floor) ** -0.25) @ vecs.T
 
 
 @pytest.mark.parametrize("shape", [(), (2,), (2, 2)])
@@ -471,7 +476,7 @@ def test_shampoo_accumulates_every_step_and_caches_roots(shape, freq):
         G = gradient.reshape(1, -1) if len(shape) < 2 else gradient
         L = beta * L + (1 - beta) * (G @ G.T)
         R = beta * R + (1 - beta) * (G.T @ G)
-        refresh = i == 0 or (i + 1) % freq == 0
+        refresh = i < freq or (i + 1) % freq == 0
         if refresh:
             left, right = _root(L, epsilon), _root(R, epsilon)
         old = state
@@ -534,3 +539,378 @@ def test_shampoo_checkpoint_roundtrip_and_old_layout_refusal():
     old_data.seek(0)
     with pytest.raises(Exception, match="L_inv4"):
         eqx.tree_deserialise_leaves(old_data, template)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+@pytest.mark.parametrize("shape", [(4,), (4, 4)])
+def test_shampoo_first_twenty_steps_bound_rotating_normalized_gradients(dtype, shape):
+    # For these unit-norm blocks, allow twice the worst relative-ridge
+    # amplification, including the EMA's first-step normalization.
+    relative = 1e-4 if dtype == jnp.float64 else 1e-3
+    multiple = 2 / np.sqrt(0.1 * relative)
+    rate = 1e-3
+    opt = shampoo(rate, precond_update_freq=10)
+    state = opt.init(jnp.zeros(shape, dtype))
+    update = jax.jit(opt.update)
+    for i in range(20):
+        flat = np.zeros(np.prod(shape))
+        if i:
+            flat[(i - 1) % flat.size] = 1.0
+        gradient = jnp.asarray(flat.reshape(shape), dtype)
+        delta, state = update(gradient, state)
+        assert np.isfinite(np.asarray(delta)).all()
+        assert float(jnp.linalg.norm(delta)) <= multiple * rate
+        if i < 10:
+            # Warm-up uses the current statistics, not a stale nullspace root.
+            from deqn_jax.optimizers.shampoo import _matrix_power_neg_quarter
+
+            np.testing.assert_allclose(
+                state.L_inv4,
+                _matrix_power_neg_quarter(state.L, ridge=1e-12),
+                rtol=2e-5,
+                atol=2e-5,
+            )
+
+
+@pytest.mark.parametrize("fp64", [True, False])
+@pytest.mark.parametrize("network", ["mlp", "linear_plus_mlp"])
+def test_shampoo_brock_mirman_loss_falls_in_four_tiny_episodes(fp64, network):
+    import json
+    import os
+    import subprocess
+    import sys
+
+    script = """
+import json, sys
+import equinox as eqx
+import jax
+from deqn_jax.config import TrainConfig
+from deqn_jax.training.trainer import train_from_config
+from deqn_jax.training.assemble import build_state_from_config
+from deqn_jax.training.loss import compute_loss, gauss_hermite_nd
+cfg = TrainConfig.from_dict({
+    "model": "brock_mirman", "episodes": 4, "batch_size": 8,
+    "episode_length": 4, "mc_samples": 2, "fp64": bool(int(sys.argv[2])), "seed": 0,
+    "network": {"type": sys.argv[1], "hidden_sizes": [8], "init_scale": 0.0},
+    "optimizer": {"name": "shampoo", "learning_rate": 1e-3}, "verbose": False,
+})
+state, _, _, model = build_state_from_config(cfg)
+batch = state.episode_state
+nodes, weights = gauss_hermite_nd(5, model.n_shocks)
+def heldout(policy):
+    return float(compute_loss(model, policy, batch, jax.random.PRNGKey(9),
+        quad_nodes=jax.numpy.asarray(nodes), quad_weights=jax.numpy.asarray(weights))[0])
+before = heldout(state.params)
+params, history = train_from_config(cfg)
+print(json.dumps({"loss": history["loss"], "heldout": [before, heldout(params)],
+ "dtype": sorted({str(x.dtype) for x in jax.tree.leaves(eqx.filter(params, eqx.is_array))})}))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, network, str(int(fp64))],
+        env={**os.environ, "JAX_ENABLE_X64": str(int(fp64)), "JAX_PLATFORMS": "cpu"},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    values = json.loads(result.stdout.splitlines()[-1])
+    assert values["dtype"] == ["float64" if fp64 else "float32"]
+    losses = np.asarray(values["loss"])
+    print(f"Shampoo {network} fp64={fp64}: history={losses}, fixed={values['heldout']}")
+    assert np.isfinite(losses).all()
+    assert values["heldout"][1] < values["heldout"][0]
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e-6])
+def test_lm_gain_ratio_is_relative_to_objective_scale(scale):
+    opt = LevenbergMarquardt(
+        learning_rate=1.3 / 3.96,
+        initial_damping=0.01 * scale**2,
+        min_damping=1e-20,
+    )
+    theta = jnp.array([0.1])
+    _, state = opt.update(lambda x: scale * (x**2 - 1), theta, opt.init(theta))
+    # This is an improving but poor-gain overshoot, rho < 0.25 at both scales.
+    np.testing.assert_allclose(state.damping, 0.1 * scale**2, rtol=1e-12)
+
+
+def test_lm_zero_schedule_preserves_every_state_leaf():
+    opt = LevenbergMarquardt()
+    theta = jnp.array([0.1])
+    state = opt.init(theta)
+    new, new_state = jax.jit(opt.update, static_argnums=0)(
+        lambda x: x**2 - 1, theta, state, jnp.array(0.0)
+    )
+    for a, b in zip(
+        jax.tree.leaves((new, new_state)), jax.tree.leaves((theta, state)), strict=True
+    ):
+        np.testing.assert_array_equal(a, b)
+
+
+def test_cg_stops_at_nonpositive_curvature_breakdown():
+    from deqn_jax.optimizers.gauss_newton import _conjugate_gradient
+
+    x, residual, iterations = _conjugate_gradient(
+        lambda p: -p, jnp.array([1.0, 2.0]), max_iters=20, tol=1e-6
+    )
+    assert iterations == 1
+    np.testing.assert_array_equal(x, jnp.zeros(2))
+    np.testing.assert_allclose(residual, np.sqrt(5))
+
+
+@pytest.mark.parametrize("kind", ["gn", "ign"])
+def test_fp32_tiny_damping_rank_deficient_jacobian_is_finite(kind):
+    A = jnp.array([[1, 2], [2, 4], [3, 6]], dtype=jnp.float32)
+    theta = jnp.zeros(2, dtype=jnp.float32)
+    opt = (
+        GaussNewton(damping=1e-8)
+        if kind == "gn"
+        else ImplicitGaussNewton(damping=1e-8, cg_iters=20, cg_tol=1e-5)
+    )
+    actual, state = opt.update(lambda x: A @ x - 1, theta, opt.init(theta))
+    assert np.isfinite(np.asarray(actual)).all()
+    expected = np.linalg.lstsq(np.asarray(A, dtype=float), np.ones(3), rcond=None)[0]
+    np.testing.assert_allclose(actual, expected, rtol=2e-3, atol=2e-3)
+    if kind == "ign":
+        assert np.isfinite(state.last_cg_residual)
+
+
+def test_lbfgs_failed_history_is_reset_and_next_step_progresses():
+    opt, step, state, batch = _lbfgs()
+    batch = jnp.array([[1.0, 0.0], [1.0, 0.0]])
+    state = state._replace(params=Policy(jnp.ones(2)))
+    h, *tail = state.opt_state
+    h = h._replace(
+        count=jnp.array(2, h.count.dtype),
+        params=Policy(jnp.array([1.0, 0.0])),
+        diff_params_memory=Policy(
+            h.diff_params_memory.theta.at[0].set(jnp.array([1e8, 0.0]))
+        ),
+        diff_updates_memory=Policy(
+            h.diff_updates_memory.theta.at[0].set(jnp.array([1e-8, 0.0]))
+        ),
+        weights_memory=h.weights_memory.at[0].set(1.0),
+    )
+    state = state._replace(opt_state=(h, *tail))
+    failed, _ = step(state, batch, jnp.array(1.0))
+    assert failed.opt_state[0].count == 0
+    recovered, _ = step(failed, batch, jnp.array(1.0))
+    assert jnp.linalg.norm(recovered.params.theta) < jnp.linalg.norm(state.params.theta)
+
+
+def test_lbfgs_accepts_safe_decreasing_budget_limited_step():
+    opt = optax.lbfgs(
+        learning_rate=0.01,
+        memory_size=3,
+        linesearch=optax.scale_by_zoom_linesearch(max_linesearch_steps=1),
+    )
+    model = _model()._replace(equation_names=("q",))
+    step = make_grad_step_lbfgs(
+        model, opt, StepConfig(2, compute_loss_fn=_quadratic_loss)
+    )
+    batch = jnp.array([[1.0, 0.0], [1.0, 0.0]])
+    state = _state(Policy(jnp.ones(2)), opt, batch, jnp.ones(1))
+    new, metrics = step(state, batch, jnp.array(1.0))
+    assert _quadratic_loss(None, new.params, batch, None, 2)[0] < metrics.loss
+    assert new.opt_state[-1].info.curvature_error > 0
+
+
+def test_gn_target_and_incomplete_minibatch_use_logged_objective():
+    model = _model()
+    batch = jnp.array([[0.1], [0.5], [1.0]])
+    opt = ResidualProbe()
+    state = _state(Policy(jnp.array([0.4, -0.2])), opt, batch, jnp.array([5.0, 0.2]))
+    state = state._replace(target_params=Policy(jnp.array([-0.7, 0.9])))
+    new, metrics = make_grad_step_gn(
+        model, opt, StepConfig(mc_samples=4, batch_size=8, use_target_network=True)
+    )(state, batch, jnp.array(1.0))
+    key = jax.random.split(state.key)[0]
+
+    def loss(theta):
+        return compute_loss(
+            model,
+            Policy(theta),
+            batch,
+            key,
+            mc_samples=4,
+            weights=state.loss_weights,
+            target_policy_fn=state.target_params,
+        )[0]
+
+    r, J = new.opt_state
+    np.testing.assert_allclose(r @ r, loss(state.params.theta), rtol=1e-12)
+    np.testing.assert_allclose(
+        2 * J.T @ r, jax.grad(loss)(state.params.theta), rtol=1e-12
+    )
+    np.testing.assert_allclose(metrics.loss, r @ r, rtol=1e-12)
+
+
+def _contextual_quadratic(
+    model,
+    policy,
+    batch,
+    key,
+    mc_samples,
+    *,
+    weights=None,
+    target_policy_fn=None,
+    aux_params=None,
+    **kwargs,
+):
+    scale = 1.0 if aux_params is None else aux_params["scale"]
+    target = jnp.zeros(2) if target_policy_fn is None else target_policy_fn.theta
+    center = batch[:, 1] + target + 0.1 * jax.random.normal(key, (2,))
+    weight = 1.0 if weights is None else weights[0]
+    value = weight * jnp.sum(0.5 * scale * (policy.theta - center) ** 2)
+    return value, {"q": value}
+
+
+def test_lbfgs_trials_share_key_target_weights_and_auxiliary_parameters():
+    opt = optax.lbfgs(learning_rate=0.7, memory_size=3)
+    model = _model()._replace(equation_names=("q",))
+    step = make_grad_step_lbfgs(
+        model,
+        opt,
+        StepConfig(2, use_target_network=True, compute_loss_fn=_contextual_quadratic),
+    )
+    batch = jnp.array([[1.0, 0.0], [1.0, 1.0]])
+    state = _state(Policy(jnp.array([1.0, -2.0])), opt, batch, jnp.array([3.0]))
+    state = state._replace(
+        target_params=Policy(jnp.array([0.4, -0.3])),
+        aux_params={"scale": jnp.array(2.0)},
+    )
+    for scale in [0.3, 1.5]:
+        key = jax.random.split(state.key)[0]
+        new, _ = step(state, batch, jnp.array(scale))
+
+        def objective(theta):
+            return _contextual_quadratic(
+                None,
+                Policy(theta),
+                batch,
+                key,
+                2,
+                weights=state.loss_weights,
+                target_policy_fn=state.target_params,
+                aux_params=state.aux_params,
+            )[0]
+
+        np.testing.assert_allclose(
+            new.opt_state[-1].value, objective(new.params.theta), rtol=1e-12, atol=1e-14
+        )
+        np.testing.assert_allclose(
+            new.opt_state[-1].grad.theta,
+            jax.grad(objective)(new.params.theta),
+            rtol=1e-12,
+            atol=1e-13,
+        )
+        state = new._replace(
+            target_params=Policy(jnp.array([-0.2, 0.8])),
+            aux_params={"scale": jnp.array(0.7)},
+        )
+
+
+def test_stochastic_aio_keeps_weights_and_frozen_target():
+    from deqn_jax.training.loss import compute_residuals, sample_antithetic_shocks
+
+    model = _model()
+    batch = jnp.array([[0.1], [0.5], [1.0]])
+    theta = jnp.array([0.4, -0.2])
+    target = Policy(jnp.array([-0.7, 0.9]))
+    weights = jnp.array([4.0, 0.2])
+    key = jax.random.PRNGKey(3)
+
+    def oracle(x):
+        groups = []
+        for k in jax.random.split(key):
+            shocks = sample_antithetic_shocks(k, 2, len(batch), 1)
+            values = jax.vmap(
+                lambda shock: compute_residuals(
+                    model, Policy(x), batch, shock, target_policy_fn=target
+                )
+            )(shocks)
+            groups.append({name: jnp.mean(v, axis=0) for name, v in values.items()})
+        return (
+            sum(
+                weights[i] * jnp.mean(groups[0][name] * groups[1][name])
+                for i, name in enumerate(model.equation_names)
+            )
+            / 2
+        )
+
+    def actual(x):
+        return compute_loss(
+            model,
+            Policy(x),
+            batch,
+            key,
+            mc_samples=4,
+            loss_choice="aio",
+            weights=weights,
+            target_policy_fn=target,
+        )[0]
+
+    np.testing.assert_allclose(actual(theta), oracle(theta), rtol=1e-12)
+    np.testing.assert_allclose(
+        jax.grad(actual)(theta), jax.grad(oracle)(theta), rtol=1e-12
+    )
+
+
+def test_single_sample_aio_is_resolved_against_model_shocks(monkeypatch):
+    import deqn_jax.models
+
+    cfg = TrainConfig.from_dict(
+        {"model": "brock_mirman", "loss_choice": "aio", "mc_samples": 1}
+    )
+    monkeypatch.setattr(
+        deqn_jax.models, "load_model", lambda name: _model(n_shocks=0, disaster=True)
+    )
+    _resolve_model_for_training(cfg)
+    monkeypatch.setattr(deqn_jax.models, "load_model", lambda name: _model())
+    with pytest.raises(ValueError, match="mc_samples >= 2"):
+        _resolve_model_for_training(cfg)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_shampoo_rank_one_update_matches_polar_factor(dtype):
+    u = np.array([0.3, 0.7, -0.2, 0.4])
+    v = np.array([-0.5, 0.2, 0.6, 0.9])
+    gradient = jnp.asarray(np.outer(u, v), dtype)
+    opt = shampoo(learning_rate=0.01)
+    delta, _ = opt.update(gradient, opt.init(jnp.zeros_like(gradient)))
+    expected = (
+        -0.01 / np.sqrt(0.1) * np.outer(u / np.linalg.norm(u), v / np.linalg.norm(v))
+    )
+    np.testing.assert_allclose(delta, expected, rtol=2e-4, atol=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["gn", "ign", "lm"])
+def test_fp32_zero_weight_objective_is_a_noop(kind):
+    opt = {
+        "gn": GaussNewton(),
+        "ign": ImplicitGaussNewton(),
+        "lm": LevenbergMarquardt(),
+    }[kind]
+    theta = jnp.array([0.1, 0.2], dtype=jnp.float32)
+    new, state = opt.update(lambda x: jnp.zeros_like(x), theta, opt.init(theta))
+    np.testing.assert_array_equal(new, theta)
+    assert state.last_loss == 0
+
+
+def test_shampoo_nondefault_epsilon_controls_roots():
+    opt = shampoo(learning_rate=0.1, beta=0.0, epsilon=1e-2)
+    g = jnp.array([1e-4])
+    delta, _ = opt.update(g, opt.init(g))
+    np.testing.assert_allclose(delta, -0.1 * g / np.sqrt(1e-2), rtol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"epsilon": 0.0},
+        {"beta": 1.0},
+        {"precond_update_freq": 0},
+    ],
+)
+def test_shampoo_invalid_constructor_options_rejected(kwargs):
+    with pytest.raises(ValueError):
+        shampoo(**kwargs)

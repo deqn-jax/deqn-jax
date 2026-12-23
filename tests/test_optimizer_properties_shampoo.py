@@ -32,7 +32,8 @@ from deqn_jax.optimizers.shampoo import shampoo
 
 def _inv_quarter(M):
     w, V = np.linalg.eigh((M + M.T) / 2)
-    return V @ np.diag(np.maximum(w, 1e-12) ** -0.25) @ V.T
+    floor = max(1e-12, 1e-4 * max(w.max(), 0))
+    return V @ np.diag(np.maximum(w, floor) ** -0.25) @ V.T
 
 
 def _as_2d(g):

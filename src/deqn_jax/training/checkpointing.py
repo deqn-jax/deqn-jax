@@ -138,9 +138,8 @@ def prune_checkpoints(checkpoint_dir: str, max_keep: int) -> None:
 def resume_from(template_state: Any, checkpoint_path: str) -> Any:
     """Load a serialised TrainState from disk into the given template.
 
-    Wrapper around ``eqx.tree_deserialise_leaves``, shared by resume
-    (``assemble._build_initial_state``) and
-    ``load_policy_from_checkpoint``. ``template_state`` must
+    Wrapper around ``eqx.tree_deserialise_leaves`` for training resume.
+    ``template_state`` must
     have the same pytree structure as the saved state -- typically built
     from the config that produced the checkpoint. A file that does not fit
     the template raises ``ValueError`` naming the checkpoint; a file that
@@ -295,8 +294,8 @@ def _checkpoint_episode(checkpoint_path, record):
     return 0
 
 
-def load_checkpoint_state(checkpoint_path, cfg, record, *, allow_mismatch=False):
-    """Shared verified reconstruction for the public loader and resume."""
+def _load_checkpoint(checkpoint_path, cfg, record, *, allow_mismatch, policy_only):
+    """Reconstruct the template and verify the same record on both load paths."""
     from deqn_jax.config import TrainConfig
     from deqn_jax.runtime import resolve_runtime
     from deqn_jax.training.assemble import (
@@ -328,11 +327,34 @@ def load_checkpoint_state(checkpoint_path, cfg, record, *, allow_mismatch=False)
         template, _, _, model = build_state_from_config(
             config, checkpoint_episode=episode
         )
-        state = resume_from(template, checkpoint_path)
+        if policy_only:
+            # Equinox writes TrainState fields in order; params is first.
+            # Passing an open stream reads this prefix without requiring or
+            # interpreting any optimizer/reweighting leaves that follow it.
+            try:
+                with open(checkpoint_path, "rb") as stream:
+                    params = eqx.tree_deserialise_leaves(stream, template.params)
+            except OSError:
+                raise
+            except Exception as err:
+                raise ValueError(
+                    f"Checkpoint {checkpoint_path} policy leaves do not fit its "
+                    f"network/precision template: {err}"
+                ) from err
+            state = template._replace(params=params)
+        else:
+            state = resume_from(template, checkpoint_path)
         verify_record(
             state, model, record, checkpoint_path, allow_mismatch=allow_mismatch
         )
     return state, model, checkpoint_optimizer_config(config, episode)
+
+
+def load_checkpoint_state(checkpoint_path, cfg, record, *, allow_mismatch=False):
+    """Reconstruct and verify the complete state for training resume."""
+    return _load_checkpoint(
+        checkpoint_path, cfg, record, allow_mismatch=allow_mismatch, policy_only=False
+    )
 
 
 def load_policy_from_checkpoint(
@@ -347,10 +369,11 @@ def load_policy_from_checkpoint(
     the explicit config or sibling config.yaml with an unverifiable warning.
     ``allow_mismatch=True`` is an explicit diagnostic escape hatch: it warns
     instead of raising CheckpointMismatchError for a failed probe. It cannot
-    repair an incompatible serialized tree. No package caller uses it.
+    repair incompatible policy leaves. Optimizer/reweighting state is not read,
+    so changes to those layouts do not prevent loading a policy.
     """
     cfg, record = read_checkpoint_config(checkpoint_path, config_path)
-    state, model, _ = load_checkpoint_state(
-        checkpoint_path, cfg, record, allow_mismatch=allow_mismatch
+    state, model, _ = _load_checkpoint(
+        checkpoint_path, cfg, record, allow_mismatch=allow_mismatch, policy_only=True
     )
     return state.params, model

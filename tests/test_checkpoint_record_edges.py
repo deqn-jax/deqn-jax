@@ -196,3 +196,93 @@ def test_loader_shared_template_returns_recorded_target(tmp_path):
         strict=True,
     ):
         np.testing.assert_array_equal(a, b)
+
+
+def test_old_shampoo_resume_is_refused_before_leaf_deserialization(tmp_path):
+    from typing import NamedTuple
+
+    from deqn_jax.training.checkpoint_record import checkpoint_digest
+
+    path, state, cfg, model = make_snapshot(tmp_path, optimizer={"name": "shampoo"})
+
+    class OldShampoo(NamedTuple):
+        count: object
+        L: object
+        R: object
+
+    old = state._replace(
+        opt_state=OldShampoo(
+            state.opt_state.count, state.opt_state.L, state.opt_state.R
+        )
+    )
+    eqx.tree_serialise_leaves(path, old)
+    record = json.loads(record_path(path).read_text())
+    record["training_state_version"] = 2
+    record["checkpoint_sha256"] = checkpoint_digest(path)
+    record_path(path).write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="(?i)shampoo.*training_state_version"):
+        _build_initial_state(
+            cfg.model_copy(update={"resume": str(path)}),
+            model,
+            jax.random.PRNGKey(0),
+            1,
+            cfg.optimizer,
+        )
+    loaded, _ = load_policy_from_checkpoint(str(path))
+    for a, b in zip(
+        jax.tree.leaves(loaded), jax.tree.leaves(state.params), strict=True
+    ):
+        np.testing.assert_array_equal(a, b)
+    record_path(path).unlink()
+    with pytest.warns(UserWarning, match="no sidecar"):
+        with pytest.raises(ValueError, match="(?i)shampoo.*no sidecar"):
+            _build_initial_state(
+                cfg.model_copy(update={"resume": str(path)}),
+                model,
+                jax.random.PRNGKey(0),
+                1,
+                cfg.optimizer,
+            )
+    with pytest.warns(UserWarning, match="no sidecar"):
+        legacy, _ = load_policy_from_checkpoint(str(path))
+    for a, b in zip(
+        jax.tree.leaves(legacy), jax.tree.leaves(state.params), strict=True
+    ):
+        np.testing.assert_array_equal(a, b)
+
+
+def test_policy_only_load_ignores_an_unrecognized_optimizer_tree(tmp_path):
+    from deqn_jax.training.checkpoint_record import checkpoint_digest
+
+    path, state, _, _ = make_snapshot(tmp_path)
+    arbitrary = state._replace(opt_state={"obsolete_metric": jnp.zeros((7, 11))})
+    eqx.tree_serialise_leaves(path, arbitrary)
+    record = json.loads(record_path(path).read_text())
+    record["checkpoint_sha256"] = checkpoint_digest(path)
+    record_path(path).write_text(json.dumps(record))
+    loaded, _ = load_policy_from_checkpoint(str(path))
+    for a, b in zip(
+        jax.tree.leaves(loaded), jax.tree.leaves(state.params), strict=True
+    ):
+        np.testing.assert_array_equal(a, b)
+    # Policy-only loading must still run the unchanged behavioral witness.
+    record["probe"]["policy"][0][0] += 0.1
+    record_path(path).write_text(json.dumps(record))
+    with pytest.raises(CheckpointMismatchError, match="policy"):
+        load_policy_from_checkpoint(str(path))
+
+
+def test_training_state_version_refusal_is_option_and_episode_specific():
+    from deqn_jax.training.checkpoint_record import check_resume_training_state
+
+    cfg = TrainConfig.from_dict(
+        {"model": "brock_mirman", "loss_reweight": "lr_annealing"}
+    )
+    record = {"episode": 2, "training_state_version": 2}
+    check_resume_training_state(cfg, record, "older-balanced.eqx")
+    cfg = TrainConfig.from_dict(
+        {"model": "brock_mirman", "switch_optimizer": "shampoo", "switch_episode": 3}
+    )
+    check_resume_training_state(cfg, record, "before-switch.eqx")
+    with pytest.raises(ValueError, match="shampoo.*training_state_version"):
+        check_resume_training_state(cfg, {**record, "episode": 3}, "after-switch.eqx")

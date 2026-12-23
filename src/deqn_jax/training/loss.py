@@ -635,7 +635,7 @@ def compute_loss(
             "quadrature/discrete paths are exact and have no MC bias for "
             "aio to remove. Use expectation_type='mc' or loss_choice='mse'."
         )
-    if use_aio and mc_samples < 2:
+    if use_aio and model.n_shocks > 0 and mc_samples < 2:
         raise ValueError(
             "loss_choice='aio' needs mc_samples >= 2 to form two "
             f"independent shock groups, got {mc_samples}."

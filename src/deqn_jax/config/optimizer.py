@@ -45,12 +45,12 @@ class OptimizerConfig(_ConfigBase):
     epsilon: float = Field(default=1e-8, description="Adam / MAO numerical floor.")
     damping: float = Field(
         default=1e-4,
-        description="Preconditioner damping for NGD / GN / IGN / LM.",
+        description="Preconditioner damping for NGD / GN / IGN / LM. GN-family damping is in weighted-MSE units. LM clips initial/restored damping to [1e-8, 1e8], including damping=0. fp32 GN-family solves may raise and record an explicit 32-ulp relative curvature safety ridge.",
     )
     decay: float = Field(default=0.999, description="NGD preconditioner EMA decay.")
     precond_update_freq: int = Field(
         default=10,
-        description="Shampoo: inverse-root refresh interval (step 1 and multiples of this value). L/R statistics accumulate every gradient; cached roots are reused between refreshes.",
+        description="Shampoo: refresh inverse roots every step through this many warm-up steps, then at multiples of this interval. L/R statistics accumulate every gradient; cached roots are reused between refreshes. Relative eigenvalue floors are 1e-4 (fp64) and 1e-3 (fp32), with zero-statistic blocks left unpreconditioned.",
     )
     memory_size: int = Field(default=10, description="L-BFGS history size.")
     ns_steps: int = Field(default=5, description="Muon Newton-Schulz iteration count.")

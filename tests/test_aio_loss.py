@@ -233,9 +233,12 @@ def test_config_rejects_aio_with_quadrature():
         )
 
 
-def test_config_rejects_aio_with_one_sample():
+def test_setup_rejects_gaussian_aio_with_one_sample():
+    from deqn_jax.training.validate import _resolve_model_for_training
+
+    config = TrainConfig(model="brock_mirman", loss_choice="aio", mc_samples=1)
     with pytest.raises(ValueError, match="aio"):
-        TrainConfig(model="brock_mirman", loss_choice="aio", mc_samples=1)
+        _resolve_model_for_training(config)
 
 
 # ---------------------------------------------------------------------------

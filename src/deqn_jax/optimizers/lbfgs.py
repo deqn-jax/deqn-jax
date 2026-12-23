@@ -3,8 +3,8 @@
 Optax's history is retained, but the previous-point gradient is recomputed on
 the current minibatch (same shocks, weights and target) before forming each
 curvature pair; inadequate curvature restarts history. This costs one extra
-gradient evaluation per step. Failed line searches preserve parameters and
-history. The line search works in local coordinates whose displacement includes the
+gradient evaluation per step after the first. Failed searches preserve parameters
+and reset history. The line search uses local coordinates whose displacement includes the
 learning-rate scale, so the accepted point is the point actually applied.
 """
 
@@ -143,15 +143,12 @@ def make_grad_step_lbfgs(model: ModelSpec, opt: Any, cfg: StepConfig):
                 *opt_state[:-1],
                 search._replace(grad=jax.tree.map(lambda g: g / lr_scale, search.grad)),
             )
-            accepted = (
-                jnp.isfinite(search.value)
-                & (search.info.decrease_error == 0)
-                & (search.info.curvature_error == 0)
-            )
+            # Zoom's safe decreasing fallback need not satisfy Wolfe curvature.
+            accepted = jnp.isfinite(search.value) & (search.value < loss)
             return jax.lax.cond(
                 accepted,
                 lambda _: (candidate, opt_state),
-                lambda _: (params_arrays, state.opt_state),
+                lambda _: (params_arrays, opt.init(params_arrays)),
                 operand=None,
             )
 

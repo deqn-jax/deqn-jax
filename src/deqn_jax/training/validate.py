@@ -344,6 +344,11 @@ def _resolve_model_for_training(config) -> Tuple[ModelSpec, int]:
 
     model = calibrate_model(model, config)
 
+    if config.loss_choice == "aio" and model.n_shocks > 0 and config.mc_samples < 2:
+        raise ValueError(
+            "loss_choice='aio' needs mc_samples >= 2 for Gaussian shock groups; "
+            f"got {config.mc_samples}."
+        )
     if config.loss_choice == "aio" and model.combine_fn is not None:
         raise ValueError(
             "loss_choice='aio' does not support two-stage models (combine_fn set): "
