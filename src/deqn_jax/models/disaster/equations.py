@@ -1,6 +1,6 @@
 """Equilibrium equations for Disaster (NK-DSGE) model.
 
-11 policies, 11 equations. Analytical eliminations (12 original → 11 policies):
+11 policies, 11 equations. Analytical eliminations (14 unknowns → 11 policies):
   1. s (marginal cost) — from cost minimization FOC
   2. L (leverage) — from balance sheet identity: L = q*k / n
   3. omega_bar (default threshold) — from bank participation constraint via Newton solver
@@ -212,11 +212,12 @@ def definitions(state: Array, policy: Array, constants: Dict) -> Dict[str, Array
     # years, ECB and BoJ similar), with the floor set by cash-storage
     # costs and preferences for deposit holdings. Apply a soft floor at
     # R_lb (configurable, default 1.0) so R stays ≥ R_lb in expectation.
-    # Sharpness=500: the softplus wedge on R itself is ~2.5e-7 at SS, but
-    # its EQUILIBRIUM effect on the solved pi_ss is -8e-5 in logs
-    # (amplified x6.67 by interest smoothing and x2 by 1/(alpha_pi - 1);
-    # counterfactual re-solve, 2026-07 audit — docs/dev/disaster/disaster_corrected.tex
-    # errata item 12).
+    # Sharpness=500: the softplus wedge on R itself is ~2.5e-7 at SS; when
+    # R_ss is set to the unfloored rate, its equilibrium effect on solved pi
+    # is -8e-5 in logs (amplified x6.67 by interest smoothing and x2 by
+    # 1/(alpha_pi - 1); docs/dev/disaster/disaster_corrected.tex errata item
+    # 12). steady_state.consistent_targets inverts the soft floor to set R_ss
+    # so the steady state stays at pi_ss.
     R_taylor = (
         c["R_ss"]
         * (st.R_lag / c["R_ss"]) ** c["rho_p"]

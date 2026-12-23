@@ -85,7 +85,9 @@ def eval_rollout(
         n_periods: number of steps.
         step_fn: ``(state, shock, d_disaster) -> outputs`` with
             ``outputs[0]`` the next state. Callers pass their own JIT'd
-            step; ``d_disaster`` is ``None`` unless a disaster was drawn.
+            step; ``d_disaster`` is ``None`` when the model has no disaster
+            branch (``p_disaster <= 0``), and a per-step Bernoulli(p_disaster)
+            indicator array otherwise.
         record: ``(t, outputs) -> bool``; called after the step, before
             the clip. Return truthy to stop (the rollout then leaves
             ``state`` at the *pre*-step value, as the hand-rolled loops did).

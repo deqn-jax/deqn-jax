@@ -195,10 +195,10 @@ def policy_names(n: int) -> Tuple[str, ...]:
 
 
 def shock_names(n: int) -> Tuple[str, ...]:
-    """18 standard normals: the log-volatility innovations (i-major, all
-    pairs), then the tariff-level innovations. Diagonal entries are dead
-    (zero loadings) but kept so the layout matches the reference's 36-node
-    monomial rule."""
+    """``2 * n**2`` standard normals (18 for ``n = 3``): the log-volatility
+    innovations (i-major, all pairs), then the tariff-level innovations.
+    Diagonal entries are dead (zero loadings) but kept so the layout matches
+    the reference's 36-node monomial rule at ``n = 3``."""
     return tuple(
         [f"eps_sigma_{i}{j}" for i in range(1, n + 1) for j in range(1, n + 1)]
         + [f"eps_tau_{i}{j}" for i in range(1, n + 1) for j in range(1, n + 1)]

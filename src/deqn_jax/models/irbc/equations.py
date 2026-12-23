@@ -68,9 +68,9 @@ def _d_adj_cost_dk(k: Array, k_next: Array, kappa: float) -> Array:
 def definitions(state: Array, policy: Array, constants: Dict) -> Dict[str, Array]:
     """Derived per-country and aggregate quantities.
 
-    Returns a dict with entries for each country (suffixed by index) plus
-    aggregates. Shape-agnostic: works for unbatched [n_states] and
-    batched [batch, n_states] inputs.
+    Returns a dict with per-country entries (suffixed by index) plus the
+    shared resource shadow price ``lam``. Shape-agnostic: works for
+    unbatched [n_states] and batched [batch, n_states] inputs.
     """
     s = SPEC.unpack_state(state)
     p = SPEC.unpack_policy(policy)

@@ -170,7 +170,7 @@ def run_irf(
         else next_state
     )
 
-    # ---- Periods 2..horizon: deterministic (zero shock every period) ----
+    # ---- Periods 1..horizon: record shocked path under zero future shocks ----
     # Shares the rollout loop with the stochastic eval paths; the
     # deterministic variant consumes no PRNG and feeds a zero shock.
     # Imported here rather than at module scope; nothing in the evaluate
@@ -226,11 +226,11 @@ def run_girf(
     the shock response. GIRF subtracts a matched no-shock counterfactual so
     only the shock response survives.
 
-    Returns a dict with the same schema as ``run_irf`` but the recorded state,
-    policy, and definition series are *deviations* ``shocked − baseline``.
-    Per-period scalars (``period``) are unchanged; equation residuals are
-    recorded from the shocked path (they are exact residuals, no baseline
-    concept).
+    Returns a dict with the same schema as ``run_irf`` with every non-metadata
+    series other than ``period`` (states, policies, definitions, and — as
+    currently implemented, graph @aleph/deqn, node #65 — equation residuals)
+    replaced by *deviations* ``shocked − baseline``. ``period`` and
+    ``_``-prefixed metadata keys are copied unchanged.
 
     Args:
         policy_net, model, shock_name, shock_size, horizon: as in ``run_irf``.

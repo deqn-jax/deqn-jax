@@ -1,11 +1,12 @@
 """Policy-network factory: net_type dispatch for ``create_train_state``.
 
-``build_policy_net`` handles the generic net types (mlp / linear_plus_mlp /
-lstm / transformer) inline and the model-specific types (disaster_policy_net,
-rss_market_clearing_net) via a lazy import. It is the ONE place
-a ``NetworkConfig`` is turned into a module — checkpoint loaders must rebuild
-their template through it with the full config (static fields such as
-``bk_pin`` change the forward graph and are not repaired by leaf deserialization).
+``build_policy_net`` imports the core feedforward/residual types (mlp /
+linear_plus_mlp) eagerly and loads the sequence and model-specific types
+(lstm, transformer, disaster_policy_net, rss_market_clearing_net) lazily. It
+is the ONE place a ``NetworkConfig`` is turned into a module — checkpoint
+loaders must rebuild their template through it with the full config (static
+fields such as ``bk_pin`` change the forward graph and are not repaired by
+leaf deserialization).
 
 Each branch passes on the fields ``NetworkConfig.FIELDS_READ`` lists for its
 type and no others; ``NetworkConfig`` rejects any other field set away from
@@ -32,8 +33,8 @@ def build_policy_net(model: ModelSpec, net_key, hidden_sizes, network_config):
     ``network_config=None`` builds a plain bounded MLP from the defaults
     below. Note those defaults are NOT identical to ``NetworkConfig()``'s:
     ``init`` is ``"xavier_normal"`` here versus ``"default"`` on the config.
-    Callers that pass None (evaluation smokes, ``scripts/cert/gn_polish.py``)
-    depend on the weights this produces, so the divergence is preserved.
+    Callers that pass None (test and evaluation smokes) depend on the
+    weights this produces, so the divergence is preserved.
 
     Every non-``mlp`` branch is only reachable when ``network_config`` is a
     ``NetworkConfig`` (``net_type`` is read off it), so those branches read

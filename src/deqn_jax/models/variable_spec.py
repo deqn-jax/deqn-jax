@@ -2,7 +2,7 @@
 
 Instead of fragile index slicing like `state[:, 0]`, use:
 
-    s = unpack_state(state, MODEL)
+    s = SPEC.unpack_state(state)
     s.k  # capital
     s.z  # TFP
 

@@ -1,7 +1,8 @@
 """Figures for a ``SolutionCheck`` (``deqn_jax.evaluate.solution``).
 
-Each function takes the check and returns a ``Figure``; the panel titles and
-suptitles are written for a reader who is an economist, not a programmer.
+Each function takes the check and returns a ``Figure`` (``plot_against_exact``
+returns ``None`` when ``check.exact`` is absent), capped at ``MAX_PANELS``
+panels; titles are written for a reader who is an economist, not a programmer.
 """
 
 from __future__ import annotations
@@ -101,7 +102,7 @@ def plot_policies_on_path(
 
 
 def plot_against_exact(check: SolutionCheck) -> Optional[plt.Figure]:
-    """Network against the known solution; points on the diagonal agree."""
+    """Network against the known solution (diagonal = identical), or ``None`` if no exact policy."""
     if check.exact is None:
         return None
     with deqn_style():

@@ -7,8 +7,8 @@ layouts. ``matplotlib`` is a core dependency of the package.
 
 Design principles
 -----------------
-- **Data, not I/O**: functions take pre-parsed history dicts, trained
-  policy networks, or simulated trajectories — never file paths.
+- **Data, not I/O**: ``plot_*`` functions take pre-parsed history dicts,
+  IRF/residual dicts, or ``SolutionCheck`` objects — never file paths.
 - **Ax-composable**: pass ``ax=None`` to create a standalone figure,
   or ``ax=your_axes`` to draw into a subplot you already have.
 - **Log-parsing lives in** ``deqn_jax.plots.compare`` for multi-run

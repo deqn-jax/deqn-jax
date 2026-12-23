@@ -6,8 +6,9 @@
         train.yaml    training settings (``TrainConfig`` fields; ``model`` is filled in)
         exact.py      optional: ``exact_policy(state, constants)``, a known solution
         runs/01/, runs/02/, ...   one per ``deqn-jax train <folder>``, each with a frozen
-                      copy of the files above, ``config.yaml``, ``history.csv``,
-                      ``checkpoints/``, and after ``deqn-jax verify`` the report
+                      copy of the files above, ``history.csv``, ``checkpoints/``
+                      (checkpoints, sidecars, and ``config.yaml``), and after
+                      ``deqn-jax verify`` ``check.json``, ``figures/``, and ``report.html``
 
 ``model.py`` may set ``SHOCK_NODES_PER_DIM`` when its shocks take a few discrete
 values (e.g. 2 for a shock that is +-1 with equal probability); the solution

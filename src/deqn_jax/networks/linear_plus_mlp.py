@@ -73,16 +73,20 @@ class LinearPlusMLP(eqx.Module):
         output_links: per-policy link code, 0 = linear, 1 = log.
         policy_lower / policy_upper: Hard clipping bounds (safety fence; the
             linear + delta should normally keep policies well inside these).
+        bk_pin: If True, subtract the delta's value and tangent at
+            ``ss_state`` inside ``_delta``.
 
     ``P`` / ``ss_state`` / ``ss_policy`` are architecture constants stored as
     static tuples (the ``networks.common`` convention), outside the parameter
     tree: as array leaves they reach the optimizer, and decoupled weight
     decay shrinks a leaf even at zero gradient.
 
-    The forward pass is three steps a model-specific subclass may override:
-    ``_bk_term`` (the linear part), ``_delta`` (the MLP correction) and
-    ``_finish`` (what happens to the combined raw policy; here the hard
-    clip).
+    The forward pass is three steps: ``_bk_term`` (the linear part),
+    ``_delta`` (the MLP correction, delegating to ``_delta_of_state`` and
+    applying ``bk_pin`` around it) and ``_finish`` (what happens to the
+    combined raw policy; here the hard clip). A model-specific subclass
+    typically overrides ``_delta_of_state`` so ``bk_pin`` still applies
+    automatically (and may also override ``_bk_term`` or ``_finish``).
     """
 
     mlp: MLP

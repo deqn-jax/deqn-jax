@@ -17,7 +17,7 @@ Testbed for DEQN on a model with:
 - Nonlinear optimal policy (savings rate depends on wealth)
 
 To promote to a public model: add a ``DESCRIPTION`` to ``variables.py``
-(the registry reads it), add the model to the ``_MODELS`` dict in
+(the registry reads it), add the model name to the ``_BUILTIN_MODELS`` tuple in
 ``deqn_jax/models/__init__.py``, and add smoke tests under ``tests/``.
 """
 

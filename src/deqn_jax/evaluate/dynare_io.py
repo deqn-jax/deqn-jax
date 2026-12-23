@@ -6,7 +6,6 @@ and applies the DEQN ↔ Dynare name mapping so downstream eval / warm-start cod
 can talk to either side without re-doing the parsing each time.
 
 Files we read:
-    dynare_ss.csv       — steady-state values (variable, value)
     dynare_moments.csv  — ergodic mean & std (variable, mean, std)
     dynare_ghx.csv      — perturbation policy Jacobian on lagged states
                           (rows = variables, cols = `R(-1)`, …, `mu_z(-1)`)
@@ -165,7 +164,7 @@ def load_dynare_jacobian(model, dynare_dir: str | Path) -> Array:
             else:
                 col_name = deqn_state_col_to_dynare(sname)
                 if col_name is None:
-                    # Unknown state; leave row at 0.
+                    # Unknown state; leave column at 0.
                     continue
                 col_idx = ghx_cols.index(col_name)
                 J = J.at[pi, si].set(ghx_row[col_idx])

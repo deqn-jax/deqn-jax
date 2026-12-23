@@ -10,9 +10,11 @@ them.
 Expectations: the certainty equivalent (29), the bond Euler (26) and the
 capital Euler (27) are linear in one next-period expectation each, so the
 two-stage hooks factor them as ``E[inside]`` (``inside_fn``, 3n columns in the
-order CE / EB / EC) and current-period factors (``combine_fn``). The
-single-stage ``equations_fn`` composes the two on a single draw and is what
-the standard loss path integrates.
+order CE / EB / EC) and current-period factors (``combine_fn``), which both
+training and evaluation integrate via ``training.loss.expected_residuals``.
+The single-stage ``equations_fn`` composes the two on a single draw for
+one-step callers (and is algebraically equivalent under linear shock
+averaging because every expectation-bearing block is linear in ``E[inside]``).
 """
 
 from __future__ import annotations
@@ -233,9 +235,10 @@ def make_equations(layout: Layout):
     def equations(
         state, policy, next_state, next_policy, constants
     ) -> Dict[str, Array]:
-        """Single-draw residuals (the standard loss path averages them over
-        shocks; every expectation-bearing block is linear in E[inside], so the
-        average of these equals combine_fn(E[inside]))."""
+        """Single-draw residuals composing ``inside_fn`` and ``combine_fn``
+        (used by one-step callers; training and evaluation dispatch to the
+        two-stage hooks because ``combine_fn`` is set, and linear shock
+        averaging of these agrees with ``combine_fn(E[inside])``)."""
         inside = inside_fn(state, policy, next_state, next_policy, constants)
         return combine_fn(state, policy, inside, constants)
 

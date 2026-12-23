@@ -111,8 +111,9 @@ class RSSMarketClearingNet(eqx.Module):
     eps_corr: float = eqx.field(static=True)
     k_mask: float = eqx.field(static=True)
     a_mask: float = eqx.field(static=True)
-    # Checkpoint parity uses raw state inputs, but shared interp/viz tooling
-    # expects every policy module to expose normalization metadata.
+    # Checkpoint parity uses raw state inputs; keep the normalization metadata
+    # fields so policy inspection (e.g. checkpoint_record.policy_fields) sees
+    # a uniform interface.
     input_shift: Optional[tuple] = eqx.field(static=True)
     input_scale: Optional[tuple] = eqx.field(static=True)
 

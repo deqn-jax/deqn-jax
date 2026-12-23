@@ -59,7 +59,10 @@ def plot_irf_grid(
             by packing the CSV output of ``run_irf``.
         variables: which columns to plot. Default picks a compact macro
             summary (y_gdp, pi, R, i, c, K_p).
-        shock_labels: pretty-print for row labels. Defaults to shock name.
+        shock_labels: overrides for row labels (merged over built-in macro
+            defaults; unmapped shocks fall back to the raw shock name).
+        var_labels: overrides for column titles (merged over built-in
+            variable defaults; unmapped variables fall back to the raw name).
         title: figure suptitle.
         mark_t1: annotate the t=1 value on each panel. Useful because the
             "initial response" is where IRF shape is most interpretable;

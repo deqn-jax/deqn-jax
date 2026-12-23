@@ -125,13 +125,15 @@ def equations(
     next_policy: Array,
     constants: Dict,
 ) -> Dict[str, Array]:
-    """Single-shock residual for eval / diagnostics / the contract test.
+    """Single-shock residual composition for contract tests and one-step probes.
 
-    Training uses the MC-correct two-stage path (``inside_fn`` + ``combine_fn``).
-    This composition reuses the same pieces with a single ``next_state``
-    realization standing in for the expectation: it yields the correct
-    ``equation_names`` and a usable (single-draw, hence biased) residual for
-    ``evaluate.py`` / ``irf.py``. Keys equal ``EQUATION_NAMES``.
+    Both training and evaluation (``evaluate.diagnostics.euler_equation_errors``
+    via ``training.loss.expected_residuals``) use the two-stage path
+    (``inside_fn`` + ``combine_fn``). This composition evaluates both stages on
+    a single ``next_state`` realization (biased as an expectation estimator) for
+    single-step callers such as ``checkpoint_record.evaluate_probe`` and
+    ``test_model_contract``. Keys are ``euler_0..euler_{H-2}``, matching
+    ``model.equation_names`` for any generation count ``H = len(l_cycle)``.
     """
     inside = inside_fn(state, policy, next_state, next_policy, constants)
     return combine_fn(state, policy, inside, constants)

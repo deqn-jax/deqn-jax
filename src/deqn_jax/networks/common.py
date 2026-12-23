@@ -202,10 +202,10 @@ def _apply_hard_clip(
     where the two arguments compare equal, and XLA has been observed to
     fold ``min(x, inf)`` into a select whose dead branch is ``inf - inf``.
 
-    ``margin`` shrinks the feasible box symmetrically (the anchored networks
-    keeps its anchored outputs 1e-4 inside the model bounds). At the
-    default ``0.0`` no arithmetic is performed on the bounds at all, so
-    the result is bit-identical to a bare ``maximum``/``minimum`` pair.
+    ``margin`` shrinks the feasible box symmetrically (unused by default:
+    ``LinearPlusMLP._finish`` passes ``0.0``). At the default ``0.0`` no
+    arithmetic is performed on the bounds at all, so the result is
+    bit-identical to a bare ``maximum``/``minimum`` pair.
 
     The bounds are architecture constants, never trainable, hence the
     ``stop_gradient``.

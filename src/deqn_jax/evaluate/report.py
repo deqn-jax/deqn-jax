@@ -54,7 +54,7 @@ def check_run(run: Path):
     ckpts = run / "checkpoints"
     best = Path(best_checkpoint_path(str(ckpts)))
     ckpt = best if best.exists() else sorted(ckpts.glob("checkpoint_*.eqx"))[-1]
-    # The loader's model carries the run's calibration (config.yaml constants).
+    # The loader's model carries the run's calibration (checkpoint sidecar or config.yaml).
     net, model = load_policy_from_checkpoint(str(ckpt))
     check = check_solution(
         net, model, load_exact_policy(run), getattr(module, "SHOCK_NODES_PER_DIM", None)

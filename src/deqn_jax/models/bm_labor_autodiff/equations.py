@@ -90,7 +90,7 @@ def definitions(state: Array, policy: Array, constants: Dict) -> Dict[str, Array
     return {"Z": Z, "y": y, "mpk": mpk, "w": w, "c": c, "s": sav, "u_c": u_c}
 
 
-# State is (k, z); policy is (sav_rate, L). Labor FOC = dPi/d(policy[1]).
+# State is (k, z); policy is (sav_rate, L). Labor FOC = -dPi/d(policy[1]).
 equations = euler_from_period_return(
     period_return_fn=period_return,
     step_fn=step,
