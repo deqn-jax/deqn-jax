@@ -55,6 +55,7 @@ __all__ = [
     "sample",
     "is_warm",
     "compute_priorities",
+    "make_replay_hook",
 ]
 
 
@@ -191,3 +192,39 @@ def compute_priorities(
     prio = jnp.sum(res_arr**2, axis=0)  # [N]
     prio = jnp.where(jnp.isfinite(prio), prio, jnp.float32(0.0))
     return prio
+
+
+def make_replay_hook(model: Any, replay_cfg: Any):
+    """Build ``(on_rollout, on_dataset)`` cycle hooks for a replay buffer.
+
+    Keeps the exact PRNG split order and write/sample semantics that used to
+    live inline inside ``training/cycle.py``, while letting the core cycle run
+    without importing ``replay``.
+    """
+
+    def on_rollout(state, trajectory: Array, shock_scale: Array):
+        traj_flat = trajectory.reshape(-1, model.n_states)
+        prio_key, state_key = jax.random.split(state.key)
+        state = state._replace(key=state_key)
+        prios = compute_priorities(
+            model, state.params, traj_flat, prio_key, shock_scale=shock_scale
+        )
+        return state._replace(replay_state=write(state.replay_state, traj_flat, prios))
+
+    def on_dataset(state, dataset: Array):
+        if is_warm(state.replay_state, replay_cfg.capacity, replay_cfg.min_fill_frac):
+            n_buffered = int(replay_cfg.mix_ratio * dataset.shape[0])
+            if n_buffered > 0:
+                sample_key, state_key = jax.random.split(state.key)
+                state = state._replace(key=state_key)
+                buffered, _ = sample(
+                    state.replay_state,
+                    sample_key,
+                    n_buffered,
+                    alpha=replay_cfg.priority_alpha,
+                    eps=replay_cfg.priority_eps,
+                )
+                dataset = jnp.concatenate([dataset, buffered], axis=0)
+        return state, dataset
+
+    return on_rollout, on_dataset

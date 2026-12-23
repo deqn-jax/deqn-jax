@@ -28,7 +28,7 @@ def test_penalty_follows_value_dtype():
 
 
 def test_aux_bound_entry_and_total_stay_float64():
-    model = BM._replace(state_bounds={"no_such_state": {"lower": 0.0}})
+    model = BM._replace(definition_bounds={"no_such_def": {"lower": 0.0}})
     ss, sp = model.steady_state_fn(model.constants)
     states = jnp.broadcast_to(jnp.asarray(ss), (4, model.n_states))
 
@@ -36,5 +36,5 @@ def test_aux_bound_entry_and_total_stay_float64():
         return jnp.broadcast_to(jnp.asarray(sp), (s.shape[0], model.n_policies))
 
     total, eq = compute_loss(model, policy_fn, states, jax.random.PRNGKey(0))
-    assert eq["aux_state_bounds"].dtype == jnp.float64
+    assert eq["aux_definition_bounds"].dtype == jnp.float64
     assert total.dtype == jnp.float64

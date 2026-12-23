@@ -142,11 +142,10 @@ class ModelSpec(NamedTuple):
     #     penalty_lower * mean(max(0, lower - value) ** 2)
     # for each bounded variable (analogous for upper). Missing penalty
     # coefficients default to 1/bound**2 (upstream convention). Use
-    # state_bounds for states and definition_bounds for derived quantities
-    # computed via ``definitions_fn``. Hard-clipped policies are enforced
-    # via ``policy_lower``/``policy_upper`` with the activation layer,
+    # definition_bounds for derived quantities computed via
+    # ``definitions_fn``. Hard-clipped policies are enforced via
+    # ``policy_lower``/``policy_upper`` with the activation layer,
     # separately from this soft mechanism.
-    state_bounds: Optional[Dict[str, Dict[str, float]]] = None
     definition_bounds: Optional[Dict[str, Dict[str, float]]] = None
 
     # Optional: called once before training starts, given the loaded

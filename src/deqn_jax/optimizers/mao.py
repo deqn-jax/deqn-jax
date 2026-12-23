@@ -19,7 +19,6 @@ import jax.numpy as jnp
 from jax import Array
 
 from deqn_jax.optimizers._step_common import StepCapabilities, StepConfig
-from deqn_jax.optimizers.registry import OptimizerKind, register_optimizer
 
 CAPABILITIES = StepCapabilities(grad_clip=True, two_stage=True)
 
@@ -133,11 +132,6 @@ class _MAOFactory:
             epsilon=self.epsilon,
             n_tasks=n_tasks,
         )
-
-
-@register_optimizer("mao", kind=OptimizerKind.MAO)
-def _mao(config):
-    return _MAOFactory(config)
 
 
 def make_grad_step_mao(model, mao_opt: Any, cfg: StepConfig):

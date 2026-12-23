@@ -85,19 +85,15 @@ def test_unlisted_values_ignored():
 # ---------------------------------------------------------------------------
 
 
-def _loss_with_bound(bound_kind: str, **kwargs):
-    """Run compute_loss on brock_mirman with a state or definition bound
-    injected into the ModelSpec. Returns (total_loss, eq_losses)."""
+def _loss_with_definition_bound(**kwargs):
+    """Run compute_loss on brock_mirman with a definition bound injected."""
     import jax
 
     from deqn_jax.models.brock_mirman import MODEL as _M
     from deqn_jax.networks import mlp as mlp_mod
     from deqn_jax.training.loss import compute_loss
 
-    if bound_kind == "state":
-        model = _M._replace(state_bounds=kwargs["spec"])
-    else:
-        model = _M._replace(definition_bounds=kwargs["spec"])
+    model = _M._replace(definition_bounds=kwargs["spec"])
 
     key = jax.random.PRNGKey(0)
     net = mlp_mod.create_mlp(
@@ -109,8 +105,6 @@ def _loss_with_bound(bound_kind: str, **kwargs):
         policy_upper=model.policy_upper,
         key=key,
     )
-    # A batch of states. We can push some outside the bound using the
-    # "violator" flag.
     states = kwargs["states"]
     total, eq_losses = compute_loss(
         model=model,
@@ -122,46 +116,29 @@ def _loss_with_bound(bound_kind: str, **kwargs):
     return float(total), {k: float(v) for k, v in eq_losses.items()}
 
 
-def test_state_bounds_add_aux_key_when_spec_present():
-    """An aux_state_bounds entry appears in eq_losses when state_bounds
-    is declared on the model, regardless of violation magnitude."""
-    states = jnp.array([[0.5, 0.1], [0.8, 0.2]])  # [k, z] -- all well inside k>=1e-6
-    total, eq = _loss_with_bound(
-        "state",
-        spec={"k": {"lower": 1e-6, "penalty_lower": 1.0}},
-        states=states,
-    )
-    assert "aux_state_bounds" in eq
-    # No violation -> the penalty term is 0, but the key is still reported.
-    assert eq["aux_state_bounds"] == 0.0
-
-
-def test_state_bound_penalty_fires_on_violation():
-    """If state values fall below the lower bound, the penalty > 0."""
-    # k=0 violates lower=1e-2 by 1e-2 each; penalty = 1 * 1e-4 = 1e-4.
-    states = jnp.array([[0.0, 0.0], [0.0, 0.0]])
-    _, eq = _loss_with_bound(
-        "state",
-        spec={"k": {"lower": 1e-2, "penalty_lower": 1.0}},
-        states=states,
-    )
-    assert eq["aux_state_bounds"] == pytest.approx(1e-4, rel=1e-4)
-
-
 def test_definition_bounds_add_aux_key_when_spec_present():
     """Definition bounds key appears when spec is declared."""
     states = jnp.array([[0.5, 0.1], [0.8, 0.2]])
-    _, eq = _loss_with_bound(
-        "definition",
+    _, eq = _loss_with_definition_bound(
         spec={"c": {"lower": 0.0, "penalty_lower": 1.0}},
         states=states,
     )
     assert "aux_definition_bounds" in eq
+    assert eq["aux_definition_bounds"] == 0.0
+
+
+def test_definition_bound_penalty_fires_on_violation():
+    """If derived consumption falls below the lower bound, the penalty > 0."""
+    states = jnp.array([[0.5, 0.1], [0.8, 0.2]])
+    _, eq = _loss_with_definition_bound(
+        spec={"c": {"lower": 10.0, "penalty_lower": 1.0}},
+        states=states,
+    )
+    assert eq["aux_definition_bounds"] > 0.0
 
 
 def test_no_bounds_declared_means_no_aux_key():
-    """When neither state_bounds nor definition_bounds are set, no aux
-    keys for them appear in eq_losses."""
+    """When definition_bounds is not set, no aux key appears in eq_losses."""
     import jax
 
     from deqn_jax.models.brock_mirman import MODEL
@@ -186,7 +163,6 @@ def test_no_bounds_declared_means_no_aux_key():
         key=jax.random.PRNGKey(1),
         mc_samples=2,
     )
-    assert "aux_state_bounds" not in eq
     assert "aux_definition_bounds" not in eq
 
 

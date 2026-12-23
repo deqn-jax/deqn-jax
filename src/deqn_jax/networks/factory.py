@@ -19,9 +19,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from deqn_jax.networks.linear_plus_mlp import create_linear_plus_mlp
-from deqn_jax.networks.lstm import create_lstm
 from deqn_jax.networks.mlp import create_mlp
-from deqn_jax.networks.transformer import create_transformer
 from deqn_jax.types import ModelSpec
 
 
@@ -102,6 +100,8 @@ def build_policy_net(model: ModelSpec, net_key, hidden_sizes, network_config):
 
     # Create policy network based on type
     if net_type == "lstm":
+        from deqn_jax.networks.lstm import create_lstm
+
         policy_net = create_lstm(
             n_states=model.n_states,
             n_policies=model.n_policies,
@@ -114,6 +114,8 @@ def build_policy_net(model: ModelSpec, net_key, hidden_sizes, network_config):
             key=net_key,
         )
     elif net_type == "transformer":
+        from deqn_jax.networks.transformer import create_transformer
+
         # For Transformer, hidden_sizes is a single value (hidden_dim)
         # Handle case where hidden_sizes is a single int (from --set override)
         if isinstance(hidden_sizes, int):
