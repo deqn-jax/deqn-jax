@@ -565,7 +565,7 @@ def test_ergodic_reset_with_real_sequence_policy():
         ss_reset_frac=1.0,
         reset_std=ergodic_state_std(model),
     )
-    trajectory, final, history, _ = rollout(state)
+    trajectory, final, history, _, _ = rollout(state)
     assert trajectory.shape == (3, 4, model.n_states)
     np.testing.assert_array_equal(history[:, -1], final)
     assert jnp.all(jnp.isfinite(history))

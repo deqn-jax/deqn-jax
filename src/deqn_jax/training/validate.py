@@ -368,6 +368,7 @@ def _check_resume_config(saved, requested):
         "wandb_project",
         "log_every",
         "verbose",
+        "rollout_max_sigma",  # Applied to loaded seeds, not the saved policy/state.
     }
 
     def changed(a, b, prefix=""):
