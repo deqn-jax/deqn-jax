@@ -129,15 +129,6 @@ def probe_states(model, dtype):
     if model.steady_state_fn is not None:
         ss, _ = model.steady_state_fn(model.constants)
         states = ss + 0.25 * (states - ss)
-    for name, bounds in (model.state_bounds or {}).items():
-        i = model.state_names.index(name)
-        states = states.at[:, i].set(
-            jnp.clip(
-                states[:, i],
-                bounds.get("lower", -jnp.inf),
-                bounds.get("upper", jnp.inf),
-            )
-        )
     return jnp.asarray(states, dtype=dtype)
 
 

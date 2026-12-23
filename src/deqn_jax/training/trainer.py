@@ -37,12 +37,6 @@ from deqn_jax.training.checkpointing import (
 from deqn_jax.training.checkpointing import (
     maybe_save_best as _maybe_save_best,
 )
-
-# _build_custom_loss_fn (builds the composite / barrier / huber / moment loss
-# object) now lives in training/composite_loss.py, beside make_composite_loss.
-from deqn_jax.training.composite_loss import (  # noqa: E402  (re-export)
-    _build_custom_loss_fn,
-)
 from deqn_jax.training.history import get_history_len
 
 # ---------------------------------------------------------------------------
@@ -95,6 +89,7 @@ from deqn_jax.training.reporting import (
 # training/state_init.py (pre-loop construction). Re-imported here under
 # the same names so call sites + external imports read unchanged.
 from deqn_jax.training.state_init import (  # noqa: E402  (re-export)
+    _build_custom_loss_fn,
     _build_initial_state,
     _resolve_model_for_training,
     _validate_train_config,

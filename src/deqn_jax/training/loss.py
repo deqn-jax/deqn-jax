@@ -704,32 +704,16 @@ def compute_loss(
         total_loss = total_loss + barrier_weight * barrier
         eq_losses["aux_state_barrier"] = barrier
 
-    # Declarative bound penalties (states and/or definitions). Matches the
-    # DEQN-MAO ``penalty_bounds_policy`` soft-penalty pattern but driven
-    # by per-variable specs on the model rather than hand-written code.
-    if model.state_bounds or model.definition_bounds:
+    # Declarative definition-bound penalties. Matches the DEQN-MAO
+    # ``penalty_bounds_policy`` soft-penalty pattern driven by per-variable
+    # specs on the model rather than hand-written code.
+    if model.definition_bounds and model.definitions_fn is not None:
         current_states = states[:, -1, :] if states.ndim == 3 else states
-        policy_out = None
-        defs_dict = None
-        if model.definition_bounds and model.definitions_fn is not None:
-            policy_out = policy_fn(states)
-            defs_dict = model.definitions_fn(
-                current_states, policy_out, model.constants
-            )
-
-        if model.state_bounds:
-            state_vals = {
-                name: current_states[:, i]
-                for i, name in enumerate(model.state_names or ())
-            }
-            p_state = _compute_bound_penalty(state_vals, model.state_bounds)
-            total_loss = total_loss + p_state
-            eq_losses["aux_state_bounds"] = p_state
-
-        if model.definition_bounds and defs_dict is not None:
-            p_def = _compute_bound_penalty(defs_dict, model.definition_bounds)
-            total_loss = total_loss + p_def
-            eq_losses["aux_definition_bounds"] = p_def
+        policy_out = policy_fn(states)
+        defs_dict = model.definitions_fn(current_states, policy_out, model.constants)
+        p_def = _compute_bound_penalty(defs_dict, model.definition_bounds)
+        total_loss = total_loss + p_def
+        eq_losses["aux_definition_bounds"] = p_def
 
     return total_loss, eq_losses
 

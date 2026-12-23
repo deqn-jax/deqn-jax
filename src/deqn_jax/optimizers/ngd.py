@@ -20,8 +20,6 @@ import jax.numpy as jnp
 import optax
 from jax import Array
 
-from deqn_jax.optimizers.registry import OptimizerKind, register_optimizer
-
 
 class NGDState(NamedTuple):
     """State for ``ngd``: step count and the running average of g²."""
@@ -70,12 +68,3 @@ def ngd(
         return preconditioned, NGDState(count=state.count + 1, fisher_diag=new_fisher)
 
     return optax.GradientTransformation(init_fn, update_fn)
-
-
-@register_optimizer("ngd", kind=OptimizerKind.STANDARD)
-def _ngd(config):
-    return ngd(
-        learning_rate=config.learning_rate,
-        damping=config.damping,
-        decay=config.decay,
-    )

@@ -47,6 +47,9 @@ ALL_CASES: Tuple[str, ...] = (
     "coverage",
     "res_sobolev",
     "p_disaster",
+    "replay",
+    "moment_matching",
+    "pcgrad",
 )
 
 
@@ -82,12 +85,14 @@ def _array_hash(arr: np.ndarray) -> str:
     return h.hexdigest()
 
 
-def _build_case_config(case_name: str, tree_root: Path):
+def _build_case_config(case_name: str, tree_root: Path, moment_dir: Path | None = None):
     from deqn_jax.config import (
         CompositeLossConfig,
         CoverageConfig,
+        MomentMatchingConfig,
         NetworkConfig,
         OptimizerConfig,
+        ReplayBufferConfig,
         TrainConfig,
     )
 
@@ -230,6 +235,64 @@ def _build_case_config(case_name: str, tree_root: Path):
             verbose=False,
         )
 
+    if case_name == "replay":
+        return TrainConfig(
+            model="brock_mirman",
+            fp64=True,
+            episodes=3,
+            batch_size=8,
+            episode_length=4,
+            mc_samples=2,
+            seed=7,
+            replay_buffer=ReplayBufferConfig(
+                enabled=True,
+                capacity=64,
+                min_fill_frac=0.25,
+                mix_ratio=0.5,
+            ),
+            network=NetworkConfig(hidden_sizes=(16,)),
+            optimizer=OptimizerConfig(name="adam", learning_rate=1e-3),
+            n_minibatches_per_epoch=2,
+            verbose=False,
+        )
+
+    if case_name == "moment_matching":
+        assert moment_dir is not None
+        return TrainConfig(
+            model="brock_mirman",
+            fp64=True,
+            episodes=2,
+            batch_size=8,
+            episode_length=4,
+            mc_samples=2,
+            seed=8,
+            moment_matching=MomentMatchingConfig(
+                enabled=True,
+                weight=0.1,
+                dynare_dir=str(moment_dir),
+            ),
+            network=NetworkConfig(hidden_sizes=(16,)),
+            optimizer=OptimizerConfig(name="adam", learning_rate=1e-3),
+            n_minibatches_per_epoch=1,
+            verbose=False,
+        )
+
+    if case_name == "pcgrad":
+        return TrainConfig(
+            model="bm_labor",
+            fp64=True,
+            episodes=2,
+            batch_size=8,
+            episode_length=4,
+            mc_samples=2,
+            seed=9,
+            gradient_surgery="pcgrad",
+            network=NetworkConfig(hidden_sizes=(16,)),
+            optimizer=OptimizerConfig(name="adam", learning_rate=1e-3),
+            n_minibatches_per_epoch=1,
+            verbose=False,
+        )
+
     raise ValueError(f"Unknown case {case_name!r}. Valid: {list(ALL_CASES)}")
 
 
@@ -265,25 +328,30 @@ def _run_worker(tree_root: Path, cases: Sequence[str], out_path: Path) -> int:
         "__cases__": np.asarray(list(cases)),
     }
 
-    for case_name in cases:
-        t0 = time.perf_counter()
-        cfg = _build_case_config(case_name, tree_root)
-        params, history = train_from_config(cfg)
-        elapsed = time.perf_counter() - t0
+    with tempfile.TemporaryDirectory(prefix="deqn_compare_moments_") as mdir:
+        moment_dir = Path(mdir)
+        (moment_dir / "dynare_moments.csv").write_text(
+            "variable,mean,std\nsav_rate,0.3564,0.01\n"
+        )
+        for case_name in cases:
+            t0 = time.perf_counter()
+            cfg = _build_case_config(case_name, tree_root, moment_dir=moment_dir)
+            params, history = train_from_config(cfg)
+            elapsed = time.perf_counter() - t0
 
-        losses = np.asarray(history["loss"], dtype=np.float64)
-        leaves = [
-            np.ascontiguousarray(np.asarray(leaf))
-            for leaf in jax.tree.leaves(eqx.filter(params, eqx.is_array))
-        ]
+            losses = np.asarray(history["loss"], dtype=np.float64)
+            leaves = [
+                np.ascontiguousarray(np.asarray(leaf))
+                for leaf in jax.tree.leaves(eqx.filter(params, eqx.is_array))
+            ]
 
-        payload[f"{case_name}__losses"] = losses
-        payload[f"{case_name}__loss_hash"] = np.asarray(_array_hash(losses))
-        payload[f"{case_name}__param_hash"] = np.asarray(_leaf_hash(leaves))
-        payload[f"{case_name}__n_leaves"] = np.asarray(len(leaves), dtype=np.int64)
-        payload[f"{case_name}__elapsed_s"] = np.asarray(elapsed, dtype=np.float64)
-        for i, leaf in enumerate(leaves):
-            payload[f"{case_name}__leaf_{i}"] = leaf
+            payload[f"{case_name}__losses"] = losses
+            payload[f"{case_name}__loss_hash"] = np.asarray(_array_hash(losses))
+            payload[f"{case_name}__param_hash"] = np.asarray(_leaf_hash(leaves))
+            payload[f"{case_name}__n_leaves"] = np.asarray(len(leaves), dtype=np.int64)
+            payload[f"{case_name}__elapsed_s"] = np.asarray(elapsed, dtype=np.float64)
+            for i, leaf in enumerate(leaves):
+                payload[f"{case_name}__leaf_{i}"] = leaf
 
     np.savez(out_path, **payload)
     return 0

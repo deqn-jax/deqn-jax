@@ -21,8 +21,6 @@ import jax.numpy as jnp
 import optax
 from jax import Array
 
-from deqn_jax.optimizers.registry import OptimizerKind, register_optimizer
-
 
 class ShampooState(NamedTuple):
     """Shampoo optimizer state."""
@@ -129,11 +127,3 @@ def shampoo(
         return new_updates, ShampooState(count=count, L=new_L, R=new_R)
 
     return optax.GradientTransformation(init_fn, update_fn)
-
-
-@register_optimizer("shampoo", kind=OptimizerKind.STANDARD)
-def _shampoo(config):
-    return shampoo(
-        learning_rate=config.learning_rate,
-        precond_update_freq=config.precond_update_freq,
-    )

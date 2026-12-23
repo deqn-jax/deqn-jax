@@ -18,7 +18,6 @@ from deqn_jax.optimizers._step_common import (
     finalize_step,
     make_loss_call,
 )
-from deqn_jax.optimizers.registry import OptimizerKind, register_optimizer
 from deqn_jax.types import Metrics, ModelSpec, TrainState
 
 CAPABILITIES = StepCapabilities(
@@ -30,14 +29,6 @@ CAPABILITIES = StepCapabilities(
     two_stage=True,
     def_bounds=True,
 )
-
-
-@register_optimizer("lbfgs", kind=OptimizerKind.LBFGS)
-def _lbfgs(config):
-    return optax.lbfgs(
-        learning_rate=config.learning_rate,
-        memory_size=config.memory_size,
-    )
 
 
 def make_grad_step_lbfgs(model: ModelSpec, opt: Any, cfg: StepConfig):

@@ -1,63 +1,50 @@
 """Optimizers for DEQN-JAX.
 
-Includes:
-- Standard optimizers via Optax
-- ``ngd``: an RMSProp-style diagonal scaling (named NGD; not a natural-gradient step)
-- Multi-Adaptive Optimizer (per-equation moments)
-- Kronecker-factored Shampoo
-- L-BFGS via optax
-- Gauss-Newton / implicit Gauss-Newton / Levenberg-Marquardt for residual minimization
-
-Every optimizer is registered by name in ``registry.py`` and created via
-``create_optimizer(config)``. ``deqn-jax optimizers`` lists the
-registered names with their kinds; ``list_optimizers()`` returns the names.
+Core optax optimizers are registered in ``registry.py`` without importing
+addon optimizer modules (``ngd``, ``shampoo``, ``mao``, ``lbfgs``,
+``gauss_newton``). Addon symbols remain importable from ``deqn_jax.optimizers``
+lazily via ``__getattr__``.
 """
 
-# Import all optimizer modules to trigger @register_optimizer
-from deqn_jax.optimizers import lbfgs as _lbfgs_mod  # noqa: F401
-from deqn_jax.optimizers import mao as _mao_mod  # noqa: F401
-from deqn_jax.optimizers import ngd as _ngd_mod  # noqa: F401
-from deqn_jax.optimizers import shampoo as _shampoo_mod  # noqa: F401
-from deqn_jax.optimizers.gauss_newton import (
-    GaussNewton,
-    GaussNewtonState,
-    ImplicitGaussNewton,
-    ImplicitGaussNewtonState,
-    LevenbergMarquardt,
-    gauss_newton,
-    implicit_gauss_newton,
-    levenberg_marquardt,
-)
-from deqn_jax.optimizers.mao import MAOState, MAOTransform
-from deqn_jax.optimizers.ngd import NGDState, ngd
-from deqn_jax.optimizers.registry import (  # noqa: F401
+import importlib
+
+from deqn_jax.optimizers.registry import (
     OptimizerKind,
     create_optimizer,
     list_optimizers,
     register_optimizer,
 )
-from deqn_jax.optimizers.shampoo import ShampooState, shampoo
+
+_LAZY_EXPORTS = {
+    "MAOTransform": "mao",
+    "MAOState": "mao",
+    "ngd": "ngd",
+    "NGDState": "ngd",
+    "shampoo": "shampoo",
+    "ShampooState": "shampoo",
+    "GaussNewton": "gauss_newton",
+    "GaussNewtonState": "gauss_newton",
+    "ImplicitGaussNewton": "gauss_newton",
+    "ImplicitGaussNewtonState": "gauss_newton",
+    "LevenbergMarquardt": "gauss_newton",
+    "gauss_newton": "gauss_newton",
+    "implicit_gauss_newton": "gauss_newton",
+    "levenberg_marquardt": "gauss_newton",
+}
+
+
+def __getattr__(name: str):
+    mod_name = _LAZY_EXPORTS.get(name)
+    if mod_name is not None:
+        mod = importlib.import_module(f"deqn_jax.optimizers.{mod_name}")
+        return getattr(mod, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
-    # Registry
     "OptimizerKind",
     "create_optimizer",
     "list_optimizers",
     "register_optimizer",
-    # Custom optimizers
-    "MAOTransform",
-    "MAOState",
-    "ngd",
-    "NGDState",
-    "shampoo",
-    "ShampooState",
-    # GN/LM
-    "GaussNewton",
-    "GaussNewtonState",
-    "ImplicitGaussNewton",
-    "ImplicitGaussNewtonState",
-    "LevenbergMarquardt",
-    "gauss_newton",
-    "implicit_gauss_newton",
-    "levenberg_marquardt",
+    *_LAZY_EXPORTS,
 ]

@@ -13,7 +13,7 @@ Two builders:
   ``train_from_config`` consumes.
 """
 
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 import jax
 import jax.numpy as jnp
@@ -147,7 +147,7 @@ def make_cycle_step(
     n_minibatches_per_epoch: Optional[int],
     history_len: int = 1,
     sorted_within_batch: bool = False,
-    replay_cfg: Optional[Any] = None,
+    replay_hook: Optional[Tuple[Callable, Callable]] = None,
 ):
     """Generic DEQN-style cycle: 1 rollout + n_epochs × minibatch sweep.
 
@@ -156,25 +156,19 @@ def make_cycle_step(
     The rollout is kind-agnostic; only the per-batch grad step differs.
 
     ``sorted_within_batch`` (default False): when True and history_len==1,
-    minibatches are contiguous slices of the trajectory-major data (RL-style;
-    a slice can span several trajectories when episode_length is not a multiple of
-    batch_size) rather than IID-shuffled samples. Batch order is shuffled; intra-batch
-    order is preserved. See TrainConfig docstring.
+    minibatches are contiguous slices of the trajectory-major data rather than
+    IID-shuffled samples.
 
-    ``replay_cfg`` (default None): when provided AND ``replay_cfg.enabled``,
-    a prioritized state-replay buffer (held on ``state.replay_state``) is
-    written to after each rollout and sampled into the minibatch dataset.
-    Incompatible with ``sorted_within_batch`` (buffer rows break trajectory
-    contiguity) — raises at builder time.
+    ``replay_hook`` (default None): optional ``(on_rollout, on_dataset)`` pair
+    supplied by ``training/replay.py`` so the core cycle has no replay import.
     """
-    use_replay = replay_cfg is not None and getattr(replay_cfg, "enabled", False)
-    if use_replay and sorted_within_batch:
+    if replay_hook is not None and sorted_within_batch:
         raise ValueError(
             "replay_buffer.enabled and sorted_within_batch are incompatible: "
             "buffer rows break the trajectory-contiguous-chunk semantics that "
             "sorted_within_batch relies on. Disable one."
         )
-    if use_replay and history_len > 1:
+    if replay_hook is not None and history_len > 1:
         raise NotImplementedError(
             "Replay buffer for sequence networks (history_len > 1) is a v2 "
             "follow-up. v1 supports MLP only."
@@ -186,83 +180,30 @@ def make_cycle_step(
         shock_scale: Array = jnp.array(1.0),
     ) -> Tuple[TrainState, Metrics]:
         # 1. Rollout — one JIT'd call.
-        # Note: `rollout_fn` returns trajectory = [s_0, ..., s_{T-1}] and
-        # final_carry_state = s_T (T transitions total). The *reference*
-        # DEQN_MAO stores [s_0, ..., s_{T-1}] in state_episode and seeds
-        # the next cycle from state_episode[T-1] = s_{T-1} (so cycles
-        # overlap by one state, and each cycle advances T-1 transitions).
-        # We use trajectory[-1] = s_{T-1} for seeding to match that
-        # convention; final_carry_state is discarded.
         trajectory, _final_after_T, final_history, new_key = rollout_fn(
             state, shock_scale
         )
-        next_seed = trajectory[-1]
-        # Persist the history window alongside episode_state so recurrent
-        # policies see continuous trajectories across cycles instead of
-        # a constant-prefix rebuild at every rollout. For MLP (history_len=1)
-        # final_history passes through as None.
+        # Seed the next cycle with s_{T-1}, not the final s_T: cycles overlap by
+        # one state, as in DEQN-MAO.
         state = state._replace(
-            episode_state=next_seed,
+            episode_state=trajectory[-1],
             key=new_key,
             history_state=final_history,
         )
 
-        # 1b. Replay buffer write — once per cycle, after rollout.
-        # Computes residual-based priorities at the trajectory states under
-        # the *current* policy and stores both into a fixed-shape ring on
-        # state.replay_state. Enabled only when replay_cfg.enabled is True.
-        if use_replay:
-            from deqn_jax.training import replay as _replay
-
-            traj_flat = trajectory.reshape(-1, model.n_states)
-            prio_key, state_key = jax.random.split(state.key)
-            state = state._replace(key=state_key)
-            prios = _replay.compute_priorities(
-                model, state.params, traj_flat, prio_key, shock_scale=shock_scale
-            )
-            new_replay = _replay.write(state.replay_state, traj_flat, prios)
-            state = state._replace(replay_state=new_replay)
+        if replay_hook is not None:
+            state = replay_hook[0](state, trajectory, shock_scale)
 
         # 2. Build the minibatch dataset from the full trajectory.
-        # Two layouts (chosen at trace time via sorted_within_batch):
-        # - time-major [T*B, D]: reshape trajectory [T, B, D] directly.
-        #   IID shuffling of all samples, used when sorted_within_batch=False.
-        # - trajectory-major [B*T, D]: transpose to [B, T, D] first.
-        #   Contiguous slices of length `batch_size` are temporal segments
-        #   (one trajectory when episode_length is a multiple of batch_size);
-        #   used when sorted_within_batch=True.
         if history_len > 1:
-            # Sequence path: windows already carry temporal coherence.
-            # sorted_within_batch is a no-op here.
             dataset = build_history_windows(trajectory, history_len)
         elif sorted_within_batch:
-            # [T, B, D] -> [B, T, D] -> [B*T, D]
             dataset = jnp.transpose(trajectory, (1, 0, 2)).reshape(-1, model.n_states)
         else:
             dataset = trajectory.reshape(-1, model.n_states)
 
-        # 2b. Replay buffer sample — concat priority-weighted past states into
-        # the dataset. Python-side warmup gate: until n_filled crosses the
-        # min_fill_frac threshold the dataset is current-trajectory only.
-        if use_replay:
-            from deqn_jax.training import replay as _replay
-
-            assert replay_cfg is not None  # narrowing for type-checkers
-            if _replay.is_warm(
-                state.replay_state, replay_cfg.capacity, replay_cfg.min_fill_frac
-            ):
-                n_buffered = int(replay_cfg.mix_ratio * dataset.shape[0])
-                if n_buffered > 0:
-                    sample_key, state_key = jax.random.split(state.key)
-                    state = state._replace(key=state_key)
-                    buffered, _ = _replay.sample(
-                        state.replay_state,
-                        sample_key,
-                        n_buffered,
-                        alpha=replay_cfg.priority_alpha,
-                        eps=replay_cfg.priority_eps,
-                    )
-                    dataset = jnp.concatenate([dataset, buffered], axis=0)
+        if replay_hook is not None:
+            state, dataset = replay_hook[1](state, dataset)
 
         n_samples = dataset.shape[0]
         n_mbs_available = max(1, n_samples // batch_size)

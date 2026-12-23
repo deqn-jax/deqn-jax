@@ -168,6 +168,42 @@ def _muon(config):
     )
 
 
+@register_optimizer("ngd", kind=OptimizerKind.STANDARD)
+def _ngd(config):
+    from deqn_jax.optimizers.ngd import ngd
+
+    return ngd(
+        learning_rate=config.learning_rate,
+        damping=config.damping,
+        decay=config.decay,
+    )
+
+
+@register_optimizer("shampoo", kind=OptimizerKind.STANDARD)
+def _shampoo(config):
+    from deqn_jax.optimizers.shampoo import shampoo
+
+    return shampoo(
+        learning_rate=config.learning_rate,
+        precond_update_freq=config.precond_update_freq,
+    )
+
+
+@register_optimizer("lbfgs", kind=OptimizerKind.LBFGS)
+def _lbfgs(config):
+    return optax.lbfgs(
+        learning_rate=config.learning_rate,
+        memory_size=config.memory_size,
+    )
+
+
+@register_optimizer("mao", kind=OptimizerKind.MAO)
+def _mao(config):
+    from deqn_jax.optimizers.mao import _MAOFactory
+
+    return _MAOFactory(config)
+
+
 @register_optimizer("gn", kind=OptimizerKind.GN)
 def _gn(config):
     from deqn_jax.optimizers.gauss_newton import gauss_newton
