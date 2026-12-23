@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import ClassVar, Optional
 
 from pydantic import (
@@ -45,7 +46,11 @@ class OptimizerConfig(_ConfigBase):
     epsilon: float = Field(default=1e-8, description="Adam / MAO numerical floor.")
     damping: float = Field(
         default=1e-4,
-        description="Policy-metric damping for NGD; residual-metric damping for GN / IGN / LM; denominator epsilon for RMSProp.",
+        description="NGD: relative damping, lambda = damping * trace(F); try 1e-2 to 1e-1. Absolute residual-metric damping for GN / IGN / LM; denominator epsilon for RMSProp.",
+    )
+    policy_radius: Optional[float] = Field(
+        default=None,
+        description="NGD only: optional bound on the predicted RMS policy-level change on the batch in steady-state-scale units, including learning_rate and lr_scale. Does not bound policy slopes or cumulative drift.",
     )
     decay: float = Field(
         default=0.999, description="RMSProp squared-gradient EMA decay."
@@ -116,7 +121,7 @@ class OptimizerConfig(_ConfigBase):
     def _coerce_float_reject_bool(cls, v, info):
         return _coerce_float(v, f"optimizer.{info.field_name}")
 
-    @field_validator("grad_clip", mode="before")
+    @field_validator("grad_clip", "policy_radius", mode="before")
     @classmethod
     def _coerce_grad_clip(cls, v, info):
         return _coerce_optional_float(v, f"optimizer.{info.field_name}")
@@ -154,6 +159,12 @@ class OptimizerConfig(_ConfigBase):
             raise ValueError(f"weight_decay must be >= 0, got {self.weight_decay}")
         if self.grad_clip is not None and self.grad_clip <= 0:
             raise ValueError(f"grad_clip must be > 0, got {self.grad_clip}")
+        if self.policy_radius is not None and (
+            not math.isfinite(self.policy_radius) or self.policy_radius <= 0
+        ):
+            raise ValueError(
+                f"policy_radius must be finite and > 0, got {self.policy_radius}"
+            )
         if not (0 < self.beta1 < 1):
             raise ValueError(f"beta1 must be in (0, 1), got {self.beta1}")
         if not (0 < self.beta2 < 1):

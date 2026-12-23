@@ -202,11 +202,11 @@ See `src/deqn_jax/models/brock_mirman/` for the minimal reference and `src/deqn_
 ### Adding a new optimizer
 
 1. Create `src/deqn_jax/optimizers/your_opt.py`.
-2. Either return an `optax.GradientTransformation` (standard) or implement a custom class with `.init(params)` and `.update(...)`.
+2. Either return an `optax.GradientTransformation` (standard), or implement a custom state initializer and matching grad-step factory.
 3. Register with `@register_optimizer("name", kind=OptimizerKind.STANDARD)`.
 4. Wire the factory in `src/deqn_jax/optimizers/registry.py` and accepted config names; import optional implementations only when selected.
 
-Five train-step variants are dispatched from `make_train_step`: STANDARD, PCGRAD, MAO, LBFGS, GN. `OptimizerKind` has four members; PCGrad is gradient surgery on a STANDARD optimizer. Variants declare supported features through `StepCapabilities`.
+Six train-step variants are dispatched from `make_train_step`: STANDARD, PCGRAD, MAO, LBFGS, GN, NGD. `OptimizerKind` has five members; PCGrad is gradient surgery on a STANDARD optimizer. Variants declare supported features through `StepCapabilities`.
 
 ### Adding a new loss term
 
@@ -248,7 +248,7 @@ src/deqn_jax/
     standard.py / pcgrad.py / mao.py / lbfgs.py / gauss_newton.py / natural_gradient.py / shampoo.py (+ _step_common.py, the shared loss call and finalize step)
 
   training/
-    trainer.py            Main loop (slim orchestrator; 5 train-step variants STANDARD, PCGRAD, MAO, LBFGS, GN dispatched by make_train_step in assemble.py; validate.py checks contracts)
+    trainer.py            Main loop (slim orchestrator; 6 train-step variants STANDARD, PCGRAD, MAO, LBFGS, GN, NGD dispatched by make_train_step in assemble.py; validate.py checks contracts)
     loss.py               MC/quadrature expectations, residual MSE
     composite_loss.py     Anchor + Jacobian + barrier + Newton terms
     episode.py            lax.scan trajectory simulation

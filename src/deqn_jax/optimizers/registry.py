@@ -186,6 +186,7 @@ def _ngd(config):
     return ngd(
         learning_rate=config.learning_rate,
         damping=config.damping,
+        policy_radius=config.policy_radius,
     )
 
 

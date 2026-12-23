@@ -26,7 +26,6 @@ import jax
 
 from deqn_jax.training.checkpoint_record import (
     CheckpointMismatchError,
-    check_optimizer_semantics,
     checkpoint_digest,
     make_record,
     read_checkpoint_config,
@@ -298,7 +297,6 @@ def load_checkpoint_state(checkpoint_path, cfg, record, *, allow_mismatch=False)
             f"Checkpoint {checkpoint_path} does not match its sidecar's leaf-file digest; "
             "the snapshot/record pair is incomplete or was replaced"
         )
-    check_optimizer_semantics(cfg, record)
     resolve_runtime(cfg)
     config = TrainConfig.from_dict(cfg).model_copy(update={"verbose": False})
     episode = _checkpoint_episode(checkpoint_path, record)

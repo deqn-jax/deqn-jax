@@ -7,7 +7,7 @@ optax-style update on an explicit minibatch.
 
 Lives in ``optimizers/`` (rather than ``training/``) so each optimizer
 family owns its own grad-step variant — paired with ``mao.py``,
-``lbfgs.py``, ``gauss_newton.py``, and ``pcgrad.py``.
+``lbfgs.py``, ``gauss_newton.py``, ``natural_gradient.py``, and ``pcgrad.py``.
 """
 
 from typing import Any, Tuple

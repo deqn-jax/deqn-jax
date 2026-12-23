@@ -35,20 +35,6 @@ def checkpoint_digest(path):
     return digest.hexdigest()
 
 
-def check_optimizer_semantics(config, record):
-    """Refuse historical ngd snapshots before interpreting their optimizer tree."""
-    names = {config.get("optimizer", {}).get("name"), config.get("switch_optimizer")}
-    if "ngd" in names and (
-        record is None or record.get("ngd_metric") != "policy-gaussian-v1"
-    ):
-        raise ValueError(
-            "Legacy 'ngd' checkpoint used the RMSProp-like optimizer, not policy "
-            "natural gradient. Its optimizer state is incompatible with the new "
-            "'ngd'. Resume with the original code or retrain with 'rmsprop'; "
-            "renaming the saved config cannot convert its state."
-        )
-
-
 _REMOVED_DISASTER_REPARAM_FLAGS = (
     "reparam_q_as_m",
     "reparam_pi_as_kp_inner",
@@ -114,7 +100,6 @@ def read_checkpoint_config(checkpoint_path, config_path=None, fallback=None):
         record = json.loads(path.read_text())
         if record.get("schema_version") != 1:
             raise ValueError(f"Unsupported checkpoint record schema in {path}")
-        check_optimizer_semantics(record["config"], record)
         return migrate_saved_config(record["config"]), record
     warnings.warn(
         f"Checkpoint {checkpoint_path} has no sidecar; policy could not be verified. "
@@ -129,11 +114,9 @@ def read_checkpoint_config(checkpoint_path, config_path=None, fallback=None):
     )
     if cfg_path.exists():
         config = yaml.safe_load(cfg_path.read_text()) or {}
-        check_optimizer_semantics(config, None)
         return migrate_saved_config(config), None
     if fallback is not None:
         config = fallback.to_dict()
-        check_optimizer_semantics(config, None)
         return migrate_saved_config(config), None
     raise FileNotFoundError(
         f"No config.yaml found in {cfg_path.parent}. Pass --config explicitly."
@@ -234,7 +217,6 @@ def make_record(state, config, model, episode):
         probe = None
     return {
         "schema_version": 1,
-        "ngd_metric": "policy-gaussian-v1",
         "config": config.model_dump(mode="json"),
         "dtype": str(dtype),
         "package_version": __version__,
