@@ -1,8 +1,4 @@
-"""Steady state computation utilities.
-
-For models without analytical steady states, we can solve numerically
-using the equilibrium equations with zero shocks.
-"""
+"""Model-provided steady states or same-state equilibrium-residual fitting."""
 
 from typing import Dict, Optional, Tuple
 
@@ -22,30 +18,13 @@ def solve_steady_state(
     verbose: bool = True,
     force_numerical: bool = False,
 ) -> Tuple[Array, Array]:
-    """Solve for deterministic steady state.
+    """Delegate to steady_state_fn unless force_numerical; otherwise fit equations_fn(s,p,s,p).
 
-    If model has analytical steady_state_fn, uses that (recommended).
-    Otherwise solves numerically using L-BFGS.
-
-    At steady state:
-    - State doesn't change: s' = s
-    - Policy doesn't change: π' = π
-    - Shocks are zero: ε = 0
-    - Equilibrium equations hold: r(s, π, s, π) = 0
-
-    Args:
-        model: Model specification
-        init_state: Initial guess for state (uses ones if None)
-        init_policy: Initial guess for policy (uses 0.5 if None)
-        max_iter: Maximum iterations
-        tol: Convergence tolerance
-        verbose: Print progress
-        force_numerical: Use numerical solver even if analytical available
-
-    Returns:
-        Tuple of (ss_state, ss_policy)
+    L-BFGS stops at summed squared residual < tol, or max_iter; returns (s,p)
+    without checking convergence. Guesses default to state=1, policy=0.5.
+    No step_fn fixed-point, bounds or shock-expectation check: small fitted
+    residuals alone do not establish a steady state.
     """
-    # Use analytical if available
     if model.steady_state_fn is not None and not force_numerical:
         ss_state, ss_policy = model.steady_state_fn(model.constants)
         if verbose:
@@ -56,35 +35,25 @@ def solve_steady_state(
     n_states = model.n_states
     n_policies = model.n_policies
 
-    # Initial guesses
     if init_state is None:
         init_state = jnp.ones(n_states)
     if init_policy is None:
         init_policy = jnp.ones(n_policies) * 0.5
 
-    # Pack state and policy into single vector for optimization
     init_x = jnp.concatenate([init_state, init_policy])
 
     def residual_fn(x):
-        """Compute sum of squared residuals at candidate steady state."""
-        state = x[:n_states][None, :]  # Add batch dim
+        state = x[:n_states][None, :]
         policy = x[n_states:][None, :]
 
-        # At steady state: next_state = state, next_policy = policy
         residuals = model.equations_fn(state, policy, state, policy, model.constants)
 
-        # Sum of squared residuals
         total = 0.0
         for name, r in residuals.items():
             total = total + jnp.sum(r**2)
         return total
 
-    # L-BFGS via optax. ``_lbfgs_minimize`` ravels the pytree first; on a
-    # single flat array leaf that is the identity, so the iterates and the
-    # ``float(val) < tol`` stopping rule are the same ones this function
-    # used to spell out inline. ``memory_size`` is passed EXPLICITLY: it
-    # is a warm-start default over there, and retuning it for warm starts
-    # must not silently move the numerical steady-state solve.
+    # Keep memory_size explicit: warm-start tuning must not retune this solve.
     x, n_iters, final_residual = _lbfgs_minimize(
         residual_fn, init_x, max_iter=max_iter, tol=tol, memory_size=10
     )
@@ -106,16 +75,9 @@ def verify_steady_state(
     ss_policy: Array,
     tol: float = 1e-6,
 ) -> Dict[str, float]:
-    """Verify that a candidate steady state satisfies equilibrium conditions.
+    """Return equations_fn(s,p,s,p) residuals; warn when any magnitude exceeds tol.
 
-    Args:
-        model: Model specification
-        ss_state: Candidate steady state
-        ss_policy: Candidate steady state policy
-        tol: Tolerance for residuals
-
-    Returns:
-        Dict of equation residuals
+    Does not check step_fn or a shock expectation; not a steady-state certificate.
     """
     state = ss_state[None, :]
     policy = ss_policy[None, :]

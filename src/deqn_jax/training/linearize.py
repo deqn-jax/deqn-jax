@@ -1,13 +1,4 @@
-"""Linearized policy rule via Blanchard-Kahn method.
-
-Computes the first-order approximation to the policy function by:
-1. Taking Jacobians of equilibrium equations and state transition at SS
-2. Forming the generalized eigenvalue problem A E[z'] = B z
-3. QZ decomposition to separate stable/unstable eigenvalues
-4. Extracting the linear policy rule p̂ = P ŝ
-
-This gives a STATE-DEPENDENT warm start (unlike constant-SS warm start).
-"""
+"""Blanchard-Kahn/QZ policy linearization and Gaussian Lyapunov covariance."""
 
 import warnings
 from typing import Tuple
@@ -25,7 +16,6 @@ from deqn_jax.types import ModelSpec
 def _expected_step(
     model: ModelSpec, state: Array, policy: Array, shock: Array, branches
 ) -> Array:
-    """Expected next state across ``disaster_branches(model)``."""
     prob0, kw0 = branches[0]
     ns = model.step_fn(state, policy, shock, model.constants, **kw0)
     if len(branches) == 1:
@@ -42,24 +32,11 @@ def linearize_model(
     model: ModelSpec,
     verbose: bool = True,
 ) -> Tuple[Array, Array]:
-    """Compute linearized policy rule P and transition matrix Q.
+    """Return P [policies, states], Q [states, states] around model.steady_state_fn.
 
-    Solves the linear rational expectations system via QZ decomposition.
-
-    The equilibrium: F(s, p, s', p') = 0
-    State transition: s' = G(s, p) + H ε
-
-    Linearized: p̂ = P ŝ  (policy rule)
-                ŝ' = Q ŝ  (deterministic transition)
-
-    Args:
-        model: Model specification with equations_fn, step_fn, steady_state_fn
-        verbose: Print diagnostic info
-
-    Returns:
-        Tuple of:
-            P: Policy rule matrix [n_policies, n_states]
-            Q: Transition matrix [n_states, n_states]
+    p_hat = P*s_hat and s_hat_next = Q*s_hat. Average the zero-Gaussian-shock
+    transition across disaster branches when active. A Blanchard-Kahn root-count
+    mismatch warns and continues; returned matrices do not establish determinacy.
     """
     constants = model.constants
     assert model.steady_state_fn is not None, (
@@ -73,30 +50,23 @@ def linearize_model(
     if verbose:
         print(f"Linearizing: {n_s} states, {n_p} policies, {n_s + n_p} total")
 
-    # --- Compute Jacobians at steady state ---
-
-    # Equations wrapper: unbatched, returns stacked residual vector
     def F_vec(s, p, s_next, p_next):
         res = model.equations_fn(
             s[None, :], p[None, :], s_next[None, :], p_next[None, :], constants
         )
         return jnp.stack([v[0] for v in res.values()])
 
-    # State transition wrapper: unbatched, zero shock, averaged across
-    # disaster_branches(model) so the Jacobians match the risky steady state.
     branches = disaster_branches(model)
 
     def G_vec(s, p):
         shock = jnp.zeros((1, model.n_shocks))
         return _expected_step(model, s[None, :], p[None, :], shock, branches)[0]
 
-    # F Jacobians: ∂F/∂(s, p, s', p') at SS
     F_s = jax.jacobian(F_vec, argnums=0)(ss_state, ss_policy, ss_state, ss_policy)
     F_p = jax.jacobian(F_vec, argnums=1)(ss_state, ss_policy, ss_state, ss_policy)
     F_sn = jax.jacobian(F_vec, argnums=2)(ss_state, ss_policy, ss_state, ss_policy)
     F_pn = jax.jacobian(F_vec, argnums=3)(ss_state, ss_policy, ss_state, ss_policy)
 
-    # G Jacobians: ∂step/∂(s, p) at SS with shock=0
     G_s = jax.jacobian(G_vec, argnums=0)(ss_state, ss_policy)
     G_p = jax.jacobian(G_vec, argnums=1)(ss_state, ss_policy)
 
@@ -105,11 +75,8 @@ def linearize_model(
         print(f"  F_sn: {F_sn.shape}, F_pn: {F_pn.shape}")
         print(f"  G_s: {G_s.shape}, G_p: {G_p.shape}")
 
-    # --- Form generalized eigenvalue problem ---
-    # System: A E[z'] = B z  where z = (s, p)
-    #
-    # A = [[I,    0  ],    B = [[G_s,  G_p ],
-    #      [F_sn, F_pn]]        [-F_s, -F_p]]
+    # A E[z_next] = B z, z=(s,p).
+    # A = [[I, 0], [F_sn, F_pn]]; B = [[G_s, G_p], [-F_s, -F_p]].
 
     A = np.block(
         [
@@ -124,11 +91,9 @@ def linearize_model(
         ]
     )
 
-    # --- QZ decomposition ---
-    # ordqz(B, A) gives eigenvalues of A^{-1}B, sorted stable first
+    # ordqz(B,A) sorts stable eigenvalues of A^{-1}B first.
     AA, BB, alpha, beta, Q, Z = ordqz(B, A, output="complex", sort="iuc")
 
-    # Generalized eigenvalues
     with np.errstate(divide="ignore", invalid="ignore"):
         eigenvalues = np.where(np.abs(beta) > 1e-15, np.abs(alpha / beta), np.inf)
 
@@ -148,26 +113,21 @@ def linearize_model(
         warnings.warn(msg, UserWarning, stacklevel=2)
         if verbose:
             print(f"  WARNING: {msg}")
-        # Continue anyway — we'll get the best approximation we can
 
-    # --- Extract policy rule ---
-    # Z partitioned: Z = [[Z_11, Z_12], [Z_21, Z_22]]
-    # Policy rule: p̂ = Z_21 @ Z_11^{-1} @ ŝ
+    # Z = [[Z_11, Z_12], [Z_21, Z_22]]; P = Z_21 @ inv(Z_11).
     Z_11 = Z[:n_s, :n_s]
     Z_21 = Z[n_s:, :n_s]
 
     P = np.real(Z_21 @ np.linalg.inv(Z_11))
 
-    # Transition: ŝ' = (G_s + G_p @ P) ŝ
+    # Q = G_s + G_p @ P.
     Q_mat = np.array(G_s) + np.array(G_p) @ P
 
     if verbose:
-        # Check: eigenvalues of Q should all be inside unit circle
         Q_eigs = np.abs(np.linalg.eigvals(Q_mat))
         print(f"  Transition eigenvalues: {np.sort(Q_eigs)}")
         print(f"  Max |eig(Q)|: {Q_eigs.max():.6f} (should be < 1)")
 
-        # Check: P @ 0 = 0 (policy deviation is zero at SS)
         print(f"  Policy rule shape: P [{P.shape[0]}x{P.shape[1]}]")
         print(f"  Max |P|: {np.abs(P).max():.4f}")
 
@@ -179,20 +139,11 @@ def compute_ergodic_covariance(
     model: ModelSpec,
     verbose: bool = False,
 ) -> Array:
-    """Compute ergodic state covariance via discrete Lyapunov equation.
+    """Solve Sigma = Q*Sigma*Q.T + B*B.T for Gaussian unit-variance shocks.
 
-    The linearized dynamics: s' = Q s + B epsilon, epsilon ~ N(0, I).
-    The ergodic covariance satisfies: Sigma = Q Sigma Q' + B B'.
-
-    B is the shock loading matrix: d(step)/d(shock) at steady state with zero shock.
-
-    Args:
-        Q: Transition matrix [n_states, n_states] from linearize_model
-        model: Model specification with step_fn, steady_state_fn
-        verbose: Print diagnostic info
-
-    Returns:
-        Sigma: Ergodic covariance matrix [n_states, n_states]
+    B is d(expected disaster-branch step)/dshock at SS and zero shock. This
+    omits discrete disaster-jump covariance. Caller must ensure stable Q;
+    this helper does not validate stability or the resulting covariance.
     """
     constants = model.constants
     assert model.steady_state_fn is not None, (
@@ -200,7 +151,6 @@ def compute_ergodic_covariance(
     )
     ss_state, ss_policy = model.steady_state_fn(constants)
 
-    # Compute B = d(step)/d(shock) at SS with zero shock.
     branches = disaster_branches(model)
 
     def step_wrt_shock(shock):
@@ -217,7 +167,6 @@ def compute_ergodic_covariance(
     if verbose:
         print(f"  B (shock loading): {B_np.shape}, max |B|: {np.abs(B_np).max():.6f}")
 
-    # Solve Sigma = Q Sigma Q' + B B'
     Sigma = solve_discrete_lyapunov(Q_np, B_np @ B_np.T)
 
     if verbose:
@@ -228,20 +177,11 @@ def compute_ergodic_covariance(
 
 
 def ergodic_state_std(model: ModelSpec) -> Array:
-    """Compute linearized ergodic state standard deviations.
+    """Return sqrt(diag(linearized covariance)) for input scaling and SS resets.
 
-    Solves the first-order Blanchard-Kahn system and its discrete Lyapunov
-    equation and returns ``sqrt(diag(Sigma))``. Used by
-    ``network.input_scale_mode='ergodic_std'`` and
-    ``ss_reset_mode='ergodic_std'``.
-
-    Raises:
-        ValueError: Naming ``model.name`` and the reason when
-            ``steady_state_fn`` is missing, ``p_disaster > 0`` (the
-            Lyapunov covariance omits the discrete disaster jump), the
-            linearized transition matrix ``Q`` has spectral radius ``>= 1``
-            (or non-finite entries), or the covariance diagonal is
-            non-finite or negative beyond floating-point rounding.
+    Reject missing SS, active disaster risk (jump variance is omitted), unstable
+    or nonfinite Q, and nonfinite or materially negative covariance diagonals.
+    Roundoff-sized negative variances are clipped to zero.
     """
     if model.steady_state_fn is None:
         raise ValueError(
@@ -303,16 +243,7 @@ def linear_policy_fn(
     ss_state: Array,
     ss_policy: Array,
 ) -> callable:
-    """Create a linear policy function from the policy rule matrix.
-
-    Args:
-        P: Policy rule [n_policies, n_states]
-        ss_state: Steady state [n_states]
-        ss_policy: Steady state policy [n_policies]
-
-    Returns:
-        Function: state [n_states] -> policy [n_policies]
-    """
+    """Return unbatched s -> ss_policy + P @ (s - ss_state)."""
 
     def policy_fn(state: Array) -> Array:
         deviation = state - ss_state

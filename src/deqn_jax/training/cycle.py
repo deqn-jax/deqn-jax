@@ -1,17 +1,4 @@
-"""DEQN-style train cycle: 1 rollout → many minibatch gradient steps.
-
-The cycle wrapper is kind-agnostic: it knows how to roll an episode
-forward, slice the resulting trajectory into minibatches, and call a
-caller-supplied ``grad_step`` over them. Per-optimizer gradient
-mechanics live in ``deqn_jax.optimizers.<name>.make_grad_step_<name>``
-and are composed into a cycle by ``make_train_step`` in ``assemble.py``.
-
-Two builders:
-- ``make_rollout_fn`` — JIT'd ``state -> (trajectory, final_state, history, key)``.
-- ``make_cycle_step`` — wraps a rollout + a grad step into the
-  ``(state, lr_scale, shock_scale) -> (state, Metrics)`` shape that
-  ``train_from_config`` consumes.
-"""
+"""Python rollout/minibatch orchestration around separately JIT-compiled steps."""
 
 from typing import Callable, Dict, Optional, Tuple
 
@@ -31,23 +18,12 @@ def apply_ss_reset(
     ss_state: Array,
     reset_std: Optional[Array] = None,
 ) -> Array:
-    """Reset a random ``ss_reset_frac`` of batch rows near SS.
+    """Reset int(ss_reset_frac * batch_n) random rows without replacement.
 
-    When ``reset_std`` is None (default, legacy ``ss_reset_mode='relative'``),
-    rows are drawn from ``ss_state * (1 + U[-0.05, 0.05])``. When ``reset_std``
-    is provided (``ss_reset_mode='ergodic_std'``), rows are drawn from
-    ``ss_state + U[-1.5, 1.5] * reset_std``, scaling each state by its
-    linearized ergodic standard deviation so zero-SS states (e.g. ``m_p``)
-    still get perturbed and tight states (e.g. ``mu_z``) are not thrown 6-7σ.
-
-    Indices are drawn WITHOUT replacement from the whole batch each call,
-    so every path's time-to-reset is geometric with mean ~1/frac episodes.
-    Regression note: the previous fixed-prefix reset (``at[:n_reset]``)
-    made indices >= n_reset immortal — paths that diverged to the
-    soft-clip ceiling during a transient stayed in the training batch
-    forever (observed: 55/64 disaster paths absorbed at k=100, training
-    loss pinned at ~1e-1 while the policy's true ergodic loss was 4e-5).
-    See tests/test_ss_reset.py.
+    Default: SS * (1 + U[-0.05, 0.05]); with reset_std:
+    SS + U[-1.5, 1.5] * reset_std, perturbing even zero-SS coordinates.
+    Random indices avoid permanently retaining divergent paths outside a fixed
+    reset prefix (tests/test_ss_reset.py).
     """
     batch_n = ep_states.shape[0]
     n_reset = int(ss_reset_frac * batch_n)
@@ -82,15 +58,11 @@ def make_rollout_fn(
     initialize_each_episode: bool = False,
     reset_std: Optional[Array] = None,
 ):
-    """JIT'd: run one rollout → return (trajectory, final_state, history, new_key).
+    """JIT (state, shock_scale) -> (trajectory, final_state, final_history, key).
 
-    The trajectory has shape [episode_length, batch, n_states] (MLP) or
-    needs to be wrapped into windows for sequence nets. The outer loop
-    then draws minibatches from it and calls the grad step many times.
-
-    initialize_each_episode: if True, replace the entire batch with a fresh
-    init_state_fn draw every rollout (deterministic-model "fresh sample
-    per episode" semantics; see TrainConfig docstring).
+    Trajectory is [T, paths, states]. initialize_each_episode redraws all seeds
+    when init_state_fn exists; otherwise ss_reset_frac applies. Neither state
+    reset rebuilds carried sequence history.
     """
 
     @jax.jit
@@ -132,7 +104,7 @@ def make_rollout_fn(
                 episode_length,
                 shock_scale=shock_scale,
             )
-            final_history = state.history_state  # None for MLP; pass through unchanged
+            final_history = state.history_state
         return trajectory, final_state, final_history, key
 
     return rollout_fn
@@ -149,18 +121,14 @@ def make_cycle_step(
     sorted_within_batch: bool = False,
     replay_hook: Optional[Tuple[Callable, Callable]] = None,
 ):
-    """Generic DEQN-style cycle: 1 rollout + n_epochs × minibatch sweep.
+    """Roll once, then run n_epochs sweeps of (state, batch, lr_scale, shock_scale).
 
-    Works for any ``grad_step`` with signature
-    ``(state, batch, lr_scale, shock_scale) → (new_state, metrics)``.
-    The rollout is kind-agnostic; only the per-batch grad step differs.
-
-    ``sorted_within_batch`` (default False): when True and history_len==1,
-    minibatches are contiguous slices of the trajectory-major data rather than
-    IID-shuffled samples.
-
-    ``replay_hook`` (default None): optional ``(on_rollout, on_dataset)`` pair
-    supplied by ``training/replay.py`` so the core cycle has no replay import.
+    Next rollout seeds use s_{T-1}, not s_T; final_history is carried separately.
+    Sequence windows use this trajectory only, not the carried prefix. Sorted
+    mode shuffles contiguous path-major chunks, which may cross path boundaries;
+    otherwise shuffle individual rows. Drop incomplete minibatches unless the
+    whole dataset is smaller than batch_size. Optional replay hooks write after
+    rollout and append dataset rows; incompatible with sorted/sequence modes.
     """
     if replay_hook is not None and sorted_within_batch:
         raise ValueError(
@@ -179,12 +147,9 @@ def make_cycle_step(
         lr_scale: Array,
         shock_scale: Array = jnp.array(1.0),
     ) -> Tuple[TrainState, Metrics]:
-        # 1. Rollout — one JIT'd call.
         trajectory, _final_after_T, final_history, new_key = rollout_fn(
             state, shock_scale
         )
-        # Seed the next cycle with s_{T-1}, not the final s_T: cycles overlap by
-        # one state, as in DEQN-MAO.
         state = state._replace(
             episode_state=trajectory[-1],
             key=new_key,
@@ -194,7 +159,6 @@ def make_cycle_step(
         if replay_hook is not None:
             state = replay_hook[0](state, trajectory, shock_scale)
 
-        # 2. Build the minibatch dataset from the full trajectory.
         if history_len > 1:
             dataset = build_history_windows(trajectory, history_len)
         elif sorted_within_batch:
@@ -213,15 +177,7 @@ def make_cycle_step(
             else n_mbs_available
         )
 
-        # 3. Sweep: n_epochs × n_minibatches gradient updates.
-        # Cycle-level metrics are aggregated across ALL minibatches in the
-        # sweep, matching DEQN_MAO's run_cycle which reports
-        # MSE_epoch_loss = epoch_loss / (N_episode_length * N_sim_batch).
-        # Per-minibatch loss from grad_step is already a mean over its
-        # batch, so averaging over minibatches gives an overall mean.
-        # grad_norm is tracked as a max across the sweep (the spike is
-        # what matters for stability diagnostics). Residuals are averaged
-        # per equation.
+        # Average minibatch losses, but retain peak grad_norm to expose update spikes.
         last_metrics = None
         loss_acc = jnp.array(0.0)
         grad_max = jnp.array(0.0)
@@ -231,12 +187,8 @@ def make_cycle_step(
             perm_key, state_key = jax.random.split(state.key)
             state = state._replace(key=state_key)
             if sorted_within_batch and history_len == 1:
-                # Shuffle the *order of contiguous chunks*, not samples.
-                # Each chunk is dataset[b*batch_size : (b+1)*batch_size],
-                # a trajectory segment of length batch_size.
                 batch_perm = jax.random.permutation(perm_key, n_mbs_available)
             else:
-                # Shuffle individual sample indices (IID minibatch).
                 perm = jax.random.permutation(perm_key, n_samples)
             for mb_idx in range(n_mbs):
                 if sorted_within_batch and history_len == 1:
@@ -255,10 +207,8 @@ def make_cycle_step(
                     eq_acc[k] = eq_acc[k] + v
                 n_steps += 1
 
-        # 4. Bump episode counter once per cycle.
         state = state._replace(episode=state.episode + 1)
 
-        # 5. Build aggregated metrics.
         if n_steps == 0 or last_metrics is None:
             return state, last_metrics
         n_steps_f = float(n_steps)

@@ -14,25 +14,11 @@ from deqn_jax.config._base import (
     _ConfigBase,
 )
 
-# ---------------------------------------------------------------------------
-# ReplayBufferConfig
-# ---------------------------------------------------------------------------
-
 
 class ReplayBufferConfig(_ConfigBase):
-    """Prioritized state-replay buffer configuration.
+    """Prioritized replay settings; appended old states retain rare-region signal.
 
-    Off by default. When enabled, each cycle's just-rolled-out trajectory
-    states are written to a fixed-shape ring buffer with per-state priorities
-    (= sum-of-squared equilibrium residuals at write time). Each gradient
-    minibatch then mixes ``mix_ratio`` fraction of priority-weighted
-    buffered samples in with the current trajectory.
-
-    Anti-forgetting (states from older policies stay in the gradient signal)
-    + spectral-bias mitigation (high-residual states get oversampled).
-
-    Sequence networks (``network.history_len > 1``) are not supported in v1
-    and raise ``NotImplementedError`` if enabled together.
+    Sequence policies are rejected at setup (NotImplementedError).
     """
 
     enabled: bool = Field(
@@ -45,7 +31,7 @@ class ReplayBufferConfig(_ConfigBase):
     )
     mix_ratio: float = Field(
         default=0.5,
-        description="Fraction of each minibatch dataset drawn from the buffer (0=none, 1=all-buffer). 0.5 is the natural default.",
+        description="Buffered rows appended per trajectory row after warmup (rounded down). 1 doubles the dataset; it does not replace trajectory rows.",
     )
     min_fill_frac: float = Field(
         default=0.25,

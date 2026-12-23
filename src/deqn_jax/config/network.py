@@ -17,10 +17,6 @@ from deqn_jax.config._base import (
     _ConfigBase,
 )
 
-# ---------------------------------------------------------------------------
-# NetworkConfig
-# ---------------------------------------------------------------------------
-
 
 class NetworkConfig(_ConfigBase):
     """Neural network configuration."""
@@ -50,9 +46,7 @@ class NetworkConfig(_ConfigBase):
     )
     VALID_INPUT_SCALE_MODES: ClassVar[frozenset] = frozenset({"ss", "ergodic_std"})
 
-    # The fields each network type reads (``networks.factory.build_policy_net``
-    # passes exactly these on). Any other field set away from its default is
-    # rejected below: it would not reach the network.
+    # Reject non-default settings that this architecture would silently ignore.
     FIELDS_READ: ClassVar[dict] = {
         "mlp": frozenset(
             {
@@ -84,8 +78,7 @@ class NetworkConfig(_ConfigBase):
     }
     FIELDS_READ["disaster_policy_net"] = FIELDS_READ["linear_plus_mlp"] | {"options"}
 
-    # Network types that own an ``options`` block, and the class (next to the
-    # model, imported on use) that defines and validates it.
+    # Model-specific options are imported and validated only for their owning network.
     OPTIONS_CLASS: ClassVar[dict] = {
         "disaster_policy_net": (
             "deqn_jax.models.disaster.net_options",

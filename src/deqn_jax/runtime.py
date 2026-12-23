@@ -1,9 +1,6 @@
-"""Single authoritative runtime initialization for precision and dtype.
+"""Precision setup for training, checkpoint loading and CLI entry points.
 
-Every entry point (``train_from_config``, ``load_policy_from_checkpoint``,
-evaluation, IRF, and CLI commands) resolves runtime precision through
-``resolve_runtime`` *before* loading models or constructing JAX arrays.
-This prevents silent float32/float64 mixing from import-order effects.
+Call before building arrays: enabling x64 does not recast existing arrays.
 """
 
 from __future__ import annotations
@@ -13,14 +10,14 @@ from typing import Any, NamedTuple, Optional, Union
 
 
 class RuntimeSpec(NamedTuple):
-    """Resolved runtime configuration returned by :func:`resolve_runtime`."""
+    """Effective precision flag and JAX dtype."""
 
     fp64: bool
     dtype: Any
 
 
 def fp64_from_yaml(config_path: Optional[Union[str, Path]]) -> bool:
-    """Return ``bool(cfg.get('fp64', False))`` from ``config_path`` if present."""
+    """Read the YAML fp64 flag; missing paths and empty files request False."""
     if config_path is None:
         return False
     path = Path(config_path)
@@ -34,11 +31,7 @@ def fp64_from_yaml(config_path: Optional[Union[str, Path]]) -> bool:
 
 
 def configure_precision(fp64: bool) -> bool:
-    """Enable JAX float64 mode when ``fp64`` is True; return effective flag.
-
-    Does not forcibly disable x64 when ``fp64`` is False so process-level
-    settings chosen by the caller or test fixtures remain intact.
-    """
+    """Enable requested x64; return the effective flag without disabling existing x64."""
     import jax
 
     if fp64 and not jax.config.read("jax_enable_x64"):
@@ -52,13 +45,10 @@ def resolve_runtime(
     fp64: Optional[bool] = None,
     config_path: Optional[Union[str, Path]] = None,
 ) -> RuntimeSpec:
-    """Resolve floating-point precision once before models or arrays are built.
+    """Resolve precision: explicit fp64 > config dict/object > YAML > False.
 
-    Resolution priority for requested ``fp64``:
-      1. Explicit ``fp64`` keyword argument (when not ``None``)
-      2. ``config`` mapping / config object (``config.get("fp64", False)`` or ``config.fp64``)
-      3. YAML file at ``config_path``
-      4. ``False``
+    A supplied config without fp64 requests False, not YAML fallback.
+    The returned flag/dtype reflect effective JAX precision: False never disables x64.
     """
     if fp64 is not None:
         want_fp64 = bool(fp64)

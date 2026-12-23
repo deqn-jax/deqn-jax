@@ -1,20 +1,6 @@
-"""Main training loop for DEQN-JAX.
+"""Python loop around JIT rollout/gradient steps, dispatched before tracing.
 
-Key design: each cycle is a Python-level loop composing two separately-JIT'd
-pieces — one rollout call plus a minibatch sweep of grad_step calls (see
-training/cycle.py). Six grad-step variants dispatched at construction time
-(before JIT), each owned by its optimizer family under ``optimizers/``. The
-optimizer's ``OptimizerKind`` picks the variant (``deqn-jax optimizers``
-lists each registered name with its kind); PCGRAD is selected by
-``gradient_surgery='pcgrad'`` on a STANDARD optimizer:
-
-- STANDARD: jax.grad -> opt.update
-- PCGRAD: per-equation grads with conflict projection -> opt.update
-- MAO: jax.jacrev(per_eq_loss_vector) -> per-equation Jacobian -> mao.update
-- LBFGS: optax.lbfgs (GradientTransformationExtraArgs) -- needs value +
-  value_fn for line search
-- GN: Gauss-Newton / Levenberg-Marquardt on the residual Jacobian
-- NGD: full scalar-loss gradient in the Gaussian-policy Fisher metric
+OptimizerKind/gradient_surgery choose updates; `deqn-jax optimizers` lists kinds.
 """
 
 import functools
@@ -84,15 +70,7 @@ def _run_training_loop(
     start_episode: int,
     logger,
 ) -> Tuple[Any, Dict[str, list]]:
-    """Run the per-episode train loop.
-
-    Orchestrates the per-episode phase helpers (mid-training switch,
-    LR/curriculum scaling, train_step, target-net update, NaN rollback,
-    early stop, logging, periodic + best-checkpoint writes). Each
-    concern lives in its own helper (``training/loop_control.py``,
-    ``training/checkpointing.py``, ``training/reporting.py``); this body
-    is the algorithm in order.
-    """
+    """Run scheduled cycles, target updates, recovery, early stopping, logging and snapshots."""
     if config.switch_optimizer and config.switch_episode is None:
         raise ValueError("--switch-optimizer requires --switch-episode")
 
@@ -114,23 +92,17 @@ def _run_training_loop(
         last_good_episode=start_episode,
     )
     save_best = _SaveBestTracker(
-        # Don't save as "best" during curriculum ramp (shocks are reduced
-        # → loss is artificially low). The grace is never shorter than
-        # log_every.
+        # Reduced curriculum shocks make losses artificially low; defer best snapshots.
         grace=max(config.curriculum_episodes, config.log_every),
         best_episode=start_episode,
     )
-    # Early-stop state is reset by mid-training switch, so kept as locals
-    # rather than a third dataclass.
     es_best = float("inf")
     es_patience = 0
 
     history: Dict[str, list] = {"loss": [], "grad_norm": []}
     t_start = time.perf_counter()
     last_metrics = None
-    # Episodes whose train step ran this session (incl. rolled-back ones),
-    # for the final speed: an early stop or a resume runs fewer than
-    # config.episodes.
+    # Include rolled-back cycles in throughput, but not resumed/pre-session episodes.
     episodes_run = 0
     ep_width = len(str(total_episodes))
     current_lr = config.optimizer.learning_rate
@@ -212,27 +184,12 @@ def _run_training_loop(
     return state.params, history
 
 
-# ---------------------------------------------------------------------------
-# Training entry points
-# ---------------------------------------------------------------------------
-
-
 def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
-    """Train from a TrainConfig object.
+    """Train from TrainConfig; return (Equinox policy, {loss: [...], grad_norm: [...]}).
 
-    This is the primary entry point for config-driven training.
-    Supports checkpoint resume, mid-training optimizer switching,
-    and grouped TensorBoard logging.
-
-    Args:
-        config (TrainConfig): the training configuration.
-
-    Returns:
-        Tuple of (policy_network, history_dict): the trained network itself
-        (an Equinox module, callable on a batch of states) and a dict of
-        per-episode series. When a resumed checkpoint is already at or past
-        ``config.episodes`` nothing is trained: the loaded network comes
-        back with an empty history.
+    Sequence policies take history windows. History includes retained episodes,
+    not rolled-back or early-stop-triggering cycles. Resume at/past the configured
+    episode limit returns the loaded policy and empty series.
     """
     runtime = resolve_runtime(config)
     _validate_train_config(config)
@@ -242,11 +199,9 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
     hidden_sizes = config.network.hidden_sizes
     key = jax.random.PRNGKey(config.seed)
 
-    # ---- Build LR schedule helper for logging ----
     from deqn_jax.optimizers.registry import _build_lr_schedule
 
-    # When a schedule is active, the optimizer is created with lr=1.0.
-    # The actual LR is passed as a dynamic scalar to train_step each episode.
+    # Scheduled LR is a dynamic multiplier on an optimizer constructed with LR 1.
     has_schedule = config.optimizer.lr_schedule != "constant"
     if has_schedule:
         effective_opt_cfg = config.optimizer.model_copy(
@@ -270,7 +225,6 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
         )
         return state.params, {"loss": [], "grad_norm": []}
 
-    # ---- Metric logger ----
     wandb_config = config.to_dict() if config.wandb_project else None
     logger = create_logger(
         tensorboard_dir=config.tensorboard_dir,
@@ -278,7 +232,6 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
         wandb_config=wandb_config,
     )
 
-    # ---- Print header ----
     if config.verbose:
         print_header(
             model_spec=model,
@@ -301,14 +254,12 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
             history_len=get_history_len(state.params),
         )
 
-    # Build LR schedule function for computing per-episode LR (None if constant)
     lr_schedule_fn = None
     if has_schedule and not (
         config.switch_optimizer and start_episode >= config.switch_episode
     ):
         lr_schedule_fn = _build_lr_schedule(config.optimizer, total_for_schedule)
 
-    # ---- Pre-compute deterministic quadrature nodes ----
     quad_nodes_jax = None
     quad_weights_jax = None
     exp_type = check_expectation_matches_model(config.expectation_type, model)
@@ -333,10 +284,8 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
             n_total = n_qp**model.n_shocks
             print(f"  Quadrature: {n_total} nodes exceeds limit, falling back to MC")
 
-    # ---- Determine history length from network (Python-level, before JIT) ----
     history_len = get_history_len(state.params)
 
-    # ---- Shock mask ----
     if config.shock_mask is not None and config.verbose:
         shock_names = (
             model.shock_names
@@ -349,7 +298,6 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
 
     custom_loss_fn = _build_custom_loss_fn(config, model, history_len)
 
-    # ---- Target network setup ----
     use_target = config.target_update_every > 0
     if use_target:
         if state.target_params is None:
@@ -360,9 +308,6 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
                 f" (tau={config.target_tau})"
             )
 
-    # ---- Create JIT-compiled train step ----
-    # One constructor for the initial step and the step after a mid-run
-    # optimizer switch: only the optimizer and its kind differ.
     build_step = functools.partial(
         make_config_train_step,
         config,
@@ -380,8 +325,6 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
         and kind == OptimizerKind.STANDARD
         and config.gradient_surgery != "pcgrad"
     ):
-        # Compute and report the effective schedule so users can see what
-        # the trainer is actually doing per outer iteration.
         n_paths = (
             config.sim_batch if config.sim_batch is not None else config.batch_size
         )
@@ -441,14 +384,9 @@ def train(
     checkpoint_dir: Optional[str] = None,
     checkpoint_every: Optional[int] = None,
 ) -> Tuple[Any, Dict[str, list]]:
-    """Train DEQN model (backward-compatible wrapper).
+    """Legacy wrapper: build TrainConfig with one gradient minibatch per rollout.
 
-    Builds a TrainConfig and delegates to train_from_config().
-
-    Preserves the pre-sweep per-cycle training budget (one gradient step
-    per cycle) to avoid surprising legacy callers. New code should prefer
-    ``train_from_config(TrainConfig(...))`` which defaults to the full
-    rollout+minibatch-sweep schedule matching reference DEQN.
+    train_from_config defaults to full-trajectory sweeps instead.
     """
     from deqn_jax.config import NetworkConfig, OptimizerConfig, TrainConfig
 

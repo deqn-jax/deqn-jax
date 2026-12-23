@@ -1,16 +1,10 @@
-"""Command-line interface for DEQN-JAX: one module per subcommand.
-
-Each command module exposes ``add_parser(subparsers)`` (its argparse
-subparser, with ``func`` bound to its handler) and imports its heavy
-dependencies lazily inside the handler, so ``deqn-jax --help`` stays fast.
-"""
+"""CLI subcommands register parsers eagerly, loading heavy dependencies in handlers."""
 
 import argparse
 import os
 import sys
 
-# JAX preallocates 75% of GPU VRAM by default — disable so multiple
-# runs can share one GPU and small models don't waste memory.
+# Disable default GPU preallocation so small runs can share VRAM.
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 
 

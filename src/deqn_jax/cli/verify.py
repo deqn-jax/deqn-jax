@@ -1,4 +1,7 @@
-"""``deqn-jax verify``: is a model folder's run a solution? Writes report.html."""
+"""Check a model-folder run and write report.html; --exact checks without a report.
+
+Exit 0 when check_solution reports solved, otherwise 1.
+"""
 
 import sys
 from pathlib import Path

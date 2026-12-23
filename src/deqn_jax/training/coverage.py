@@ -1,24 +1,6 @@
-"""EWM coverage sampling: rollout helpers + a compute_loss wrapper.
+"""Coverage-only residual pools; no learned continuation surrogate.
 
-Coverage imposes the existing residual loss on a mixture measure
-(base + stress + local) instead of the base batch alone. State
-generation is never differentiated (every pool is stop_gradient'd);
-gradient flows only through the policy re-evaluated at the fixed pool
-states inside compute_loss. Generated states are repaired (clipped)
-into a feasible box before the residual is evaluated -- the repair
-bounds the simulation only, never penalizes the residual.
-
-Reference: Scheidegger & Schaab (2026), "Equilibrium World Models",
-arXiv:2606.23463 -- the surrogate-free coverage arm.
-
-Variant note (2026-08-27): two stress-seed modes. 'box' (historical, the
-default): SS-filled seeds with stress dims uniform in a config box, raw seed
-excluded from the pool — an OPERATOR-faithful variant whose stress MEASURE
-differs from the paper's (non-stressed coordinates sit at SS, not at
-realistic joint values). 'path' (the paper's measure): seeds are visited
-batch states with only the stress dims overridden, and the seed joins the
-pool. Results are labeled by mode; comparisons to the paper's coverage
-numbers are exact only for 'path'.
+Scheidegger & Schaab, Equilibrium World Models (2026), arXiv:2606.23463.
 """
 
 from __future__ import annotations
@@ -42,11 +24,7 @@ def sample_stress_seeds(
     lows: Array,
     highs: Array,
 ) -> Array:
-    """Draw n stress seeds: SS-filled, with stress dims uniform in their box.
-
-    The historical 'box' mode. Note the joint-structure caveat in the module
-    docstring: every non-stressed coordinate sits at its SS value.
-    """
+    """Draw [n, states] box seeds: non-stressed coordinates stay at SS, not joint draws."""
     seeds = jnp.broadcast_to(ss_state, (n, n_states))
     u = jax.random.uniform(key, (n, stress_idx.shape[0]), minval=lows, maxval=highs)
     return seeds.at[:, stress_idx].set(u)
@@ -60,9 +38,7 @@ def sample_stress_seeds_from_path(
     lows: Array,
     highs: Array,
 ) -> Array:
-    """Draw n stress seeds the paper's way: visited batch states with ONLY the
-    stress dims overridden by draws in their box — every other coordinate keeps
-    its realistic joint value ("never sampled from a hypercube")."""
+    """Resample visited states, overriding only stress coordinates with uniform draws."""
     k_idx, k_u = jax.random.split(key)
     idx = jax.random.randint(k_idx, (n,), 0, batch_states.shape[0])
     seeds = batch_states[idx]
@@ -81,19 +57,12 @@ def roll_states(
     hi: Optional[Array] = None,
     include_seed: bool = False,
 ) -> Array:
-    """Roll seeds horizon steps through the EXACT transition; return the
-    projected landings s_1..s_H, repaired (clipped to [lo, hi] when given),
-    stop-gradient'd.
+    """Roll seeds; return stopped-gradient landings [(H+include_seed)*n, states].
 
-    include_seed=False (box mode): the raw seed is excluded — box seeds sit on
-    an SS-slice and are not realistic joint states. include_seed=True (path
-    mode): the (repaired) seed s_0 joins the pool, matching the paper, where
-    seeds are visited states and belong to the coverage measure.
-
-    Reuses run_episode (MC shocks even under quadrature: state generation
-    is a different object from the loss expectation). trajectory holds
-    pre-transition states, so trajectory[0] is the raw seed and final_state
-    is s_H; landings = trajectory[1:] ++ final_state.
+    run_episode stores pre-transition states, so landings are trajectory[1:]
+    plus final_state (s_1..s_H). include_seed adds s_0 for path-seeded coverage;
+    box mode excludes its unrealistic SS-slice seed. Clip the returned pool
+    to [lo, hi], not intermediate transitions. Quadrature governs loss, not rollout.
     """
     trajectory, final_state = run_episode(
         model, policy_fn, seeds, key, episode_length=horizon, shock_scale=shock_scale
@@ -114,8 +83,7 @@ def make_local_pool(
     lo: Optional[Array] = None,
     hi: Optional[Array] = None,
 ) -> Array:
-    """n locally-perturbed copies of base states (sampled with replacement),
-    plus Gaussian noise; repaired (clipped) when a box is given; stop-gradient'd."""
+    """Resample n states, add N(0, sigma²) noise in state units, optionally clip, stop gradient."""
     k_idx, k_noise = jax.random.split(key)
     idx = jax.random.randint(k_idx, (n,), 0, states.shape[0])
     base = states[idx]
@@ -131,15 +99,14 @@ def make_coverage_loss(
     model: ModelSpec,
     cfg,
 ) -> Callable:
-    """Wrap base_compute_loss to impose it on a mixture measure.
+    """Normalize residual loss over included base/stress/local pools.
 
-    Returns a fn with the exact compute_loss signature. The base pool is
-    the batch passed in; stress + local pools are generated internally
-    (repaired + stop-gradient'd). All expectation kwargs are forwarded to
-    every pool so all pools share the identical operator (e.g. quadrature
-    on irbc). Zero-weight pools are skipped at BUILD time (Python-level,
-    pre-JIT), so rho_stress=rho_local=0 collapses to exactly the plain
-    base_compute_loss (the paper's kappa=0 => DEQN identity).
+    Accepts compute_loss arguments except barrier_weight; expectation kwargs
+    reach every pool. Generated pools are repaired and stop-gradient'd; base
+    states pass through. Zero-weight stress/local pools are skipped at build
+    time, but base loss is always evaluated, even at rho_base=0. MC keys are
+    split even with only base enabled: same objective, not bit-identical samples.
+    Equation entries describe base only; aux_cov_* log evaluated pool totals.
     """
     ss_state, _ = model.steady_state_fn(model.constants)
     ss_state = jnp.asarray(ss_state)
@@ -155,7 +122,7 @@ def make_coverage_loss(
         lows = jnp.array([cfg.stress_ranges[n][0] for n in names])
         highs = jnp.array([cfg.stress_ranges[n][1] for n in names])
 
-    # Repair box (the paper's clip-to-feasible step): +-inf where unspecified.
+    # Unspecified repair coordinates stay unbounded.
     if cfg.repair_ranges:
         lo = jnp.full(n_states, -jnp.inf)
         hi = jnp.full(n_states, jnp.inf)
@@ -166,7 +133,6 @@ def make_coverage_loss(
     else:
         lo = hi = None
 
-    # Mixture weights over the INCLUDED pools, normalized to sum to 1.
     norm = cfg.rho_base
     norm += cfg.rho_stress if use_stress else 0.0
     norm += cfg.rho_local if use_local else 0.0
@@ -194,10 +160,7 @@ def make_coverage_loss(
         loss_choice: str = "mse",
         huber_delta: float = 1.0,
     ):
-        # One independent subkey per random consumer: the three pools' loss
-        # expectations must not share a shock stream under MC (identical keys
-        # would correlate gradient noise across mixture components; under
-        # quadrature the loss keys are unused and this is a no-op).
+        # Independent MC keys avoid correlated gradient noise across mixture pools.
         (
             k_base,
             k_stress_loss,
