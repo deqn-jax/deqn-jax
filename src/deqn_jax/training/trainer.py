@@ -25,6 +25,27 @@ import jax.numpy as jnp
 
 from deqn_jax.optimizers.registry import OptimizerKind
 from deqn_jax.runtime import resolve_runtime
+
+# Console banners and residual formatting now live in
+# training/reporting.py; periodic / best-snapshot checkpointing lives
+# in training/checkpointing.py. Both are imported above under their
+# previous private names so call sites read unchanged.
+# ---------------------------------------------------------------------------
+# State + optimizer construction
+# ---------------------------------------------------------------------------
+# Pre-loop validation (training/validate.py) and assembly (training/assemble.py).
+# Re-imported here under the same names so call sites + external imports read unchanged.
+from deqn_jax.training.assemble import (  # noqa: E402  (re-export)
+    _build_custom_loss_fn,
+    _build_initial_state,
+    make_config_train_step,
+)
+from deqn_jax.training.assemble import (
+    create_train_state as create_train_state,  # re-export (not used internally)
+)
+from deqn_jax.training.assemble import (
+    make_train_step as make_train_step,  # re-export (not used internally)
+)
 from deqn_jax.training.checkpointing import (
     best_checkpoint_path as _best_checkpoint_path,
 )
@@ -76,30 +97,9 @@ from deqn_jax.training.reporting import (
 from deqn_jax.training.reporting import (
     print_header as _print_header,
 )
-
-# Console banners and residual formatting now live in
-# training/reporting.py; periodic / best-snapshot checkpointing lives
-# in training/checkpointing.py. Both are imported above under their
-# previous private names so call sites read unchanged.
-# ---------------------------------------------------------------------------
-# State + optimizer construction
-# ---------------------------------------------------------------------------
-# create_train_state / make_train_step / _validate_train_config /
-# _resolve_model_for_training / _build_initial_state now live in
-# training/state_init.py (pre-loop construction). Re-imported here under
-# the same names so call sites + external imports read unchanged.
-from deqn_jax.training.state_init import (  # noqa: E402  (re-export)
-    _build_custom_loss_fn,
-    _build_initial_state,
+from deqn_jax.training.validate import (  # noqa: E402  (re-export)
     _resolve_model_for_training,
     _validate_train_config,
-    make_config_train_step,
-)
-from deqn_jax.training.state_init import (
-    create_train_state as create_train_state,  # re-export (not used internally)
-)
-from deqn_jax.training.state_init import (
-    make_train_step as make_train_step,  # re-export (not used internally)
 )
 from deqn_jax.types import ModelSpec, TrainState
 

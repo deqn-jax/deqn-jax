@@ -11,6 +11,7 @@ import pytest
 
 from deqn_jax.config import NetworkConfig, OptimizerConfig, TrainConfig
 from deqn_jax.models import load_model
+from deqn_jax.training.assemble import _build_initial_state, build_state_from_config
 from deqn_jax.training.checkpoint_record import record_path
 from deqn_jax.training.checkpointing import (
     CheckpointMismatchError,
@@ -19,12 +20,7 @@ from deqn_jax.training.checkpointing import (
     save_best_checkpoint,
     save_checkpoint,
 )
-from deqn_jax.training.state_init import (
-    _build_initial_state,
-    build_state_from_config,
-    calibrate_model,
-    switch_optimizer_config,
-)
+from deqn_jax.training.validate import calibrate_model, switch_optimizer_config
 
 
 def config(tmp_path, **changes):

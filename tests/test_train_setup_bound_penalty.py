@@ -16,11 +16,10 @@ import pytest
 
 from deqn_jax.config import OptimizerConfig, TrainConfig
 from deqn_jax.models import load_model
-from deqn_jax.training.state_init import (
+from deqn_jax.training.assemble import create_train_state, make_train_step
+from deqn_jax.training.validate import (
     _resolve_model_for_training,
     _validate_train_config,
-    create_train_state,
-    make_train_step,
 )
 
 # (optimizer, gradient_surgery) -> does the bound penalty reach the update?

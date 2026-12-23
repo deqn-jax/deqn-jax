@@ -15,11 +15,9 @@ import numpy as np
 import pytest
 
 from deqn_jax.config import NetworkConfig, OptimizerConfig, TrainConfig
+from deqn_jax.training.assemble import _build_initial_state
 from deqn_jax.training.linearize import linearize_model
-from deqn_jax.training.state_init import (
-    _build_initial_state,
-    _resolve_model_for_training,
-)
+from deqn_jax.training.validate import _resolve_model_for_training
 
 
 def _cfg(net_type: str, **net_kw) -> TrainConfig:

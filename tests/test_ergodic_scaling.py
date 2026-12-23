@@ -13,15 +13,15 @@ from deqn_jax.models import load_model
 from deqn_jax.networks.common import _apply_bounds
 from deqn_jax.networks.factory import build_policy_net
 from deqn_jax.training import linearize as linearize_mod
-from deqn_jax.training.checkpointing import load_policy_from_checkpoint
-from deqn_jax.training.linearize import ergodic_state_std, linearize_model
-from deqn_jax.training.state_init import (
+from deqn_jax.training.assemble import (
     _build_initial_state,
-    _validate_train_config,
     create_train_state,
     make_config_train_step,
 )
+from deqn_jax.training.checkpointing import load_policy_from_checkpoint
+from deqn_jax.training.linearize import ergodic_state_std, linearize_model
 from deqn_jax.training.trainer import train_from_config
+from deqn_jax.training.validate import _validate_train_config
 from deqn_jax.types import ModelSpec
 
 

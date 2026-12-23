@@ -136,7 +136,7 @@ def test_validate_train_config_has_no_x64_side_effect():
         """
 import jax
 from deqn_jax.config import TrainConfig
-from deqn_jax.training.state_init import _validate_train_config
+from deqn_jax.training.validate import (_validate_train_config)
 
 assert jax.config.read("jax_enable_x64") is False
 _validate_train_config(TrainConfig(fp64=True))

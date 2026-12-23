@@ -4,7 +4,7 @@ Tests that verify mathematical invariants, not just "doesn't crash":
 - Disaster model: all 11 equilibrium equations ≈ 0 at steady state
 - Antithetic variates: shock pairing ε / -ε
 - Gauss-Hermite quadrature: weight normalization
-- eq_losses_to_array: aux_ prefix filtering
+- eq_losses_to_array: explicit equation_names selection
 - GN loss tracking: uses post-update residuals
 """
 
@@ -202,52 +202,41 @@ class TestGaussHermiteQuadrature:
         assert gauss_hermite_nd(100, dim=3, max_points=4096) is None
 
 
-class TestEqLossesFiltering:
-    """Verify aux_ prefix filtering in eq_losses_to_array."""
+class TestEqLossesSelection:
+    """Verify explicit equation_names selection in eq_losses_to_array."""
 
-    def test_filters_aux_prefix(self):
-        """Keys starting with aux_ should be excluded."""
+    def test_selects_explicit_equation_names_in_order(self):
+        """Only requested equation_names are stacked, in their given order."""
         from deqn_jax.training.loss import eq_losses_to_array
 
         eq_losses = {
-            "euler": jnp.array(1.0),
-            "resource": jnp.array(2.0),
             "aux_barrier_n": jnp.array(0.5),
-            "aux_newton_resid": jnp.array(0.1),
+            "euler": jnp.array(1.0),
+            "other_penalty": jnp.array(0.2),
+            "resource": jnp.array(2.0),
         }
 
-        arr = eq_losses_to_array(eq_losses)
+        arr = eq_losses_to_array(eq_losses, ("resource", "euler"))
 
         assert arr.shape == (2,), f"Expected 2 base equations, got {arr.shape[0]}"
-        assert float(arr[0]) == 1.0
-        assert float(arr[1]) == 2.0
+        assert float(arr[0]) == 2.0
+        assert float(arr[1]) == 1.0
 
-    def test_no_aux_keys(self):
-        """All keys pass through when none have aux_ prefix."""
+    def test_empty_equation_names_raises(self):
+        """Empty equation_names must fail loudly instead of falling back."""
         from deqn_jax.training.loss import eq_losses_to_array
 
-        eq_losses = {
-            "eq1": jnp.array(1.0),
-            "eq2": jnp.array(2.0),
-            "eq3": jnp.array(3.0),
-        }
+        eq_losses = {"euler": jnp.array(1.0)}
+        with pytest.raises(ValueError, match="non-empty equation_names"):
+            eq_losses_to_array(eq_losses, ())
 
-        arr = eq_losses_to_array(eq_losses)
-        assert arr.shape == (3,)
-
-    def test_all_aux_keys_raises(self):
-        """Should raise when all keys are aux_ (no base equations)."""
+    def test_missing_equation_name_raises(self):
+        """Requesting an unknown equation name raises KeyError."""
         from deqn_jax.training.loss import eq_losses_to_array
 
-        eq_losses = {
-            "aux_a": jnp.array(1.0),
-            "aux_b": jnp.array(2.0),
-        }
-
-        # jnp.stack on empty list raises -- this is fine since
-        # a model with zero base equations is invalid
-        with pytest.raises(ValueError):
-            eq_losses_to_array(eq_losses)
+        eq_losses = {"aux_a": jnp.array(1.0), "aux_b": jnp.array(2.0)}
+        with pytest.raises(KeyError):
+            eq_losses_to_array(eq_losses, ("euler",))
 
 
 class TestGaussNewtonLossTracking:

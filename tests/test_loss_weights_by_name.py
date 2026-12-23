@@ -95,7 +95,9 @@ def test_weights_follow_equation_names(model, loss_choice):
     # Per-equation losses come back in equation_names order, so the vector
     # the reweighting / gradient-surgery code sees is positional too.
     assert list(eq) == ["b", "a"]
-    assert eq_losses_to_array(eq).tolist() == pytest.approx([4.0 * scale, scale])
+    assert eq_losses_to_array(eq, model.equation_names).tolist() == pytest.approx(
+        [4.0 * scale, scale]
+    )
 
 
 def test_unknown_residual_name_lists_model_equations():

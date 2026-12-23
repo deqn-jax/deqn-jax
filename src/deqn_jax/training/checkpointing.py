@@ -58,7 +58,7 @@ def _save_snapshot(path, state, config, episode, model=None):
         raise ValueError("Saving a checkpoint requires its full run config")
     if model is None:
         from deqn_jax.models import load_model
-        from deqn_jax.training.state_init import calibrate_model
+        from deqn_jax.training.validate import calibrate_model
 
         model = calibrate_model(load_model(config.model), config)
     with jax.default_matmul_precision("highest"):
@@ -138,7 +138,7 @@ def resume_from(template_state: Any, checkpoint_path: str) -> Any:
     """Load a serialised TrainState from disk into the given template.
 
     Wrapper around ``eqx.tree_deserialise_leaves``, shared by resume
-    (``state_init._build_initial_state``) and
+    (``assemble._build_initial_state``) and
     ``load_policy_from_checkpoint``. ``template_state`` must
     have the same pytree structure as the saved state -- typically built
     from the config that produced the checkpoint. A file that does not fit
@@ -284,7 +284,7 @@ def load_checkpoint_state(checkpoint_path, cfg, record, *, allow_mismatch=False)
     """Shared verified reconstruction for the public loader and resume."""
     from deqn_jax.config import TrainConfig
     from deqn_jax.runtime import resolve_runtime
-    from deqn_jax.training.state_init import (
+    from deqn_jax.training.assemble import (
         build_state_from_config,
         checkpoint_optimizer_config,
     )

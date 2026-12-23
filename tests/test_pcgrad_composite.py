@@ -229,7 +229,7 @@ def test_real_composite_loss_runs_under_pcgrad():
 
 def test_validator_gates():
     from deqn_jax.config import TrainConfig
-    from deqn_jax.training.state_init import _validate_train_config
+    from deqn_jax.training.validate import _validate_train_config
 
     base = {
         "model": "brock_mirman",

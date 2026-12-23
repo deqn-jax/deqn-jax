@@ -10,7 +10,7 @@ coverage with non-MSE loss_choice, and MAO with grad_clip allowed).
 import pytest
 
 from deqn_jax.config import TrainConfig
-from deqn_jax.training.state_init import (
+from deqn_jax.training.validate import (
     _resolve_model_for_training,
     _validate_train_config,
 )

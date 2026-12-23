@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from deqn_jax.config import TrainConfig
+from deqn_jax.training.assemble import _build_initial_state, build_state_from_config
 from deqn_jax.training.checkpoint_record import record_path
 from deqn_jax.training.checkpointing import (
     CheckpointMismatchError,
@@ -19,7 +20,6 @@ from deqn_jax.training.checkpointing import (
     load_policy_from_checkpoint,
     save_checkpoint,
 )
-from deqn_jax.training.state_init import _build_initial_state, build_state_from_config
 
 
 def make_snapshot(tmp_path, **updates):
@@ -135,7 +135,7 @@ import json
 from pathlib import Path
 import jax
 from deqn_jax.config import TrainConfig
-from deqn_jax.training.state_init import build_state_from_config
+from deqn_jax.training.assemble import (build_state_from_config)
 from deqn_jax.training.checkpointing import save_checkpoint, load_policy_from_checkpoint, CheckpointMismatchError
 from deqn_jax.training.checkpoint_record import record_path
 cfg = TrainConfig.from_dict({"model": "brock_mirman", "network": {"hidden_sizes": [8]}, "batch_size": 4})

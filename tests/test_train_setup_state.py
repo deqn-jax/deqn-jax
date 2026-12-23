@@ -8,7 +8,7 @@ import pytest
 from deqn_jax.config import OptimizerConfig
 from deqn_jax.models import load_model
 from deqn_jax.optimizers.registry import create_optimizer, list_optimizers
-from deqn_jax.training.state_init import create_train_state
+from deqn_jax.training.assemble import create_train_state
 
 
 @pytest.mark.parametrize("name", list_optimizers())

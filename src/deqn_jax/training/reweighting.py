@@ -72,24 +72,21 @@ def update_reweighting(
     The weights are positional in ``equation_names`` (``model.equation_names``),
     the order ``compute_loss`` reads ``TrainState.loss_weights`` in.
     """
+    if loss_reweight not in ("lr_annealing", "relobralo"):
+        return state.loss_weights, state.reweight_state
+
     eq_loss_arr = eq_losses_to_array(eq_losses, equation_names)
 
     if loss_reweight == "lr_annealing":
-        new_weights, new_rw = _update_weights_lr_annealing(
+        return _update_weights_lr_annealing(
             eq_loss_arr,
             state.reweight_state,
             reweight_alpha,
             n_eq,
         )
-    elif loss_reweight == "relobralo":
-        new_weights, new_rw = _update_weights_relobralo(
-            eq_loss_arr,
-            state.reweight_state,
-            reweight_alpha,
-            n_eq,
-        )
-    else:
-        new_weights = state.loss_weights
-        new_rw = state.reweight_state
-
-    return new_weights, new_rw
+    return _update_weights_relobralo(
+        eq_loss_arr,
+        state.reweight_state,
+        reweight_alpha,
+        n_eq,
+    )

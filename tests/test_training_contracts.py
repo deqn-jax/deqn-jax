@@ -248,7 +248,7 @@ def test_train_step_shock_scale_zero_freezes_rollout_shocks():
         ("ign", "none"),
         ("lm", "none"),
         # NOTE: ("adam", "pcgrad") removed 2026-07: composite x pcgrad is now
-        # SUPPORTED via the exact aux-gradient passthrough (state_init gate
+        # SUPPORTED via the exact aux-gradient passthrough (validator gate
         # relaxed; behavior pinned in tests/test_pcgrad_composite.py).
     ],
 )

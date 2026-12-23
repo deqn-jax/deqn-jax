@@ -11,10 +11,8 @@ import jax
 import pytest
 
 from deqn_jax.config import TrainConfig
-from deqn_jax.training.state_init import (
-    _build_initial_state,
-    _resolve_model_for_training,
-)
+from deqn_jax.training.assemble import _build_initial_state
+from deqn_jax.training.validate import _resolve_model_for_training
 
 
 def _cfg(net: dict, **over) -> TrainConfig:

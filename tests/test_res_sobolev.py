@@ -117,7 +117,7 @@ def test_composite_wiring_off_and_on():
 
 def test_validator_requires_quadrature():
     from deqn_jax.config import TrainConfig
-    from deqn_jax.training.state_init import _validate_train_config
+    from deqn_jax.training.validate import _validate_train_config
 
     cfg = TrainConfig.from_dict(
         {

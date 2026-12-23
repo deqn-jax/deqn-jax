@@ -18,7 +18,8 @@ import jax.numpy as jnp
 from jax import Array
 
 from deqn_jax.optimizers.registry import OptimizerKind
-from deqn_jax.training.state_init import build_optimizer, switch_optimizer_config
+from deqn_jax.training.assemble import build_optimizer
+from deqn_jax.training.validate import switch_optimizer_config
 from deqn_jax.types import TrainState
 
 

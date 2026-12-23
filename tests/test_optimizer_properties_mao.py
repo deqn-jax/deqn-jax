@@ -179,7 +179,7 @@ def test_train_step_feeds_per_equation_gradients_of_the_base_loss(lr_scale):
 
         def per_eq(a, loss_key=loss_key):
             _, eq = compute_loss(model, eqx.combine(a, static), batch, loss_key, mc)
-            return eq_losses_to_array(eq)
+            return eq_losses_to_array(eq, model.equation_names)
 
         jac = jax.jacrev(per_eq)(
             jax.tree.unflatten(treedef, [jnp.asarray(x) for x in theta])
