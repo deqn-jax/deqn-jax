@@ -480,7 +480,7 @@ def _validate_optimizer_options(config, opt_cfg, field: str) -> None:
 def _validate_train_config(config) -> None:
     """Validate config invariants that don't depend on the loaded model.
 
-    Also turns on JAX x64 when ``config.fp64`` is set. Rejects
+    Rejects
     combinations whose settings would be silently dropped from the
     gradient (optimizer, gradient surgery, composite loss, coverage,
     replay and grad_clip combinations) -- for the configured optimizer and
@@ -489,9 +489,6 @@ def _validate_train_config(config) -> None:
     term without quadrature, and ``episode_length=1`` without
     ``initialize_each_episode``.
     """
-    if config.fp64 and not jax.config.read("jax_enable_x64"):
-        jax.config.update("jax_enable_x64", True)
-
     for field, opt_cfg in _optimizer_configs(config):
         _validate_optimizer_options(config, opt_cfg, field)
 

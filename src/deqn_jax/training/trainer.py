@@ -24,6 +24,7 @@ import jax
 import jax.numpy as jnp
 
 from deqn_jax.optimizers.registry import OptimizerKind
+from deqn_jax.runtime import resolve_runtime
 from deqn_jax.training.checkpointing import (
     best_checkpoint_path as _best_checkpoint_path,
 )
@@ -279,10 +280,11 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
         ``config.episodes`` nothing is trained: the loaded network comes
         back with an empty history.
     """
+    runtime = resolve_runtime(config)
     _validate_train_config(config)
     model, n_equations = _resolve_model_for_training(config)
 
-    fp64 = jnp.zeros(1).dtype == jnp.float64
+    fp64 = runtime.fp64
     hidden_sizes = config.network.hidden_sizes
     key = jax.random.PRNGKey(config.seed)
 

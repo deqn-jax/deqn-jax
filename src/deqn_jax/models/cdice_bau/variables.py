@@ -24,7 +24,7 @@ network carries it as a positive number, as in the reference.
 
 import math
 
-import jax.numpy as jnp
+import numpy as np
 
 from deqn_jax.models.variable_spec import VariableSpec
 
@@ -97,7 +97,9 @@ CONSTANTS = {
 # are unbounded. A lower bound of -inf marks an unbounded (linear) output
 # (networks/common._apply_bounds).
 _NEG_INF = -math.inf
-POLICY_LOWER = jnp.array([0.0, 0.0, 0.0, _NEG_INF, _NEG_INF, _NEG_INF, _NEG_INF])
+POLICY_LOWER = np.array(
+    [0.0, 0.0, 0.0, _NEG_INF, _NEG_INF, _NEG_INF, _NEG_INF], dtype=np.float64
+)
 POLICY_UPPER = None
 
 # Deterministic: no shocks. The framework's expectation collapses to the single

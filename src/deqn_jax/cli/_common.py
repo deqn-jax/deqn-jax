@@ -10,15 +10,12 @@ def enable_fp64(fp64: bool, config_path=None) -> None:
     model folders, training, evaluation): an array made earlier keeps the
     precision that was in force when it was made.
     """
-    if not fp64 and config_path is not None and Path(config_path).exists():
-        import yaml
+    from deqn_jax.runtime import resolve_runtime
 
-        with open(config_path) as f:
-            fp64 = bool((yaml.safe_load(f) or {}).get("fp64", False))
     if fp64:
-        import jax
-
-        jax.config.update("jax_enable_x64", True)
+        resolve_runtime(fp64=True)
+    else:
+        resolve_runtime(config_path=config_path)
 
 
 def enable_fp64_from_config(args):

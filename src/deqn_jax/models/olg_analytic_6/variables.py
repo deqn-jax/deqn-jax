@@ -22,7 +22,7 @@ The 2D tensor product gives 4 nodes at the corners of +-1 x +-1, with
 uniform weights 0.25 -- exactly Simon's 4-state uniform expectation.
 """
 
-import jax.numpy as jnp
+import numpy as np
 
 from deqn_jax.models.variable_spec import VariableSpec
 
@@ -49,8 +49,8 @@ CONSTANTS = {
 }
 
 # Savings are non-negative; softplus output via inf upper bound.
-POLICY_LOWER = jnp.zeros(A - 1)
-POLICY_UPPER = jnp.full(A - 1, jnp.inf)
+POLICY_LOWER = np.zeros(A - 1, dtype=np.float64)
+POLICY_UPPER = np.full(A - 1, np.inf, dtype=np.float64)
 
 N_SHOCKS = 2
 

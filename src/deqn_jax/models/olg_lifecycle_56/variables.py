@@ -14,7 +14,6 @@ calibration (each derivation documented inline), so the two models describe
 the same economy at different time aggregation.
 """
 
-import jax.numpy as jnp
 import numpy as np
 
 from deqn_jax.models.variable_spec import VariableSpec
@@ -52,8 +51,8 @@ CONSTANTS = {
 
 # Saving rates in (0, 1): sigmoid output bounding gives c > 0 and k' >= 0 by
 # construction; FB encodes the Euler/borrowing complementary slackness.
-POLICY_LOWER = jnp.array([1e-6] * (H - 1))
-POLICY_UPPER = jnp.array([1.0 - 1e-6] * (H - 1))
+POLICY_LOWER = np.array([1e-6] * (H - 1), dtype=np.float64)
+POLICY_UPPER = np.array([1.0 - 1e-6] * (H - 1), dtype=np.float64)
 
 N_SHOCKS = 1
 

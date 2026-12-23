@@ -20,7 +20,7 @@ generalize to N>2 with a straightforward loop over the per-country
 arrays, but the first port is the reference 2-country case.
 """
 
-import jax.numpy as jnp
+import numpy as np
 
 from deqn_jax.models.variable_spec import VariableSpec
 
@@ -56,8 +56,8 @@ CONSTANTS = {
 }
 
 # All policy outputs strictly positive via softplus (upper=inf).
-POLICY_LOWER = jnp.full(5, 1e-6)
-POLICY_UPPER = jnp.full(5, jnp.inf)
+POLICY_LOWER = np.full(5, 1e-6, dtype=np.float64)
+POLICY_UPPER = np.full(5, np.inf, dtype=np.float64)
 
 N_SHOCKS = 3  # eps_0, eps_1, eps_agg
 
