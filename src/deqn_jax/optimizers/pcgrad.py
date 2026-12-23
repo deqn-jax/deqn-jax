@@ -10,18 +10,24 @@ reweighting/rotation of the per-equation gradients (2026-07-10 referee
 note). It's a wrapper around any STANDARD-kind optimizer; selected via
 ``config.gradient_surgery``, not by optimizer name.
 
+Both the bare-MSE path and the custom ``compute_loss_fn`` (composite)
+path aggregate the projected per-equation gradients with the base loss's
+mean-over-equations convention (``mean_i (g_i - sum_j c_{ij} g_j)``),
+using an exact zero-norm mask on the Gram diagonal instead of adding an
+absolute epsilon.
+
 With a custom ``compute_loss_fn`` (composite loss), the step becomes
 aux-compatible surgery: the projection acts only on the per-equation
-core residual gradients, rescaled to the base loss's mean-over-equations
-convention, and the full auxiliary gradient — anchor, Jacobian, barriers,
-Newton, drift, residual-Sobolev — is added unprojected on top, computed
-as the floating-point subtraction grad(total) − grad(base) at the same
-batch and key (algebraically exact; subject to fp cancellation when the
-aux gradient is tiny relative to the base). When no pair of equations
-conflicts the projection is the identity and the step reduces to the
-standard composite gradient — this equivalence additionally requires
-UNIT loss weights, which the config validator enforces for this combo —
-so the only behavioural delta vs a STANDARD step is the surgery itself.
+core residual gradients, and the full auxiliary gradient — anchor,
+Jacobian, barriers, Newton, drift, residual-Sobolev — is preserved
+unprojected via ``grad(total) - mean(C G)`` (which equals
+``mean(G - C G) + (grad(total) - mean(G))`` without a separate
+``grad(base)`` pass and with zero floating-point cancellation when no
+pair of equations conflicts). When no pair of equations conflicts the
+projection is the identity and the step reduces to the standard gradient
+on both loss paths — this equivalence requires UNIT loss weights, which
+the config validator enforces — so the only behavioural delta vs a
+STANDARD step is the surgery itself.
 """
 
 from typing import Any, Tuple
@@ -50,8 +56,16 @@ def make_grad_step_pcgrad(model: ModelSpec, opt: Any, cfg: StepConfig):
     base_loss_call = make_loss_call(
         model, cfg.mc_samples, cfg.quad_nodes, cfg.quad_weights
     )
-    total_loss_call = make_loss_call(
-        model, cfg.mc_samples, cfg.quad_nodes, cfg.quad_weights, cfg.compute_loss_fn
+    total_loss_call = (
+        make_loss_call(
+            model,
+            cfg.mc_samples,
+            cfg.quad_nodes,
+            cfg.quad_weights,
+            cfg.compute_loss_fn,
+        )
+        if cfg.compute_loss_fn is not None
+        else None
     )
 
     @jax.jit
@@ -63,71 +77,89 @@ def make_grad_step_pcgrad(model: ModelSpec, opt: Any, cfg: StepConfig):
     ) -> Tuple[TrainState, Metrics]:
         loss_key, new_key = jax.random.split(state.key)
         target_fn = state.target_params if cfg.use_target_network else None
+        params_arrays, params_static = eqx.partition(state.params, eqx.is_array)
 
         def base_call(params):
             return base_loss_call(
                 params,
                 batch,
                 loss_key,
-                weights=state.loss_weights,
+                weights=None,
                 shock_scale=shock_scale,
                 target_policy_fn=target_fn,
             )
 
-        def total_call(params):
-            return total_loss_call(
-                params,
-                batch,
-                loss_key,
-                weights=state.loss_weights,
-                shock_scale=shock_scale,
-                target_policy_fn=target_fn,
-                aux_params=state.aux_params,
+        def eq_loss_vector(p_arrays):
+            full_params = eqx.combine(p_arrays, params_static)
+            loss, eq_losses = base_call(full_params)
+            return eq_losses_to_array(eq_losses, model.equation_names), (
+                loss,
+                eq_losses,
             )
 
-        def eq_loss_vector(params):
-            _, eq_losses = base_call(params)
-            return eq_losses_to_array(eq_losses, model.equation_names)
-
-        eq_jac = jax.jacrev(eq_loss_vector)(state.params)
-        params_arrays = eqx.filter(state.params, eqx.is_array)
-        flat_params, unflatten_fn = jax.flatten_util.ravel_pytree(params_arrays)
-        eq_jac_arrays = eqx.filter(eq_jac, eqx.is_array)
-        flat_eq_grads = jnp.stack(
-            [
-                jax.flatten_util.ravel_pytree(
-                    jax.tree.map(lambda x: x[i], eq_jac_arrays)
-                )[0]
-                for i in range(n_eq)
-            ]
+        eq_jac_arrays, (base_loss, base_eq_losses) = jax.jacrev(
+            eq_loss_vector, has_aux=True
+        )(params_arrays)
+        _, unflatten_fn = jax.flatten_util.ravel_pytree(params_arrays)
+        flat_eq_grads = jax.vmap(lambda row: jax.flatten_util.ravel_pytree(row)[0])(
+            eq_jac_arrays
         )
-        gram = flat_eq_grads @ flat_eq_grads.T
-        norms_sq = jnp.diag(gram)
-        coeffs = jnp.where(gram < 0, gram / (norms_sq[None, :] + 1e-8), 0.0)
-        coeffs = coeffs.at[jnp.diag_indices(n_eq)].set(0.0)
-        projected = flat_eq_grads - coeffs @ flat_eq_grads
-        if cfg.compute_loss_fn is None:
-            final_flat_grad = jnp.sum(projected, axis=0)
+
+        # Scale each row by its L_inf norm before squaring/forming the Gram
+        # matrix so extreme fp32 gradients (e.g. 1e-23 or 1e20) neither
+        # underflow nor overflow. Non-finite rows propagate NaN rather than
+        # being masked to zero.
+        row_finite = jnp.all(jnp.isfinite(flat_eq_grads), axis=1)
+        all_finite = jnp.all(row_finite)
+        row_max = jnp.max(jnp.abs(flat_eq_grads), axis=1)
+        nonzero = row_finite & (row_max > 0.0)
+        safe_max = jnp.where(nonzero, row_max, 1.0)
+        scaled = jnp.where(nonzero[:, None], flat_eq_grads / safe_max[:, None], 0.0)
+        scaled_norm = jnp.sqrt(jnp.sum(scaled**2, axis=1))
+        unit_grads = jnp.where(
+            nonzero[:, None],
+            scaled / jnp.where(nonzero, scaled_norm, 1.0)[:, None],
+            0.0,
+        )
+
+        cos_gram = unit_grads @ unit_grads.T
+        neg_cos = jnp.minimum(cos_gram, 0.0)
+        neg_cos = neg_cos.at[jnp.diag_indices(n_eq)].set(0.0)
+        # (g_i . g_j / ||g_j||^2) g_j = ||g_i|| (u_i . u_j) u_j
+        projection_delta = safe_max[:, None] * (
+            scaled_norm[:, None] * (neg_cos @ unit_grads)
+        )
+
+        if total_loss_call is None:
+            projected = flat_eq_grads - projection_delta
+            final_flat_grad = jnp.mean(projected, axis=0)
+            loss, eq_losses = base_loss, base_eq_losses
         else:
             # Aux-compatible surgery: core equations projected at the base
-            # loss's mean-over-equations scale, plus the exact auxiliary
-            # gradient grad(total) − grad(base). Same batch/key in both
-            # calls, so the base parts cancel analytically.
-            def _base_scalar(params):
-                loss, _ = base_call(params)
-                return loss
+            # loss's mean-over-equations scale, plus the auxiliary gradient
+            # unprojected. Algebraically, mean(G - C G) + (grad(total) - mean(G))
+            # = grad(total) - mean(C G), avoiding both a second grad(base) pass
+            # and fp cancellation when no equations conflict.
+            def total_call(params):
+                return total_loss_call(
+                    params,
+                    batch,
+                    loss_key,
+                    weights=state.loss_weights,
+                    shock_scale=shock_scale,
+                    target_policy_fn=target_fn,
+                    aux_params=state.aux_params,
+                )
 
-            def _total_scalar(params):
-                loss, _ = total_call(params)
-                return loss
+            (loss, eq_losses), total_grad = eqx.filter_value_and_grad(
+                total_call, has_aux=True
+            )(state.params)
+            total_flat = jax.flatten_util.ravel_pytree(
+                eqx.filter(total_grad, eqx.is_array)
+            )[0]
+            final_flat_grad = total_flat - jnp.mean(projection_delta, axis=0)
 
-            total_grad = eqx.filter(jax.grad(_total_scalar)(state.params), eqx.is_array)
-            base_grad = eqx.filter(jax.grad(_base_scalar)(state.params), eqx.is_array)
-            aux_flat = (
-                jax.flatten_util.ravel_pytree(total_grad)[0]
-                - jax.flatten_util.ravel_pytree(base_grad)[0]
-            )
-            final_flat_grad = jnp.sum(projected, axis=0) / n_eq + aux_flat
+        final_flat_grad = jnp.where(all_finite, final_flat_grad, jnp.nan)
         grads_arrays = unflatten_fn(final_flat_grad)
 
         updates, new_opt_state = opt.update(
@@ -137,8 +169,19 @@ def make_grad_step_pcgrad(model: ModelSpec, opt: Any, cfg: StepConfig):
         new_params_arrays = optax.apply_updates(params_arrays, updates)
         new_params = eqx.combine(new_params_arrays, state.params)
 
-        loss, eq_losses = total_call(state.params)
-        grad_norm = jnp.sqrt(jnp.sum(final_flat_grad**2))
+        final_finite = jnp.all(jnp.isfinite(final_flat_grad))
+        v_max = jnp.max(jnp.abs(final_flat_grad))
+        v_nonzero = final_finite & (v_max > 0.0)
+        v_safe = jnp.where(v_nonzero, v_max, 1.0)
+        grad_norm = jnp.where(
+            final_finite,
+            jnp.where(
+                v_nonzero,
+                v_safe * jnp.sqrt(jnp.sum((final_flat_grad / v_safe) ** 2)),
+                0.0,
+            ),
+            jnp.nan,
+        )
 
         return finalize_step(
             state,

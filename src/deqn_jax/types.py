@@ -243,7 +243,7 @@ class ReweightState(NamedTuple):
     per-equation loss history for dynamic weight adjustment.
 
     Attributes:
-        running_ema: EMA of per-equation losses (for lr_annealing)
+        running_ema: EMA of per-equation weights (for lr_annealing and relobralo)
         prev_losses: Previous step losses (for relobralo)
         init_losses: First step losses (for relobralo)
         initialized: Whether init_losses has been set
@@ -365,7 +365,9 @@ class Metrics(NamedTuple):
     ``loss`` and ``grad_norm`` hold scalar JAX Arrays at runtime (built
     inside JIT'd grad steps) and ``residuals`` a dict of them; consumers
     cast to ``float`` explicitly when they need a Python scalar
-    (``float(metrics.loss)``).
+    (``float(metrics.loss)``). ``grad_norm`` reports the unclipped
+    scalar-gradient norm (for STANDARD and MAO alike; gradient clipping
+    acts inside the update path).
     """
 
     loss: Array

@@ -24,11 +24,14 @@ from deqn_jax.optimizers._step_common import (
     finalize_step,
     make_loss_call,
 )
+from deqn_jax.training.loss import eq_losses_to_array
+from deqn_jax.training.reweighting import per_equation_grad_stats
 from deqn_jax.types import Metrics, ModelSpec, TrainState
 
 CAPABILITIES = StepCapabilities(
     weights=True,
     reweighting=True,
+    lr_annealing=True,
     loss_choice=True,
     composite=True,
     aux_terms=True,
@@ -78,8 +81,28 @@ def make_grad_step_standard(model: ModelSpec, opt: Any, cfg: StepConfig):
             state.params
         )
 
-        params_arrays = eqx.filter(state.params, eqx.is_array)
+        params_arrays, params_static = eqx.partition(state.params, eqx.is_array)
         grads_arrays = eqx.filter(grads, eqx.is_array)
+
+        if cfg.loss_reweight == "lr_annealing":
+
+            def eq_loss_vector(p_arrays):
+                full_params = eqx.combine(p_arrays, params_static)
+                _, eq_l = loss_call(
+                    full_params,
+                    batch,
+                    loss_key,
+                    weights=None,
+                    shock_scale=shock_scale,
+                    target_policy_fn=target_fn,
+                    aux_params=state.aux_params,
+                )
+                return eq_losses_to_array(eq_l, model.equation_names)
+
+            eq_jac = jax.jacrev(eq_loss_vector)(params_arrays)
+            eq_grad_stats = per_equation_grad_stats(eq_jac)
+        else:
+            eq_grad_stats = None
 
         updates, new_opt_state = opt.update(
             grads_arrays, state.opt_state, params_arrays
@@ -101,6 +124,7 @@ def make_grad_step_standard(model: ModelSpec, opt: Any, cfg: StepConfig):
             reweight_alpha=cfg.reweight_alpha,
             n_eq=n_eq,
             equation_names=model.equation_names,
+            eq_grad_stats=eq_grad_stats,
         )
 
     return grad_step

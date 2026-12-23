@@ -144,12 +144,33 @@ def test_reweighting_weights_follow_equation_names():
     from deqn_jax.training.reweighting import update_reweighting
     from deqn_jax.types import make_reweight_state
 
-    state = SimpleNamespace(
-        loss_weights=jnp.ones(2), reweight_state=make_reweight_state(2)
+    # Step 0 records init_losses = [L_b=1.0, L_a=1.0] in equation_names order.
+    rw = make_reweight_state(2)
+    state = SimpleNamespace(loss_weights=jnp.ones(2), reweight_state=rw)
+    w0, rw = update_reweighting(
+        {"a": jnp.array(1.0), "b": jnp.array(1.0)},
+        state,
+        "relobralo",
+        0.5,
+        2,
+        ("b", "a"),
+        key=jax.random.PRNGKey(0),
     )
-    sorted_losses = {"a": jnp.array(1.0), "b": jnp.array(4.0)}
-    weights, _ = update_reweighting(
-        sorted_losses, state, "lr_annealing", 0.5, 2, ("b", "a")
+    assert w0.tolist() == pytest.approx([1.0, 1.0], rel=1e-6)
+
+    # Step 1: b jumps to 4.0 while a stays at 1.0; dict is sorted alphabetically
+    # as JAX has_aux returns it, so index 0 ("b") must get the larger weight.
+    state = SimpleNamespace(loss_weights=w0, reweight_state=rw)
+    w1, _ = update_reweighting(
+        {"a": jnp.array(1.0), "b": jnp.array(4.0)},
+        state,
+        "relobralo",
+        0.5,
+        2,
+        ("b", "a"),
+        key=jax.random.PRNGKey(1),
     )
-    # EMA from 1: a -> 1.0, b -> 2.5; inverse, normalized to sum 2.
-    assert weights.tolist() == pytest.approx([0.8 / 1.4, 2.0 / 1.4], rel=1e-6)
+    w_t = jax.nn.softmax(jnp.array([4.0, 1.0])) * 2.0
+    expected = 0.5 * jnp.ones(2) + 0.5 * w_t
+    assert w1.tolist() == pytest.approx(expected.tolist(), rel=1e-6)
+    assert float(w1[0]) > float(w1[1])

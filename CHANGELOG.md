@@ -66,7 +66,30 @@ in any minor version bump.
 
 ### Changed
 
-- `ngd` is now a policy-metric natural gradient for any scalar loss, with relative damping and an optional `policy_radius`; the former RMSProp-like update is `rmsprop`. Legacy `ngd` optimizer states cannot be resumed as policy NGD.
+- `ngd` is now a natural gradient in the metric of the policy, for any scalar
+  loss, with relative damping and an optional `policy_radius`; the former
+  RMSProp-like update is registered as `rmsprop`. A run saved with the old `ngd`
+  cannot be resumed; its policy still loads.
+- First-order optimizers and adaptive loss reweighting:
+  - PCGrad (`gradient_surgery: pcgrad`) removes the `+1e-8` denominator bias
+    with an exact zero-norm mask, averages projected gradients across equations
+    on both bare-MSE and composite loss paths, and eliminates redundant
+    forward/backward passes.
+  - Setup rejects any non-unit `loss_weights` (including uniform non-unit and
+    all-zero vectors) on PCGrad and MAO instead of silently ignoring them.
+  - `lion` forwards `optimizer.weight_decay` (at default `0.0`, no decay is
+    applied; pass `weight_decay: 1e-3` to reproduce optax's previous default).
+  - MAO with `optimizer.grad_clip` clips each equation's gradient independently
+    by global L2 norm before updating its per-equation moments rather than
+    clipping the post-Adam update.
+  - `loss_reweight: relobralo` implements Bischof & Kraus (2021) with EMA over
+    historical weights, Bernoulli stochastic lookback, and per-equation
+    scale-invariant ratios (preserving `TrainState.reweight_state`'s pytree);
+    setup rejects `loss_reweight: relobralo` with `loss_choice: aio`.
+  - `loss_reweight: lr_annealing` implements gradient-based balancing (Wang,
+    Teng & Perdikaris, 2021) over per-equation mean absolute gradients on
+    STANDARD optimizers and is rejected at setup for step variants without
+    per-equation gradients (such as `lbfgs`).
 - Resume rejects changes to the saved policy/training state by field name;
   run length, optimizer and output/logging settings may change. Calibration
   overrides reject constant names the model does not declare.

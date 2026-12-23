@@ -155,10 +155,10 @@ def test_total_conflict_leaves_exactly_the_aux_gradient():
     np.testing.assert_allclose(delta0, 0.0, atol=1e-12)
 
 
-def test_pure_pcgrad_path_unchanged():
-    # compute_loss_fn=None keeps the legacy semantics: SUM of projected
-    # grads, no mean normalization, no aux term.
-    g_expected = 2 * (A0 - 1) * M2 + 8 * (A0 - 1) * M2
+def test_pure_pcgrad_path_uses_mean_over_equations():
+    # compute_loss_fn=None uses the same mean-over-equations convention as
+    # compute_loss and the composite PCGrad path, with no aux term.
+    g_expected = (2 * (A0 - 1) * M2 + 8 * (A0 - 1) * M2) / 2
     delta, metrics = _step_once(NOCONFLICT, None)
     np.testing.assert_allclose(delta, -LR * g_expected, rtol=1e-6)
     assert "aux_phi" not in metrics.residuals

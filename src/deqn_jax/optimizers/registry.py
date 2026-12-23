@@ -158,7 +158,12 @@ def _adamw(config):
 
 @register_optimizer("lion")
 def _lion(config):
-    return optax.lion(config.learning_rate, b1=config.beta1, b2=config.beta2)
+    return optax.lion(
+        config.learning_rate,
+        b1=config.beta1,
+        b2=config.beta2,
+        weight_decay=config.weight_decay,
+    )
 
 
 @register_optimizer("muon")

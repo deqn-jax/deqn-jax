@@ -120,11 +120,11 @@ class TrainConfig(_ConfigBase):
     )
     loss_reweight: str = Field(
         default="none",
-        description="Adaptive reweighting: `none` (default), `lr_annealing` (inverse-EMA), `relobralo` (softmax of loss ratios).",
+        description="Adaptive reweighting: `none` (default), `lr_annealing` (symmetric adaptation of Wang et al. with no reference equation and `reweight_alpha` weighing history; STANDARD optimizers only), `relobralo` (relative loss balancing with random lookback). Updated weights take effect on the next minibatch.",
     )
     reweight_alpha: float = Field(
         default=0.9,
-        description="For `lr_annealing`: EMA decay of the per-equation losses (higher = slower adaptation). For `relobralo`: weight on the balancing term built from the ratio to the previous step's losses, against the ratio to the first step's losses.",
+        description="History retention weight in the weight EMA for `lr_annealing` and `relobralo` (higher = slower adaptation).",
     )
 
     log_every: int = Field(

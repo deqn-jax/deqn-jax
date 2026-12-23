@@ -14,6 +14,7 @@ operations of their own, so the XLA graph is unchanged.
 import inspect
 from typing import Any, Callable, NamedTuple, Optional, Tuple
 
+import jax
 from jax import Array
 
 from deqn_jax.optimizers.registry import OptimizerKind
@@ -27,6 +28,7 @@ class StepCapabilities(NamedTuple):
 
     weights: bool = False
     reweighting: bool = False
+    lr_annealing: bool = False
     loss_choice: bool = False
     composite: bool = False
     aux_terms: bool = False
@@ -160,8 +162,13 @@ def finalize_step(
     reweight_alpha: float,
     n_eq: int,
     equation_names: Tuple[str, ...] = (),
+    eq_grad_stats: Optional[Array] = None,
 ) -> Tuple[TrainState, Metrics]:
     """Advance the loss reweighting, rebuild the state, and build Metrics."""
+    if loss_reweight == "relobralo":
+        key, rw_key = jax.random.split(key)
+    else:
+        rw_key = None
     new_weights, new_rw = update_reweighting(
         eq_losses,
         state,
@@ -169,6 +176,8 @@ def finalize_step(
         reweight_alpha,
         n_eq,
         equation_names,
+        eq_grad_stats=eq_grad_stats,
+        key=rw_key,
     )
     new_state = state._replace(
         params=params,

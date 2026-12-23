@@ -85,7 +85,7 @@ flowchart TD
     In a multi-equation system one residual can swamp the gradient and starve the
     rest. `mao` keeps a **separate Adam moment per equation**; `gradient_surgery:
     pcgrad` projects conflicting per-equation gradients off each other before
-    summing. Built for systems like the 11-equation disaster model.
+    averaging. Built for systems like the 11-equation disaster model.
 
     [:octicons-arrow-right-24: Optimizer cabinet](#cabinet-optimizer)
 
@@ -155,7 +155,7 @@ packaged API.
     | Optimizer | Variant | Status | When to reach for it |
     |---|---|---|---|
     | `adam` | STANDARD | validated | **The default.** Start here; only move if it stalls. |
-    | `sgd`, `adamw`, `lion` | STANDARD | baseline | Plain gradient descent, Adam with decoupled weight decay, sign-based momentum -- reference points for the others. |
+    | `sgd`, `adamw`, `lion` | STANDARD | baseline | Plain gradient descent, Adam with decoupled weight decay, and sign-based momentum with decoupled weight decay (`optimizer.weight_decay`) -- reference points for the others. |
     | `muon` | STANDARD | experimental | Newton-Schulz orthogonalized updates. (DL optimizer -- see footnote.) |
     | `ngd` | NGD | experimental | Gaussian-policy Fisher metric applied to the full scalar-loss gradient. See [policy natural gradient](../optimizers/index.md). |
     | `rmsprop` | STANDARD | baseline | Running squared-gradient scaling (the former `ngd` update). |
@@ -167,9 +167,11 @@ packaged API.
     | `lm` | GN | experimental | Levenberg-Marquardt: damped Gauss-Newton, the robust GN member. |
 
     **Gradient surgery (orthogonal to the choice above).** PCGrad projects
-    conflicting per-equation gradients off each other before summing. It wraps any
-    STANDARD optimizer: `gradient_surgery: pcgrad` (experimental). Reach for it on
-    multi-equation models where equations pull the policy in competing directions.
+    conflicting per-equation gradients off each other before averaging across
+    equations (matching `compute_loss`'s mean scale). It wraps any STANDARD
+    optimizer with unit `loss_weights`: `gradient_surgery: pcgrad` (experimental).
+    Reach for it on multi-equation models where equations pull the policy in
+    competing directions.
 
     > ML &harr; econ: "optimizer" is just *how you solve for the approximation's
     > coefficients* -- the inner solve of a projection method. Adam is the
@@ -229,9 +231,13 @@ packaged API.
     constrained optimizer. Setup still checks variant compatibility.
     **Two-stage / nested expectation** (when a model defines
     `combine_fn`/`inside_fn`) is wired automatically (experimental). **Adaptive
-    reweighting** (`lr_annealing`, `relobralo`) balances multi-equation losses;
-    explicit `model.equation_names` select the terms for reweighting and
-    per-equation surgery. The `aux_` prefix is a logging convention, not the selector.
+    reweighting** balances multi-equation losses: `lr_annealing` is a symmetric
+    adaptation of Wang et al. (no reference equation; `reweight_alpha` weighs
+    history; STANDARD optimizers only) and `relobralo` uses relative loss ratios
+    with stochastic lookback (incompatible with `aio`). New weights take effect
+    on the next minibatch, and explicit `model.equation_names` select the terms
+    for reweighting and per-equation surgery (the `aux_` prefix is a logging
+    convention, not the selector).
 
     > ML &harr; econ: the "loss" is the Euler/FOC/market-clearing error; "taking
     > the expectation" is the quadrature or Monte-Carlo integration over

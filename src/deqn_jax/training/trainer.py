@@ -137,7 +137,7 @@ def _run_training_loop(
 
     for ep_num in range(start_episode + 1, total_episodes + 1):
         state, did_switch = _maybe_switch_optimizer(
-            config, n_equations, build_step, state, runtime, ep_num
+            config, n_equations, build_step, state, runtime, ep_num, nan=nan
         )
         if did_switch:
             es_best, es_patience = float("inf"), 0
@@ -189,7 +189,7 @@ def _run_training_loop(
                 metrics, ep_num, total_episodes, ep_width, start_episode, t_start
             )
 
-        maybe_checkpoint(config, state, nan, ep_num, model=model)
+        maybe_checkpoint(config, state, nan, ep_num, loss_val=loss_val, model=model)
         maybe_save_best(config, state, save_best, loss_val, ep_num, model=model)
 
     final_save_best_fallback(config, state, nan, save_best, history, model=model)
