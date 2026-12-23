@@ -1,6 +1,7 @@
 """Steady state computation for Disaster (NK-DSGE) model."""
 
-from typing import Callable, Dict, Tuple
+import math
+from typing import Callable, Dict, Optional, Tuple
 
 import jax
 import jax.numpy as jnp
@@ -66,13 +67,23 @@ def _build_ss_state(x: Array, constants: Dict) -> Array:
     return jnp.array([pi, k, cc, q, i, R, w_tilda, L, 1.0, 1.0, c["g_ss"], mu_z, 0.0])
 
 
+def _resid_tol() -> float:
+    """Residual infinity-norm tolerance matching the active JAX precision."""
+    return 1e-9 if jax.config.read("jax_enable_x64") else 2e-6
+
+
+def _pi_rtol() -> float:
+    """Relative inflation-target tolerance matching the active JAX precision."""
+    return 2e-4 if jax.config.read("jax_enable_x64") else 1e-3
+
+
 def _solve(
     resid_fn: Callable[[Array], Array],
     x0: np.ndarray,
     constants: Dict,
     tol: float,
-    warn_tol: float,
     label: str,
+    resid_tol: Optional[float] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Run scipy ``root`` on a JAX residual with its analytic Jacobian.
 
@@ -81,13 +92,21 @@ def _solve(
         x0: Initial guess for the 11 policies.
         constants: Calibration, used to rebuild the SS state at the solution.
         tol: ``root`` tolerance.
-        warn_tol: Print a warning when the solve fails AND the max residual
-            exceeds this.
-        label: Prefix for the warning message.
+        label: Prefix for error messages.
+        resid_tol: Maximum acceptable infinity norm of residuals. Defaults to
+            ``1e-9`` under fp64 and ``2e-6`` under fp32.
 
     Returns:
         ``(ss_state, ss_policy)`` as numpy arrays.
+
+    Raises:
+        RuntimeError: If the solution, residuals, or reconstructed state are
+            non-finite, or if ``max |residual|`` exceeds ``resid_tol``
+            (regardless of ``sol.success``).
     """
+    if resid_tol is None:
+        resid_tol = _resid_tol()
+
     jac_fn = jax.jacobian(resid_fn)
 
     def residuals(x_np):
@@ -97,13 +116,34 @@ def _solve(
         return np.array(jac_fn(jnp.array(x_np)))
 
     sol = root(residuals, x0, jac=jacobian, method="hybr", tol=tol)
-    max_resid = np.max(np.abs(sol.fun))
-    if not sol.success and max_resid > warn_tol:
-        print(f"WARNING: {label}: {sol.message}")
-        print(f"  Max |residual|: {max_resid:.2e}")
+    x = np.asarray(sol.x)
+    fun = np.asarray(sol.fun)
 
-    x = sol.x
+    if not np.isfinite(x).all() or not np.isfinite(fun).all():
+        raise RuntimeError(
+            f"{label}: {sol.message}; non-finite solution or residuals (residuals={fun})"
+        )
+
+    max_resid = float(np.max(np.abs(fun)))
+    if max_resid > resid_tol:
+        raise RuntimeError(
+            f"{label}: {sol.message}; max |residual|={max_resid:.3e} > {resid_tol:.1e}"
+        )
+
     ss_state = np.array(_build_ss_state(jnp.array(x), constants))
+    fresh_fun = residuals(x)
+    if not np.isfinite(ss_state).all() or not np.isfinite(fresh_fun).all():
+        raise RuntimeError(
+            f"{label}: {sol.message}; non-finite state or re-evaluated residuals "
+            f"(residuals={fresh_fun})"
+        )
+
+    fresh_max = float(np.max(np.abs(fresh_fun)))
+    if fresh_max > resid_tol:
+        raise RuntimeError(
+            f"{label}: {sol.message}; max |residual|={fresh_max:.3e} > {resid_tol:.1e}"
+        )
+
     return ss_state, x
 
 
@@ -115,8 +155,10 @@ def _solve_steady_state(constants: Dict) -> Tuple[np.ndarray, np.ndarray]:
     ``_build_ss_state``).
     11 equations.
     """
-    # Initial guess from hardcoded values
-    x0 = np.array([STEADY_STATE[n] for n in SPEC.policy_names])
+    # Initial guess from hardcoded values, seeding inflation at the
+    # calibration's target so deflationary targets stay on the intended branch.
+    x0 = np.array([STEADY_STATE[n] for n in SPEC.policy_names], dtype=float)
+    x0[SPEC.policy_names.index("pi")] = float(constants["pi_ss"])
 
     def _resid_jax(x):
         state = _build_ss_state(x, constants)
@@ -134,7 +176,6 @@ def _solve_steady_state(constants: Dict) -> Tuple[np.ndarray, np.ndarray]:
         x0,
         constants,
         tol=1e-14,
-        warn_tol=1e-6,
         label="SS solver did not converge",
     )
 
@@ -192,19 +233,119 @@ def consistent_targets(constants: Dict) -> Dict[str, float]:
     switched off, which is the steady state the full rule then reproduces.
     """
     c = constants
-    R_target = c["pi_ss"] * c["mu_z_ss"] / c["beta"]
-    R_lb = c.get("R_lb", 1.0)
-    sharpness = c.get("R_lb_sharpness", 100.0)
-    # Raw prescription whose floored value is R_target (inverse of
-    # equations._soft_floor), then R_ss from
-    # raw = R_ss**(1 - rho_p) * R_target**rho_p.
-    raw = R_lb + float(np.log(np.expm1(sharpness * (R_target - R_lb)))) / sharpness
-    rho_p = c["rho_p"]
-    R_ss = float((raw / R_target**rho_p) ** (1.0 / (1.0 - rho_p)))
-    _, policy = _solve_steady_state({**c, "alpha_y": 0.0, "R_ss": R_ss})
+    pi_ss = float(c["pi_ss"])
+    mu_z_ss = float(c["mu_z_ss"])
+    beta = float(c["beta"])
+    R_lb = float(c.get("R_lb", 1.0))
+    sharpness = float(c.get("R_lb_sharpness", 100.0))
+    rho_p = float(c["rho_p"])
+    g_ss = float(c["g_ss"])
+
+    for name, val in (
+        ("pi_ss", pi_ss),
+        ("mu_z_ss", mu_z_ss),
+        ("beta", beta),
+        ("R_lb", R_lb),
+        ("R_lb_sharpness", sharpness),
+        ("rho_p", rho_p),
+        ("g_ss", g_ss),
+    ):
+        if not math.isfinite(val):
+            raise ValueError(f"Constant {name} must be finite, got {name}={val!r}")
+
+    for name, val in (("pi_ss", pi_ss), ("mu_z_ss", mu_z_ss), ("beta", beta)):
+        if val <= 0.0:
+            raise ValueError(f"Constant {name} must be positive, got {name}={val!r}")
+
+    if sharpness <= 0.0:
+        raise ValueError(
+            f"Constant R_lb_sharpness must be positive, got R_lb_sharpness={sharpness!r}"
+        )
+    if not (0.0 <= rho_p < 1.0):
+        raise ValueError(f"Constant rho_p must lie in [0, 1), got rho_p={rho_p!r}")
+
+    T = pi_ss * mu_z_ss / beta
+    if not math.isfinite(T) or T <= 0.0:
+        raise ValueError(
+            f"Target rate T=pi_ss*mu_z_ss/beta={T!r} must be finite and positive "
+            f"(pi_ss={pi_ss!r}, mu_z_ss={mu_z_ss!r}, beta={beta!r})"
+        )
+    if T <= R_lb:
+        raise ValueError(
+            f"Target rate T=pi_ss*mu_z_ss/beta={T!r} must exceed R_lb={R_lb!r} "
+            f"(pi_ss={pi_ss!r}, mu_z_ss={mu_z_ss!r}, beta={beta!r})"
+        )
+
+    # Raw prescription whose floored value is T (inverse of equations._soft_floor),
+    # factored as exp(x) - 1 = exp(x) * (1 - exp(-x)) to avoid overflow at large
+    # sharpness, then R_ss from raw = R_ss**(1 - rho_p) * T**rho_p.
+    x = sharpness * (T - R_lb)
+    if x <= 0.0:
+        raise ValueError(
+            f"Scaled rate gap R_lb_sharpness*(T - R_lb) underflowed to {x!r} "
+            f"(T={T!r}, R_lb={R_lb!r}, R_lb_sharpness={sharpness!r})"
+        )
+    ell = math.log(-math.expm1(-x)) if x <= math.log(2.0) else math.log1p(-math.exp(-x))
+    d = ell / sharpness
+    raw = T + d
+    if not math.isfinite(raw) or raw <= 0.0:
+        raise ValueError(
+            f"Raw Taylor rate must be positive, got raw={raw!r} "
+            f"(T={T!r}, R_lb={R_lb!r}, R_lb_sharpness={sharpness!r})"
+        )
+
+    ratio = d / T
+    if ratio <= -1.0:
+        raise ValueError(
+            f"Raw Taylor rate underflowed relative to T, got raw={raw!r} "
+            f"(T={T!r}, R_lb={R_lb!r}, R_lb_sharpness={sharpness!r}, rho_p={rho_p!r})"
+        )
+    R_ss = T * math.exp(math.log1p(ratio) / (1.0 - rho_p))
+    if not math.isfinite(R_ss) or R_ss <= 0.0:
+        raise ValueError(
+            f"Derived R_ss must be finite and positive, got R_ss={R_ss!r} "
+            f"(T={T!r}, raw={raw!r}, rho_p={rho_p!r}, R_lb={R_lb!r}, "
+            f"R_lb_sharpness={sharpness!r})"
+        )
+
     names = SPEC.policy_names
-    y_ss = c["g_ss"] + policy[names.index("c")] + policy[names.index("i")]
-    return {"R_ss": R_ss, "y_ss": float(y_ss)}
+    pi_idx = names.index("pi")
+    pi_rtol = _pi_rtol()
+
+    _, target_policy = _solve_steady_state({**c, "alpha_y": 0.0, "R_ss": R_ss})
+    pi_target_solved = float(target_policy[pi_idx])
+    if abs(pi_target_solved - pi_ss) / pi_ss > pi_rtol:
+        raise RuntimeError(
+            f"Target steady-state solver found another steady state: "
+            f"pi={pi_target_solved:.10g} vs pi_ss={pi_ss:.10g} "
+            f"(rel error {abs(pi_target_solved - pi_ss) / pi_ss:.2e} > {pi_rtol:.0e})"
+        )
+
+    y_ss = float(
+        g_ss + target_policy[names.index("c")] + target_policy[names.index("i")]
+    )
+    if not math.isfinite(y_ss) or y_ss <= 0.0:
+        raise RuntimeError(
+            f"Target steady-state solver produced invalid output y_ss={y_ss!r}"
+        )
+
+    full_constants = {**c, "R_ss": R_ss, "y_ss": y_ss}
+    full_key = _cache_key(full_constants)
+    if full_key in _ss_cache:
+        full_state, full_policy = _ss_cache[full_key]
+    else:
+        full_state, full_policy = _solve_steady_state(full_constants)
+
+    pi_full = float(full_policy[pi_idx])
+    if abs(pi_full - pi_ss) / pi_ss > pi_rtol:
+        raise RuntimeError(
+            f"Full-rule steady-state solver found another steady state: "
+            f"pi={pi_full:.10g} vs pi_ss={pi_ss:.10g} "
+            f"(rel error {abs(pi_full - pi_ss) / pi_ss:.2e} > {pi_rtol:.0e})"
+        )
+
+    _ss_cache[full_key] = (full_state, full_policy)
+    return {"R_ss": R_ss, "y_ss": y_ss}
 
 
 def init_state(key: Array, batch_size: int, constants: Dict) -> Array:
@@ -270,7 +411,6 @@ def _solve_risky_steady_state(constants: Dict) -> Tuple[np.ndarray, np.ndarray]:
         x0,
         constants,
         tol=1e-12,
-        warn_tol=1e-5,
         label="Risky SS solver did not fully converge",
     )
 

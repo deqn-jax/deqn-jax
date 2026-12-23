@@ -514,7 +514,9 @@ F_w recursion already carried the growth exponents that assume the correct
 `pi_w`; the K_w block did not, which left steady-state wage dispersion
 (`K_w_inner = 1.031` instead of 1). Fixed in `definitions()`, eq 4b, the
 `w_tilda` reparameterisation and the diagnostics. Both versions are
-determinate (13 stable roots, largest 0.987).
+determinate (13 stable roots, largest 0.987). The gitignored Dynare file
+`dynare/disaster_model.mod` in this repository still carries the old wage
+equations (and hardcoded targets) and has not been updated.
 
 ---
 
