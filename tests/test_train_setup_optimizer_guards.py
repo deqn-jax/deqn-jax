@@ -37,7 +37,7 @@ REJECTED = {
     "adamw": set(),
     "lion": set(),
     "muon": set(),
-    "ngd": {"pcgrad"},
+    "ngd": {"pcgrad", "reweight_lr_annealing"},
     "rmsprop": set(),
     "sgd": set(),
     "shampoo": set(),
