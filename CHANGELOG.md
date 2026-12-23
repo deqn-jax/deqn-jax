@@ -12,6 +12,10 @@ in any minor version bump.
 
 ### Added
 
+- Checkpoints carry a per-snapshot `.eqx.json` record with their config,
+  calibration, precision and a behavioral probe. Loading and resume refuse
+  mismatched records or reconstructed behavior; legacy files warn that the
+  policy cannot be verified. Keep checkpoint/record pairs together.
 - `cdice_bau`: the business-as-usual CDICE model of Folini, Friedl, Kübler and
   Scheidegger, "The Climate in Climate Economics" (REStud 2024), multi-model-mean
   climate, annual step; config `configs/cdice_bau.yaml` and
@@ -45,6 +49,8 @@ in any minor version bump.
 
 ### Removed
 
+- The unused `ModelSpec.state_bounds` field. Use `definition_bounds` for
+  derived quantities or `state_barrier_fn` for a custom state penalty.
 - The mechanistic-interpretability tooling of the May study (`active_subspace`,
   its plots, `interp`) and the `deqn-jax active-subspace` command; the study's
   figures stay under `docs/dev/figures/interp/`.
@@ -58,6 +64,13 @@ in any minor version bump.
 
 ### Changed
 
+- Resume rejects changes to the saved policy/training state by field name;
+  run length, optimizer and output/logging settings may change. Calibration
+  overrides reject constant names the model does not declare.
+- Built-in models load lazily, after runtime precision is resolved; importing
+  the registry no longer constructs every model.
+- Memoryless evaluation rejects sequence networks instead of silently scoring
+  a shortened history.
 - Module layout: `deqn_jax.irf` → `deqn_jax.evaluate.irf` (IRFs) with
   `load_policy_from_checkpoint` in `deqn_jax.training.checkpointing`;
   `deqn_jax.dynare_io` → `deqn_jax.evaluate.dynare_io`; `deqn_jax.metrics` →
@@ -79,7 +92,7 @@ in any minor version bump.
   constant is missing.
 - The seven disaster-only network settings (`kf_names`, `use_zlb_feature`,
   `zlb_feature_kind`, `bk_pin`, `reparam_q_as_m`, `reparam_pi_as_kp_inner`,
-  `reparam_piw_as_kw_inner`) left `NetworkConfig` for `network.options`, a
+  `reparam_wtilda_as_kw_inner`) left `NetworkConfig` for `network.options`, a
   block owned by the disaster model (`DisasterNetOptions`): write
   `network.options.bk_pin: true`, or `--set network.options.bk_pin=true`. The
   old spelling `network.bk_pin` is an unknown key. `DisasterPolicyNet` is now
@@ -96,6 +109,9 @@ in any minor version bump.
 
 ### Fixed
 
+- The residual-Sobolev loss differentiates the same expected residual used
+  by training and conditional evaluation, including disaster risk. Any
+  positive disaster probability retains both branches.
 - Disaster model, wage block: wage inflation lacked trend growth
   (`pi_w = pi * w_tilda / w_tilda_lag`, while `w_tilda` is scaled by the
   trend), and non-reoptimised wages were indexed to steady-state growth
@@ -125,8 +141,9 @@ in any minor version bump.
 - `load_policy_from_checkpoint` rebuilt the model at the registry calibration,
   ignoring the run's `constants` and the model's setup hook (risky steady
   state); it now returns the run's model. It also reads the episode of
-  `checkpoint_best.eqx` from its sidecar, so a best checkpoint saved after an
-  optimizer switch loads, and a missing file raises `FileNotFoundError`.
+  `checkpoint_best.eqx` from its per-snapshot record (legacy fallback:
+  `.meta`), so a best checkpoint saved after an optimizer switch loads, and
+  a missing file raises `FileNotFoundError`.
 - Adaptive reweighting (`lr_annealing`, `relobralo`) wrote its weights in
   alphabetical order of equation names.
 - `--set fp64=true` enabled x64 after the models were imported; the disaster

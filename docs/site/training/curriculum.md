@@ -19,21 +19,24 @@ Two flavours:
 
 ### `warm_start: true`
 
-Fits the network to the **steady-state policy** via L-BFGS in
-~10-50 steps. Effectively initializes the network to a constant
-function.
+Fits the network to the **steady-state policy** via L-BFGS (up to
+100 iterations in the default helper). This pre-fit approximates a constant
+function; its final error and iteration count are reported.
 
 ```yaml
 warm_start: true
 ```
 
-For `network.type: linear_plus_mlp`, warm start is **automatically
-skipped** — the residual architecture already starts at the linear
+For `network.type: linear_plus_mlp` or `disaster_policy_net`, warm start is
+**automatically skipped** — the residual architecture already starts at the linear
 policy by construction.
 
 ### `warm_start_dynare: <path>`
 
-Imports a Dynare-solved linear policy and fits the network to it. For
+With `warm_start: true`, imports a Dynare-solved linear policy and fits the
+network to it using Adam. `warm_start_linearize: true` instead uses an
+in-framework linearization. Both local-rule fits are rejected for sequence
+networks, which support only the constant steady-state fit. For
 research workflows where Dynare is the ground truth.
 
 ## SS reset fraction
@@ -42,7 +45,7 @@ research workflows where Dynare is the ground truth.
 ss_reset_frac: 0.15
 ```
 
-A fraction of episode rollouts re-initialize from a noisy steady
-state instead of continuing from where the previous episode ended.
-Prevents trajectories from drifting permanently outside the training
-support.
+A fraction of batch trajectories re-initialize from a noisy steady
+state instead of continuing from the preceding cycle. Resets are not applied
+when `initialize_each_episode` redraws the whole batch. They can improve
+coverage, but do not guarantee that trajectories stay inside training support.

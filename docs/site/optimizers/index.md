@@ -1,9 +1,9 @@
 # Optimizers
 
-How DEQN steps the network parameters to drive your equilibrium residuals to zero — the **inner solve** of the projection, in ML clothing. There are thirteen in the registry. **You need one of them.**
+How DEQN steps the network parameters to drive your equilibrium residuals to zero — the **inner solve** of the projection, in ML clothing. There are twelve in the registry. **You need one of them.**
 
 !!! tip "The short answer: use `adam`"
-    `adam` is the default of the **validated stack** (`adam` + `mlp`/`linear_plus_mlp` + `mse` + antithetic `mc`). Start here, look at the **errREE** distribution on the ergodic path, and only reach into the rest of this page when something concrete breaks. The other twelve are research instruments — a lead when `adam` stalls, **not** a turnkey upgrade.
+    `adam` is the default of the **validated stack** (`adam` + `mlp`/`linear_plus_mlp` + `mse` + antithetic `mc`). Start here, look at the **errREE** distribution on the ergodic path, and only reach into the rest of this page when something concrete breaks. The other eleven are research instruments — a lead when `adam` stalls, **not** a turnkey upgrade.
 
 ```mermaid
 flowchart TD
@@ -29,7 +29,7 @@ flowchart TD
 
     ---
 
-    `gn`, `lm`, `ign`, `lbfgs`. The **Gauss–Newton / Levenberg–Marquardt / quasi-Newton solvers you know from GMM and MLE estimation**, applied to the equilibrium residuals. Quadratic convergence *near* a solution; reach for them when `adam` plateaus, not before. `lbfgs` also drives the steady-state warm-start. (experimental)
+    `gn`, `lm`, `ign`, `lbfgs`. The **Gauss–Newton / Levenberg–Marquardt / quasi-Newton solvers you know from GMM and MLE estimation**, applied to the equilibrium residuals. Fast local convergence under suitable regularity conditions; reach for them when `adam` plateaus, not before. `lbfgs` also drives the steady-state warm-start. (experimental)
 
 -   :material-scale-balance:{ .lg .middle } __Multi-equation — balance the system__
 
@@ -40,7 +40,7 @@ flowchart TD
 </div>
 
 !!! warning "Deep-learning optimizers you can ignore: `muon`, `shampoo`, `ngd`"
-    These are sign-momentum, orthogonalized-update, Kronecker-factored, and diagonal-Fisher optimizers from the deep-learning literature. They are exposed for completeness and trainer stress-testing — on a typical macro model **you will not need them**, and the decision tree above never routes you here. If `adam` stalls, the fix is almost always a better *network* (`linear_plus_mlp`) or a *Newton-style* solver, not a fancier first-order step rule.
+    These are orthogonalized-update, Kronecker-factored, and diagonal-Fisher optimizers, respectively from the deep-learning literature. They are exposed for completeness and trainer stress-testing — on a typical macro model **you will not need them**, and the decision tree above never routes you here. If `adam` stalls, the fix is almost always a better *network* (`linear_plus_mlp`) or a *Newton-style* solver, not a fancier first-order step rule.
 
 Use any optimizer with one flag:
 
@@ -67,7 +67,7 @@ uv run deqn-jax optimizers   # the 12 registered optimizers, live
     | `sgd` | STANDARD | baseline | Plain gradient descent at the configured learning rate. Useful as a reference point for the others. |
     | `adamw` | STANDARD | baseline | Adam with decoupled weight decay set by `optimizer.weight_decay`. At `weight_decay: 0.0` it is `adam`. |
     | `lion` | STANDARD | baseline | Sign-based update with momentum (Chen et al., 2023). Usually needs a smaller learning rate than `adam`. |
-    | `gn` | GN | Newton-style *(exp.)* | Dense Gauss–Newton (H&asymp;J&#7488;J). Quadratic convergence *near* a solution — a polish step. The estimation solver you know, on residuals. |
+    | `gn` | GN | Newton-style *(exp.)* | Dense Gauss–Newton (H&asymp;J&#7488;J). Fast local convergence under suitable regularity conditions — a polish step. The estimation solver you know, on residuals. |
     | `lm` | GN | Newton-style *(exp.)* | Levenberg–Marquardt: damped Gauss–Newton, the robust GN member. |
     | `ign` | GN | Newton-style *(exp.)* | Matrix-free implicit Gauss–Newton: solves `(J&#7488;J + &lambda;I)&delta; = -J&#7488;r` by conjugate gradients on JVP/VJP products — GN without forming the dense Jacobian. |
     | `lbfgs` | LBFGS | Newton-style *(exp.)* | Quasi-Newton with line search; also the **steady-state warm-start engine**. |
@@ -90,7 +90,7 @@ uv run deqn-jax optimizers   # the 12 registered optimizers, live
     Per-equation gradients are computed and conflicting ones projected off each other before summing. Reach for it on multi-equation models where equations pull the policy in competing directions — the same problem `mao` addresses, attacked at the gradient rather than the moment. Currently compatible only with STANDARD-variant optimizers. (experimental)
 
 ??? abstract "The five train-step variants — why the table has a 'Variant' column"
-    The optimizer's variant determines how gradients are formed inside the single JIT'd train step, dispatched once at construction time. Four of the five are selected by the optimizer's registered kind; the fifth (PCGRAD) is selected by the `gradient_surgery` flag.
+    The optimizer's variant determines how gradients are formed inside the JIT'd minibatch gradient step (separate from the JIT'd rollout), dispatched once at construction time. Four of the five are selected by the optimizer's registered kind; the fifth (PCGRAD) is selected by the `gradient_surgery` flag.
 
     - **STANDARD** — `jax.grad` of the scalar loss, then `opt.update`. (`adam`, `sgd`, `adamw`, `lion`, `muon`, `ngd`, `shampoo`)
     - **PCGRAD** — per-equation gradients with conflict projection, then a STANDARD update. (`gradient_surgery: pcgrad`)

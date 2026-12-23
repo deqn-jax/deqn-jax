@@ -3,9 +3,9 @@
 **The policy starts life *as* your Blanchard–Kahn solution.** `linear_plus_mlp`
 parameterizes the decision rule as a first-order linear rule plus a
 zero-initialized neural correction — so at training step 0 the policy *is* the
-BK linearization, and gradient descent can only bend it away from there to the
-extent that doing so lowers the equilibrium residual. A correct first-order
-floor you can only improve on.
+BK linearization locally (subject to output links and clipping). Training learns
+corrections from that starting point; it can also worsen local accuracy or
+stability, so the first-order baseline is a comparison, not a guaranteed floor.
 
 !!! success "Validated (`v0.2.0`) — the canonical fix when a bare MLP collapses to a wrong, low-residual fixed point."
 
@@ -28,14 +28,14 @@ flowchart LR
     perturbation — the same first-order object Dynare's `stoch_simul order=1`
     reports.
 
--   :material-trending-up:{ .lg .middle } __Training improves on a first-order floor__
+-   :material-trending-up:{ .lg .middle } __Training starts from a first-order baseline__
 
     ---
 
-    The network inherits the linear rule's first-order correctness as a
-    **local floor**. The correction starts at zero and grows only where the true
-    global policy departs from linear — curvature and occasionally-binding
-    kinks. Near the steady state it can help, not hurt.
+    The network inherits the linear rule as its **initial local baseline**. The
+    correction starts at zero and can learn curvature and occasionally-binding
+    kinks. It can also move the level and slope near the steady state; verify
+    those after training rather than assuming they stay correct.
 
 -   :material-vector-link:{ .lg .middle } __Linearization computed in-framework, via QZ__
 
@@ -44,7 +44,8 @@ flowchart LR
     `P` comes from an in-house QZ (generalized Schur) solve of the linearized
     rational-expectations system — **the same first-order object Dynare
     produces**. You can import a Dynare solution, but you don't need to: a
-    working `steady_state_fn` is enough.
+    working `steady_state_fn` and a determinate, well-conditioned linearized
+    system are required.
 
 -   :material-target:{ .lg .middle } __The fix for the wrong-branch collapse__
 
@@ -52,8 +53,8 @@ flowchart LR
 
     A bare MLP on equilibrium residuals can settle on a degenerate, low-residual
     manifold (the residual is set-identifying, not point-identifying). The BK
-    ansatz drops you in the correct *local* basin; the correction has to grow
-    large to leave it, which never happens spontaneously.
+    ansatz supplies a trusted *local* starting rule, but parameter updates can
+    leave that basin; the architecture does not prevent this.
 
 </div>
 
@@ -93,7 +94,7 @@ network:
                         # 0.01 = small random perturbation around it
 ```
 
-The only two knobs specific to this network are `init_scale` (how exactly the
+Two important residual-network knobs are `init_scale` (how exactly the
 correction starts at zero) and `output_links` (additive vs. multiplicative
 correction). Everything else — optimizer, loss, expectation — is the standard
 [validated stack](../method-zoo/index.md): `adam` + `mse` + antithetic `mc`.
@@ -107,7 +108,10 @@ correction). Everything else — optimizer, loss, expectation — is the standar
     | `linear` *(default)* | `π_i = ss_i + P_i·(s − ss) + δ_i(s)` | level deviations; the legacy/all-purpose default |
     | `log` | `π_i = ss_i · exp(P_iˡᵒᵍ·(s − ss) + δ_i(s))` | strictly-positive policies; bakes in positivity, the natural form for **log-deviations-from-SS**, the standard DSGE convention (cf. Dynare's log-linearized solutions). Requires `ss_i > 0`. |
 
-    Both forms reduce to `ss_i` exactly at `s = ss` and at init (`init_scale=0`).
+    Both forms reduce to `ss_i` at `s = ss` at initialization (`init_scale=0`),
+    before the final hard clip. After training, a generic correction need not
+    vanish at the steady state. The log link matches the level rule's slope
+    there, not its off-steady-state values.
     The BK row `P` is delta-method–converted to log space (`Pˡᵒᵍ = P / ss`)
     inside the factory. If unset, the model's `default_output_links` is used, else
     all-`linear`.
@@ -119,8 +123,8 @@ correction). Everything else — optimizer, loss, expectation — is the standar
     ```
 
 ??? abstract "The math: a residual ansatz over the first-order rule"
-    The decision rule is parameterized as a linear baseline plus a learned
-    correction:
+    With linear output links, the decision rule before the final hard clip is
+    a linear baseline plus a learned correction:
 
     $$
     \pi_\theta(s) \;=\; \underbrace{\pi^* + P\,(s - s^*)}_{\text{BK first-order rule}} \;+\; \underbrace{\delta_\theta(s)}_{\text{MLP correction}}
@@ -141,34 +145,35 @@ correction). Everything else — optimizer, loss, expectation — is the standar
 
     — second-order curvature, higher-order terms, and the
     occasionally-binding kinks perturbation linearizes away. The correction
-    starts with no work to do, and the residual gradient grows it only in the
-    directions where the global policy departs from linear.
+    starts at zero; sampled residual gradients determine its updates and do not
+    guarantee that only the true higher-order departures are learned.
 
 ??? abstract "Initialization, in detail"
-    At step 0 with `init_scale: 0.0`:
+    At step 0 with `init_scale: 0.0`, linear output links and inactive safety clipping:
 
     - final-layer weights $W_n = 0$ (exactly), bias $b_n = 0$;
     - so $\delta_\theta(s) = W_n\,h(s) + b_n = 0$ for every state $s$;
     - so $\pi(s) = \pi^* + P(s - s^*)$ exactly — the BK linear rule.
 
     The gradient $\partial\delta/\partial W_n = h(s)$ is **non-zero** even though
-    $\delta$ is zero: the hidden layers compute random (Xavier-init) features
+    $\delta$ is zero: the hidden layers compute random features (according to the chosen initializer)
     $h(s)$, so the first gradient step is a kernel-regression update on those
     features. Earlier layers only start moving once $W_n \neq 0$ (step 2+). The
-    network warms in safely from the BK basin. The linearization constants
+    network starts from the BK baseline, without a guarantee of staying in its basin. The linearization constants
     (`P`, `ss_state`, `ss_policy`) are fixed throughout training — frozen
     architecture, not trainable parameters.
 
-??? abstract "Disaster-style shape priors (K/F gauge, ELB feature) live one layer up"
+??? abstract "Disaster-style shape priors (K/F restriction, ELB feature) live one layer up"
     `kf_names`, `use_zlb_feature`, and the q-as-M / Calvo reparameterizations are
     **not** knobs of the generic `linear_plus_mlp`. They are set under
     `network.options` and read only by **`disaster_policy_net`** (experimental),
     the CMR-NK subclass that layers model-specific priors on this core:
 
     - **`kf_names`** — mask the MLP correction to zero on Calvo discounted-sum
-      auxiliaries (`F_p`, `K_p`, `F_w`, `K_w`), which carry first-order gauge
-      freedom in the residual loss; those outputs stay exactly $\pi^*_i + P_i(s-s^*)$.
-    - **`use_zlb_feature`** — prepend an effective-lower-bound regime feature so
+      auxiliaries (`F_p`, `K_p`, `F_w`, `K_w`). This restricts the policy class;
+      it is not merely a gauge fix. Those outputs retain their baseline
+      output-link rule, subject to clipping and any enabled reparameterizations.
+    - **`use_zlb_feature`** — append an effective-lower-bound regime feature so
       the correction can learn an ELB-regime-dependent shape.
 
     For a CMR-style NK-DSGE, use `network.type: disaster_policy_net`. For
@@ -179,13 +184,13 @@ correction). Everything else — optimizer, loss, expectation — is the standar
 ??? abstract "Composes with"
     - **Composite loss** (`loss_type: composite`, experimental) — adds anchor +
       Jacobian + barrier + Newton auxiliary terms. The anchor term softly holds
-      $\pi$ near the linearization at SS-adjacent points; redundant by
-      construction near SS for a zero-init correction, but useful during
+      $\pi$ near the linearization at SS-adjacent points; zero at initialization for the matching additive baseline, but active as
+      the learned correction moves away; useful during
       curriculum-driven exploration. See [Composite loss](../training/composite_loss.md).
     - **Moment matching** (`moment_matching.enabled: true`, experimental) — a
-      *separate, independent* supervised loss against Dynare ergodic moments/IRFs
-      (supplied as CSVs). It anchors the trained policy's long-run distribution to
-      a reference solve. Composes with this network but is not required by it.
+      *separate, independent* supervised loss against policy-output means and standard deviations in a Dynare moments CSV.
+      It matches minibatch output moments, not IRFs or a differentiated
+      long-run simulation. Composes with this network but is not required by it.
 
 ??? abstract "Source"
     - `src/deqn_jax/networks/linear_plus_mlp.py` — the `LinearPlusMLP` module and `create_linear_plus_mlp` factory (model-agnostic).

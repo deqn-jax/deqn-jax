@@ -10,7 +10,7 @@
     SIMULATION phase and a TRAINING phase. SIMULATION runs one episode of
     STEP × N_episode_length, where each step is a forward pass of the
     network followed by a model-dynamics step that produces the next state.
-    The episode fills a trajectory (state_episode), which becomes the data
+    The episode fills a trajectory (trajectory), which becomes the data
     for the TRAINING phase: EPOCH × N_epochs of BATCH × N_minibatches,
     where each batch performs a forward + backward pass and updates the
     network. The end-state of the episode seeds the next cycle.
@@ -141,7 +141,7 @@
 
   <!-- title -->
   <text class="title-text"    x="410" y="34">DEQN training cycle — conceptual</text>
-  <text class="subtitle-text" x="410" y="52">the four-level nested loop · code-level companion: deqn_solver_loop.svg (rendered in reading_guide.md)</text>
+  <text class="subtitle-text" x="410" y="52">the four-level nested loop · code-level explanation: architecture.md</text>
 
   <!--
     ============================================================
@@ -149,7 +149,7 @@
     ============================================================
   -->
   <rect class="L1-box" x="40" y="78" width="740" height="510" rx="10" ry="10"/>
-  <text class="L1-label" x="56" y="100">CYCLE × N_cycles  (repeat until convergence)</text>
+  <text class="L1-label" x="56" y="100">CYCLE × N_cycles  (configured horizon / early stop)</text>
   <text class="sub"      x="56" y="116">one cycle: simulate a trajectory, then train the network on it</text>
 
   <!--
@@ -183,12 +183,12 @@
 
   <rect class="action-box" x="98" y="336" width="244" height="68" rx="6" ry="6"/>
   <text class="action-label" x="220" y="358">total step</text>
-  <text class="action-sub"   x="220" y="378">next_state = step(state, policy, shock)</text>
+  <text class="action-sub"   x="220" y="378">next_state = step(s, π, ε, constants)</text>
   <text class="action-sub"   x="220" y="392">(model dynamics + shock)</text>
 
-  <!-- state_episode output pill -->
+  <!-- trajectory output pill -->
   <rect class="state-box" x="98" y="440" width="244" height="44" rx="8" ry="8"/>
-  <text class="state-label" x="220" y="458">state_episode</text>
+  <text class="state-label" x="220" y="458">trajectory</text>
   <text class="state-sub"   x="220" y="474">= (s₀, s₁, …, s_{T-1})  — the trajectory</text>
 
 
@@ -199,7 +199,7 @@
   -->
   <rect class="L2-box" x="440" y="134" width="320" height="380" rx="8" ry="8"/>
   <text class="L2-label" x="454" y="156">TRAINING</text>
-  <text class="sub"      x="454" y="172">supervised pass on state_episode</text>
+  <text class="sub"      x="454" y="172">residual-minimization pass on trajectory</text>
 
   <!--
     ============================================================
@@ -217,7 +217,7 @@
   -->
   <rect class="L4-box" x="478" y="240" width="244" height="244" rx="6" ry="6"/>
   <text class="L4-label" x="490" y="260">BATCH × N_minibatches</text>
-  <text class="sub"      x="490" y="276">for mb in 0..N_mb:  batch ⊂ state_episode</text>
+  <text class="sub"      x="490" y="276">for mb in 0..N_mb:  batch ⊂ trajectory</text>
 
   <!--
     ============================================================
@@ -233,12 +233,12 @@
 
   <rect class="action-box" x="498" y="402" width="204" height="68" rx="6" ry="6"/>
   <text class="action-label" x="600" y="424">update NN params</text>
-  <text class="action-sub"   x="600" y="444">θ ← θ − lr · ∇θ loss</text>
+  <text class="action-sub"   x="600" y="444">θ ← optimizer update(θ, ∇θ loss)</text>
   <text class="action-sub"   x="600" y="458">(SGD / Adam / NGD / …)</text>
 
   <!--
     ============================================================
-    HANDOFF — state_episode (data) crosses from sim to training
+    HANDOFF — trajectory (data) crosses from sim to training
     ============================================================
   -->
   <path class="arrow" d="M 350 462 C 400 462, 420 362, 470 362"
@@ -248,14 +248,14 @@
     ============================================================
     CYCLE-BACK — STEP's final state (s_{T-1}) seeds the next
     cycle's initial state (s_0). It originates from STEP itself,
-    NOT from the state_episode pill: the trajectory tensor is
+    NOT from the trajectory pill: the trajectory tensor is
     used as training data, but only the last element loops back.
     Path: down the left side of the cycle box (avoids crossing
     the sim→training handoff arrow which fills the right gap),
     back into STEP's top-left.
     ============================================================
   -->
-  <text class="cycle-label" x="220" y="528" text-anchor="middle">end of cycle: take last next_state (= s_{T-1})</text>
+  <text class="cycle-label" x="220" y="528" text-anchor="middle">end of cycle: take last stored state (= s_{T-1})</text>
   <path class="cycle-arrow"
         d="M 220 538 L 50 538 L 50 200 L 76 200"
         marker-end="url(#cycle-arrow-head)"/>
