@@ -1,24 +1,78 @@
-"""Shared pieces of the five train-step variants.
+"""Shared pieces, capability declarations, and dispatch for train-step variants.
 
 Every ``make_grad_step_*`` factory builds the same two things: a call into
 ``compute_loss`` with the construction-time constants (model, mc_samples,
 quadrature rule) already bound, and the tail that turns a finished update
-into ``(TrainState, Metrics)``. They are written once here and used from
-``standard.py``, ``pcgrad.py``, ``mao.py``, ``lbfgs.py`` and
-``gauss_newton.py``.
+into ``(TrainState, Metrics)``. Each variant also declares a
+``StepCapabilities`` record so config/model validation reads declarations
+instead of branching on optimizer names.
 
 Both helpers are traced inside the variants' ``jax.jit``; they add no
 operations of their own, so the XLA graph is unchanged.
 """
 
 import inspect
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, NamedTuple, Optional, Tuple
 
 from jax import Array
 
+from deqn_jax.optimizers.registry import OptimizerKind
 from deqn_jax.training.loss import compute_loss
 from deqn_jax.training.reweighting import update_reweighting
 from deqn_jax.types import Metrics, ModelSpec, TrainState
+
+
+class StepCapabilities(NamedTuple):
+    """Features a train-step variant genuinely feeds into parameter updates."""
+
+    weights: bool = False
+    reweighting: bool = False
+    loss_choice: bool = False
+    composite: bool = False
+    aux_terms: bool = False
+    coverage: bool = False
+    grad_clip: bool = False
+    two_stage: bool = False
+    def_bounds: bool = False
+
+
+class StepConfig(NamedTuple):
+    """Construction-time parameters shared across all grad-step factories."""
+
+    mc_samples: int
+    batch_size: int = 0
+    quad_nodes: Optional[Array] = None
+    quad_weights: Optional[Array] = None
+    loss_reweight: str = "none"
+    reweight_alpha: float = 0.9
+    use_target_network: bool = False
+    compute_loss_fn: Optional[Callable] = None
+    grad_clip: Optional[float] = None
+
+
+def step_variant(
+    kind: OptimizerKind, gradient_surgery: str = "none"
+) -> Tuple[Callable, StepCapabilities]:
+    """Return ``(make_grad_step, StepCapabilities)`` for ``(kind, gradient_surgery)``."""
+    if gradient_surgery == "pcgrad" and kind == OptimizerKind.STANDARD:
+        from deqn_jax.optimizers.pcgrad import CAPABILITIES, make_grad_step_pcgrad
+
+        return make_grad_step_pcgrad, CAPABILITIES
+    if kind == OptimizerKind.MAO:
+        from deqn_jax.optimizers.mao import CAPABILITIES, make_grad_step_mao
+
+        return make_grad_step_mao, CAPABILITIES
+    if kind == OptimizerKind.LBFGS:
+        from deqn_jax.optimizers.lbfgs import CAPABILITIES, make_grad_step_lbfgs
+
+        return make_grad_step_lbfgs, CAPABILITIES
+    if kind == OptimizerKind.GN:
+        from deqn_jax.optimizers.gauss_newton import CAPABILITIES, make_grad_step_gn
+
+        return make_grad_step_gn, CAPABILITIES
+    from deqn_jax.optimizers.standard import CAPABILITIES, make_grad_step_standard
+
+    return make_grad_step_standard, CAPABILITIES
 
 
 def make_loss_call(

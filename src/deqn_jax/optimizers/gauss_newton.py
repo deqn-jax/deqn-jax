@@ -464,19 +464,17 @@ def levenberg_marquardt(
     )
 
 
-def make_grad_step_gn(
-    model,
-    opt: Any,
-    mc_samples: int,
-    batch_size: int,
-    quad_nodes,
-    quad_weights,
-    loss_reweight: str,
-    reweight_alpha: float,
-    use_target_network: bool,
-    compute_loss_fn,
-):
+from deqn_jax.optimizers._step_common import StepCapabilities, StepConfig
+
+CAPABILITIES = StepCapabilities()
+
+
+def make_grad_step_gn(model, opt: Any, cfg: StepConfig):
     """JIT'd: one Gauss-Newton / Levenberg-Marquardt update on a minibatch."""
+    mc_samples, batch_size = cfg.mc_samples, cfg.batch_size
+    quad_nodes, quad_weights = cfg.quad_nodes, cfg.quad_weights
+    loss_reweight, reweight_alpha = cfg.loss_reweight, cfg.reweight_alpha
+    use_target_network, compute_loss_fn = cfg.use_target_network, cfg.compute_loss_fn
     import equinox as eqx
     import optax
 

@@ -18,7 +18,10 @@ import jax
 import jax.numpy as jnp
 from jax import Array
 
+from deqn_jax.optimizers._step_common import StepCapabilities, StepConfig
 from deqn_jax.optimizers.registry import OptimizerKind, register_optimizer
+
+CAPABILITIES = StepCapabilities(grad_clip=True, two_stage=True)
 
 
 class MAOState(NamedTuple):
@@ -137,18 +140,7 @@ def _mao(config):
     return _MAOFactory(config)
 
 
-def make_grad_step_mao(
-    model,
-    mao_opt: Any,
-    mc_samples: int,
-    quad_nodes,
-    quad_weights,
-    loss_reweight: str,
-    reweight_alpha: float,
-    use_target_network: bool,
-    compute_loss_fn,
-    grad_clip,
-):
+def make_grad_step_mao(model, mao_opt: Any, cfg: StepConfig):
     """JIT'd: one MAO (per-equation Jacobian) gradient update on a minibatch."""
     import equinox as eqx
     import optax
@@ -158,9 +150,11 @@ def make_grad_step_mao(
     from deqn_jax.types import Metrics, TrainState
 
     n_eq = len(model.equation_names) if model.equation_names else 1
-    base_loss_call = make_loss_call(model, mc_samples, quad_nodes, quad_weights)
+    base_loss_call = make_loss_call(
+        model, cfg.mc_samples, cfg.quad_nodes, cfg.quad_weights
+    )
     total_loss_call = make_loss_call(
-        model, mc_samples, quad_nodes, quad_weights, compute_loss_fn
+        model, cfg.mc_samples, cfg.quad_nodes, cfg.quad_weights, cfg.compute_loss_fn
     )
 
     @jax.jit
@@ -171,7 +165,7 @@ def make_grad_step_mao(
         shock_scale: Array = jnp.array(1.0),
     ) -> Tuple[TrainState, Metrics]:
         loss_key, new_key = jax.random.split(state.key)
-        target_fn = state.target_params if use_target_network else None
+        target_fn = state.target_params if cfg.use_target_network else None
 
         params_arrays = eqx.filter(state.params, eqx.is_array)
         params_static = eqx.filter(state.params, lambda x: not eqx.is_array(x))
@@ -186,7 +180,7 @@ def make_grad_step_mao(
                 shock_scale=shock_scale,
                 target_policy_fn=target_fn,
             )
-            return eq_losses_to_array(eq_losses)
+            return eq_losses_to_array(eq_losses, model.equation_names)
 
         eq_jac = jax.jacrev(per_eq_loss_fn)(params_arrays)
 
@@ -208,9 +202,9 @@ def make_grad_step_mao(
         grad_norm = optax.global_norm(eqx.filter(grads, eqx.is_array))
 
         updates, new_opt_state = mao_opt.update(eq_jac, state.opt_state, params_arrays)
-        if grad_clip is not None:
+        if cfg.grad_clip is not None:
             update_norm = optax.global_norm(updates)
-            clip_scale = jnp.minimum(1.0, grad_clip / (update_norm + 1e-8))
+            clip_scale = jnp.minimum(1.0, cfg.grad_clip / (update_norm + 1e-8))
             updates = jax.tree.map(lambda u: clip_scale * u, updates)
         updates = jax.tree.map(lambda u: lr_scale * u, updates)
         new_params_arrays = optax.apply_updates(params_arrays, updates)
@@ -224,8 +218,8 @@ def make_grad_step_mao(
             loss=loss,
             eq_losses=eq_losses,
             grad_norm=grad_norm,
-            loss_reweight=loss_reweight,
-            reweight_alpha=reweight_alpha,
+            loss_reweight=cfg.loss_reweight,
+            reweight_alpha=cfg.reweight_alpha,
             n_eq=n_eq,
             equation_names=model.equation_names,
         )
