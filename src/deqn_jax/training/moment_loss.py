@@ -39,15 +39,10 @@ def _moment_matching_aux_loss(
 ) -> Array:
     """Sum mean_weight*((mean-dm)/max(abs(dm),eps))² plus the analogous std term.
 
-    Use max(target_std, eps) for std scaling. For [B,H,D] inputs, evaluate only
-    the last states, so policy_fn must accept plain state vectors.
+    Use max(target_std, eps) for std scaling. Each policy call receives a state
+    vector or a full history window, matching the minibatch representation.
     """
-    if states.ndim == 3:
-        flat_states = states[:, -1, :]
-    else:
-        flat_states = states
-
-    policies = jax.vmap(policy_fn)(flat_states)  # [B, n_policies]
+    policies = jax.vmap(policy_fn)(states)  # [B, n_policies]
 
     total = jnp.array(0.0, dtype=policies.dtype)
     for idx, (dm, ds) in target_idx_to_moments.items():

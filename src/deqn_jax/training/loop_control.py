@@ -106,6 +106,7 @@ def _episode_lr_scale(
     history: Dict[str, list],
     nan: _NanRollback,
     ep_num: int,
+    switched: bool = False,
 ) -> Tuple[Array, float]:
     """Return (dynamic LR scale, logged LR), including rollback reduction.
 
@@ -120,7 +121,8 @@ def _episode_lr_scale(
         except TypeError:
             current_lr = float(lr_schedule_fn(ep_num)) * nan.lr_scale
         return jnp.array(current_lr), current_lr
-    current_lr = config.optimizer.learning_rate * nan.lr_scale
+    opt_cfg = switch_optimizer_config(config) if switched else config.optimizer
+    current_lr = opt_cfg.learning_rate * nan.lr_scale
     return jnp.array(nan.lr_scale), current_lr
 
 

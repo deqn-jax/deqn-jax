@@ -172,16 +172,16 @@ def run_girf(
 ) -> Dict[str, List[float]]:
     """Generalized IRF (``shocked - no-shock`` path) to remove drift around a risky SS.
 
-    Returns the ``run_irf`` schema plus ``_mode = "girf"``, with every non-metadata
-    series other than ``period`` (including equation residuals as currently
-    implemented, graph @aleph/deqn, node #65) replaced by ``shocked - baseline``.
+    Return the run_irf schema plus _mode="girf". State, policy and definition
+    series are shocked - baseline; equation residuals stay on the shocked path.
     """
     shocked = run_irf(policy_net, model, shock_name, shock_size, horizon)
     baseline = run_irf(policy_net, model, shock_name, 0.0, horizon)
 
     out: Dict[str, Any] = {"_mode": "girf"}
+    equation_names = set(shocked.get("_equation_names", ()))
     for key, series in shocked.items():
-        if key == "period" or key.startswith("_"):
+        if key == "period" or key.startswith("_") or key in equation_names:
             out[key] = list(series)
             continue
         base = baseline.get(key)

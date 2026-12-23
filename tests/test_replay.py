@@ -21,6 +21,37 @@ from deqn_jax.types import make_replay_state
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("shock_scale", [0.0, 1.0])
+def test_priorities_use_discrete_chain_draws(shock_scale):
+    from deqn_jax.training.loss import compute_residuals
+    from deqn_jax.training.shocks import draw_shock
+    from deqn_jax.types import ModelSpec
+
+    model = ModelSpec(
+        name="replay_chain",
+        n_states=1,
+        n_policies=1,
+        n_shocks=1,
+        constants={},
+        z_state_idx=0,
+        transition_matrix=jnp.array([[0.0, 1.0], [1.0, 0.0]]),
+        step_fn=lambda s, p, shock, c: shock[:, None].astype(s.dtype),
+        equations_fn=lambda s, p, sn, pn, c: {"eq": sn[:, 0] + 1.0},
+    )
+    states = jnp.array([[0.0], [1.0], [0.0]])
+    policy = lambda s: jnp.zeros((s.shape[0], 1))
+    key = jr.PRNGKey(7)
+    expected = (
+        compute_residuals(
+            model, policy, states, draw_shock(model, key, states, shock_scale)
+        )["eq"]
+        ** 2
+    )
+    np.testing.assert_array_equal(
+        replay.compute_priorities(model, policy, states, key, shock_scale), expected
+    )
+
+
 def test_make_replay_state_shapes():
     """Initial state has correct shapes, dtypes, zeros, and counters."""
     state = make_replay_state(capacity=32, n_states=5)

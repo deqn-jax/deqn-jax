@@ -26,6 +26,13 @@ def make_constant_history(state: Array, history_len: int) -> Array:
         return jnp.tile(state[None, :], (history_len, 1))
 
 
+def align_history(history: Array, state: Array) -> Array:
+    """Keep continuous rows; tile the current state for rows whose endpoint jumped."""
+    aligned = jnp.all(history[:, -1, :] == state, axis=-1)
+    fresh = make_constant_history(state, history.shape[1])
+    return jnp.where(aligned[:, None, None], history, fresh)
+
+
 def current_states(states: Array) -> Array:
     """Take [B, H, D] windows' last timestep; leave [B, D] inputs unchanged."""
     return states[:, -1, :] if states.ndim == 3 else states

@@ -7,7 +7,7 @@ import jax.numpy as jnp
 from jax import Array
 
 from deqn_jax.training.episode import run_episode, run_episode_with_history
-from deqn_jax.training.history import build_history_windows
+from deqn_jax.training.history import build_history_windows, make_constant_history
 from deqn_jax.types import Metrics, ModelSpec, TrainState
 
 
@@ -18,17 +18,22 @@ def apply_ss_reset(
     ss_state: Array,
     reset_std: Optional[Array] = None,
 ) -> Array:
-    """Reset int(ss_reset_frac * batch_n) random rows without replacement.
+    """Reset random rows near SS, using relative ±5% or ±1.5 reset_std noise."""
+    return _ss_reset(reset_key, ep_states, ss_reset_frac, ss_state, reset_std)[0]
 
-    Default: SS * (1 + U[-0.05, 0.05]); with reset_std:
-    SS + U[-1.5, 1.5] * reset_std, perturbing even zero-SS coordinates.
-    Random indices avoid permanently retaining divergent paths outside a fixed
-    reset prefix (tests/test_ss_reset.py).
-    """
+
+def _ss_reset(
+    reset_key: Array,
+    ep_states: Array,
+    ss_reset_frac: float,
+    ss_state: Array,
+    reset_std: Optional[Array],
+) -> Tuple[Array, Array]:
+    """Return reset states and selected row indices, including unchanged endpoints."""
     batch_n = ep_states.shape[0]
     n_reset = int(ss_reset_frac * batch_n)
     if n_reset <= 0:
-        return ep_states
+        return ep_states, jnp.empty((0,), dtype=jnp.int32)
     idx_key, noise_key = jax.random.split(reset_key)
     idx = jax.random.choice(idx_key, batch_n, (n_reset,), replace=False)
     if reset_std is not None:
@@ -47,7 +52,7 @@ def apply_ss_reset(
             maxval=0.05,
         )
         fresh = ss_state * (1 + noise)
-    return ep_states.at[idx].set(fresh)
+    return ep_states.at[idx].set(fresh), idx
 
 
 def make_rollout_fn(
@@ -61,8 +66,8 @@ def make_rollout_fn(
     """JIT (state, shock_scale) -> (trajectory, final_state, final_history, key).
 
     Trajectory is [T, paths, states]. initialize_each_episode redraws all seeds
-    when init_state_fn exists; otherwise ss_reset_frac applies. Neither state
-    reset rebuilds carried sequence history.
+    when init_state_fn exists; otherwise ss_reset_frac applies. Sequence history
+    is rebuilt for every selected reset row and every redrawn path.
     """
 
     @jax.jit
@@ -72,18 +77,24 @@ def make_rollout_fn(
     ) -> Tuple[Array, Array, Array, Array]:
         key, episode_key, reset_key = jax.random.split(state.key, 3)
         ep_states = state.episode_state
+        init_history = state.history_state
         if initialize_each_episode and model.init_state_fn is not None:
             ep_states = model.init_state_fn(
                 reset_key, ep_states.shape[0], model.constants
             )
+            init_history = None
         elif ss_reset_frac > 0.0:
             assert model.steady_state_fn is not None, (
                 "ss_reset_frac>0 requires a model with steady_state_fn"
             )
             ss_state, _ = model.steady_state_fn(model.constants)
-            ep_states = apply_ss_reset(
-                reset_key, ep_states, ss_reset_frac, ss_state, reset_std=reset_std
+            ep_states, reset_idx = _ss_reset(
+                reset_key, ep_states, ss_reset_frac, ss_state, reset_std
             )
+            if history_len > 1 and init_history is not None:
+                init_history = init_history.at[reset_idx].set(
+                    make_constant_history(ep_states[reset_idx], history_len)
+                )
         if history_len > 1:
             trajectory, final_state, final_history = run_episode_with_history(
                 model,
@@ -93,7 +104,7 @@ def make_rollout_fn(
                 episode_length,
                 history_len,
                 shock_scale=shock_scale,
-                init_history=state.history_state,
+                init_history=init_history,
             )
         else:
             trajectory, final_state = run_episode(
@@ -123,7 +134,8 @@ def make_cycle_step(
 ):
     """Roll once, then run n_epochs sweeps of (state, batch, lr_scale, shock_scale).
 
-    Next rollout seeds use s_{T-1}, not s_T; final_history is carried separately.
+    Sequence seeds use s_T with its final history; memoryless seeds keep s_{T-1}
+    for bitwise compatibility.
     Sequence windows use this trajectory only, not the carried prefix. Sorted
     mode shuffles contiguous path-major chunks, which may cross path boundaries;
     otherwise shuffle individual rows. Drop incomplete minibatches unless the
@@ -147,11 +159,11 @@ def make_cycle_step(
         lr_scale: Array,
         shock_scale: Array = jnp.array(1.0),
     ) -> Tuple[TrainState, Metrics]:
-        trajectory, _final_after_T, final_history, new_key = rollout_fn(
+        trajectory, final_after_T, final_history, new_key = rollout_fn(
             state, shock_scale
         )
         state = state._replace(
-            episode_state=trajectory[-1],
+            episode_state=final_after_T if history_len > 1 else trajectory[-1],
             key=new_key,
             history_state=final_history,
         )

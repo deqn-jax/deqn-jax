@@ -92,8 +92,12 @@ def test_aux_loss_grows_with_mean_deviation():
 
 
 def test_aux_loss_handles_sequence_input():
-    """3D states (sequence input) are reduced to last timestep transparently."""
-    policy = _make_constant_policy(jnp.array([1.0]))
+    """Sequence batches pass full windows to the policy."""
+
+    def policy(window):
+        assert window.shape == (3, 5)
+        return jnp.array([1.0])
+
     target = {0: (1.0, 0.0)}
     seq_states = jnp.zeros((4, 3, 5))  # [batch, history, n_states]
     aux = _moment_matching_aux_loss(
@@ -126,6 +130,26 @@ def test_wrapper_layers_on_top_of_base_loss():
     assert "aux_moment_match" in eq_losses
     assert "eq1" in eq_losses
     assert abs(float(eq_losses["aux_moment_match"]) - 0.025) < 1e-6
+
+
+def test_sequence_moments_use_full_windows_and_propagate_gradients():
+    states = jnp.arange(12.0).reshape(4, 3, 1)
+
+    def penalty(w):
+        def policy(window):
+            assert window.shape == (3, 1)
+            return jnp.array([w * jnp.mean(window[:, 0])])
+
+        return _moment_matching_aux_loss(
+            states, policy, {0: (1.0, 1.0)}, 1.0, 1.0, 1e-3
+        )
+
+    def expected(w):
+        outputs = w * jnp.mean(states[:, :, 0], axis=1)
+        return (outputs.mean() - 1.0) ** 2 + (outputs.std() - 1.0) ** 2
+
+    assert jnp.allclose(penalty(2.0), expected(2.0))
+    assert jnp.allclose(jax.grad(penalty)(2.0), jax.grad(expected)(2.0))
 
 
 def test_wrapper_passthrough_when_no_overlap():

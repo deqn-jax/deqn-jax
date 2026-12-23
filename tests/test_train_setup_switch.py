@@ -16,6 +16,36 @@ from deqn_jax.training.checkpointing import load_policy_from_checkpoint
 from deqn_jax.training.trainer import train_from_config
 
 
+def test_logged_lr_uses_switched_optimizer(tmp_path, monkeypatch):
+    import pytest
+
+    logged = []
+    monkeypatch.setattr(
+        "deqn_jax.training.trainer.log_episode",
+        lambda *args: logged.append(args[8]),
+    )
+    cfg = TrainConfig.from_dict(
+        {
+            "model": "brock_mirman",
+            "episodes": 3,
+            "episode_length": 4,
+            "batch_size": 4,
+            "sim_batch": 4,
+            "mc_samples": 1,
+            "verbose": False,
+            "log_every": 1,
+            "network": {"hidden_sizes": [4]},
+            "optimizer": {"name": "sgd", "learning_rate": 0.01},
+            "switch_optimizer": "adam",
+            "switch_episode": 2,
+            "switch_lr": 0.002,
+            "checkpoint_dir": str(tmp_path),
+        }
+    )
+    train_from_config(cfg)
+    assert logged == pytest.approx([0.01, 0.002, 0.002])
+
+
 def test_post_switch_checkpoint_loads_with_configured_fields(tmp_path):
     ckpt_dir = str(tmp_path / "ck")
     cfg = TrainConfig.from_dict(

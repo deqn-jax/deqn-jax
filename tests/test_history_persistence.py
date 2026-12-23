@@ -172,5 +172,133 @@ def test_cycle_step_persists_history_state_between_cycles():
     pytest.skip("covered by the two unit tests above + real-model smoke training")
 
 
+class _OldestHistoryPolicy(eqx.Module):
+    def __call__(self, history):
+        return history[:, 0, :]
+
+
+def _state_with_history():
+    from deqn_jax.types import TrainState, make_reweight_state
+
+    return TrainState(
+        params=_StubHistoryPolicy(jnp.array(0.0)),
+        opt_state=None,
+        episode_state=jnp.full((4, 1), 10.0),
+        history_state=jnp.tile(jnp.array([8.0, 9.0, 10.0])[None, :, None], (4, 1, 1)),
+        key=jax.random.PRNGKey(0),
+        step=0,
+        episode=0,
+        loss_weights=jnp.ones(1),
+        reweight_state=make_reweight_state(1),
+    )
+
+
+@pytest.mark.parametrize("history_len", [1, 3])
+def test_cycle_seed_matches_history_without_changing_memoryless(history_len):
+    from deqn_jax.training.cycle import make_cycle_step, make_rollout_fn
+    from deqn_jax.types import Metrics
+
+    rollout = make_rollout_fn(_model(), 4, history_len, 0.0)
+
+    def grad(state, batch, lr, shock):
+        assert batch.shape[0] == 2
+        return state, Metrics(jnp.array(0.0), {}, jnp.array(0.0))
+
+    # Four rollout paths, two samples per gradient minibatch.
+    cycle = make_cycle_step(rollout, grad, _model(), 2, 1, None, history_len)
+    state = _state_with_history()
+    for expected in (14.0, 18.0) if history_len > 1 else (13.0, 16.0):
+        state, _ = cycle(state, jnp.array(1.0))
+        assert jnp.all(state.episode_state == expected)
+        if history_len > 1:
+            assert jnp.array_equal(state.history_state[:, -1], state.episode_state)
+
+
+@pytest.mark.parametrize("reset_std", [None, jnp.array([0.2])])
+def test_reset_rebuilds_only_jumped_history_rows(reset_std):
+    from deqn_jax.training.cycle import make_rollout_fn
+    from deqn_jax.training.history import make_constant_history, shift_history
+
+    # Feed the oldest history value back into dynamics to expose stale prefixes.
+    model = _model()._replace(
+        steady_state_fn=lambda c: (jnp.array([1.0]), jnp.array([0.0])),
+        step_fn=lambda s, p, shock, c: p,
+    )
+    state = _state_with_history()._replace(params=_OldestHistoryPolicy())
+    rollout = make_rollout_fn(model, 1, 3, 0.5, reset_std=reset_std)
+    trajectory, final, history, _ = rollout(state)
+    initial = trajectory[0]
+    reset = jnp.any(initial != state.episode_state, axis=1)
+    assert int(reset.sum()) == 2
+    expected = jnp.where(
+        reset[:, None, None],
+        make_constant_history(initial, 3),
+        state.history_state,
+    )
+    assert jnp.array_equal(final, expected[:, 0])
+    assert jnp.array_equal(history, shift_history(expected, final))
+
+
+def test_selected_reset_rebuilds_history_even_when_endpoint_is_unchanged():
+    from deqn_jax.training.cycle import make_rollout_fn
+
+    model = _model()._replace(
+        steady_state_fn=lambda c: (jnp.array([10.0]), jnp.array([0.0])),
+        step_fn=lambda s, p, shock, c: p,
+    )
+    state = _state_with_history()._replace(params=_OldestHistoryPolicy())
+    rollout = make_rollout_fn(model, 1, 3, 0.5, reset_std=jnp.zeros(1))
+    _, final, history, _ = rollout(state)
+    assert int(jnp.sum(final[:, 0] == 10.0)) == 2
+    assert int(jnp.sum(jnp.all(history == 10.0, axis=(1, 2)))) == 2
+    assert int(jnp.sum(final[:, 0] == 8.0)) == 2
+
+
+def test_redraw_rebuilds_all_history_rows():
+    from deqn_jax.training.cycle import make_rollout_fn
+
+    model = _model()._replace(
+        init_state_fn=lambda key, n, c: jnp.full((n, 1), 2.0),
+        step_fn=lambda s, p, shock, c: p,
+    )
+    state = _state_with_history()._replace(params=_OldestHistoryPolicy())
+    rollout = make_rollout_fn(model, 1, 3, 0.0, initialize_each_episode=True)
+    _, final, history, _ = rollout(state)
+    assert jnp.all(final == 2.0)
+    assert jnp.all(history == 2.0)
+
+
+def test_legacy_checkpoint_history_is_reconciled_before_policy(tmp_path):
+    from deqn_jax.training.cycle import make_rollout_fn
+
+    state = _state_with_history()._replace(
+        params=_OldestHistoryPolicy(),
+        history_state=_state_with_history().history_state + 1.0,
+    )
+    path = tmp_path / "legacy.eqx"
+    eqx.tree_serialise_leaves(path, state)
+    restored = eqx.tree_deserialise_leaves(path, state)
+    model = _model()._replace(step_fn=lambda s, p, shock, c: p)
+    rollout = make_rollout_fn(model, 1, 3, 0.0)
+    trajectory, final, history, _ = rollout(restored)
+    assert jnp.all(trajectory == 10.0)
+    assert jnp.all(final == 10.0)
+    assert jnp.all(history == 10.0)
+
+
+def test_ergodic_resets_accept_sequence_networks():
+    from deqn_jax.config import TrainConfig
+    from deqn_jax.training.validate import _validate_train_config
+
+    config = TrainConfig.from_dict(
+        {
+            "model": "brock_mirman",
+            "ss_reset_mode": "ergodic_std",
+            "network": {"type": "lstm", "history_len": 3},
+        }
+    )
+    _validate_train_config(config)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

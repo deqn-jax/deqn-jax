@@ -96,13 +96,13 @@ def compute_priorities(
 ) -> Array:
     """Sum squared single-realization residuals per state; scrub nonfinite values to zero.
 
-    Draw Gaussian shocks scaled by shock_scale, not an expected residual or
-    discrete-chain draw. states is [N,D] (sequence [N,H,D] is blocked at setup).
+    Use the shared discrete-chain/Gaussian shock draw, not an expected residual.
+    states is [N,D] (sequence [N,H,D] is blocked at setup).
     """
     from deqn_jax.training.loss import compute_residuals
+    from deqn_jax.training.shocks import draw_shock
 
-    n = states.shape[0]
-    shock = jax.random.normal(key, (n, model.n_shocks)) * jnp.asarray(shock_scale)
+    shock = draw_shock(model, key, states, shock_scale)
     residuals_dict = compute_residuals(model, policy_fn, states, shock)
     res_arr = jnp.stack(list(residuals_dict.values()), axis=0)  # [n_eq, N]
     prio = jnp.sum(res_arr**2, axis=0)  # [N]

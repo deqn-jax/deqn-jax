@@ -88,15 +88,20 @@ def run_episode_with_history(
     """Roll policy_fn([B, H, states]) while shifting history at every step.
 
     Return trajectory s_0..s_{T-1} [T, B, states], final s_T [B, states] and
-    final_history [B, H, states]. Missing init_history tiles init_state; supplied
-    history is used as-is. Caller must align its last state with init_state
-    for a continuous path; this helper does not reconcile resets. Gaussian
-    shock_scale/mask semantics match run_episode.
+    final_history [B, H, states]. Missing history tiles init_state; rows whose
+    endpoint differs from init_state are rebuilt. Gaussian shock_scale/mask
+    semantics match run_episode.
     """
-    from deqn_jax.training.history import make_constant_history, shift_history
+    from deqn_jax.training.history import (
+        align_history,
+        make_constant_history,
+        shift_history,
+    )
 
     if init_history is None:
         init_history = make_constant_history(init_state, history_len)  # [B, H, D]
+    else:
+        init_history = align_history(init_history, init_state)
 
     def scan_fn(carry, _):
         state, history, key = carry
