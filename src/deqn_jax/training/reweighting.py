@@ -1,32 +1,6 @@
-"""Adaptive per-equation loss reweighting strategies.
+"""JIT-compatible per-equation weight updates from gradients or loss ratios.
 
-Pure functions used inside JIT'd train steps to update ``loss_weights``
-on the ``TrainState`` based on per-equation gradient statistics or loss
-trajectories.
-
-Strategies:
-- ``lr_annealing``: gradient-based balancing (Wang, Teng & Perdikaris 2021,
-  Algorithm 1, adapted symmetrically to peer equilibrium equations) —
-  computes target weights inversely proportional to each active equation's
-  mean absolute gradient ``mean_p |dL_i/dtheta_p|``, normalized to sum to
-  ``n_eq``, and updates weights by EMA. Requires per-equation gradient
-  statistics (``eq_grad_stats``); refuses to approximate from loss levels
-  when they are unavailable.
-- ``relobralo``: Relative Loss Balancing with Random Lookback
-  (Bischof & Kraus 2021, arXiv:2110.09813, Eq. 11) — softmax of
-  scale-invariant per-equation loss ratios with stochastic Bernoulli
-  lookback between previous weights and initial-loss ratios.
-- anything else (e.g. ``"none"``): pass-through, weights unchanged.
-
-State lives inside ``TrainState.reweight_state`` (``ReweightState``)
-without changing its four-leaf pytree: ``running_ema`` stores the
-running weights ``lambda(t)`` (initialized to ones), ``prev_losses``
-stores ``L(t-1)``, ``init_losses`` stores ``L(0)``, and ``initialized``
-tracks whether step 0 has run.
-
-Lives here, not in ``trainer.py``, so the per-optimizer grad-step
-modules in ``deqn_jax.optimizers`` can use it without circular imports
-through trainer.py.
+ReweightState retains running weights and loss history independently of optimizer state.
 """
 
 from typing import Any, Optional, Tuple
@@ -44,10 +18,9 @@ _RATIO_CAP = 1e6
 
 
 def per_equation_grad_stats(eq_jac: Any) -> Array:
-    """Sum of absolute gradient entries per equation from a ``[n_eq, *shape]`` Jacobian.
+    """Sum absolute entries per equation from a [n_eq, *parameter_shape] Jacobian pytree.
 
-    Proportional to ``mean_p |dL_i/dtheta_p|`` (Wang, Teng & Perdikaris 2021);
-    the common parameter count cancels in the inverse-ratio normalization.
+    The common parameter count cancels when normalizing inverse mean gradients.
     """
     leaves = jax.tree.leaves(eq_jac)
     if not leaves:
@@ -62,14 +35,11 @@ def _update_weights_lr_annealing(
     alpha: float,
     n_eq: int,
 ) -> Tuple[Array, ReweightState]:
-    """Gradient-based learning rate annealing (Wang, Teng & Perdikaris 2021).
+    """Symmetric gradient balancing (Wang, Teng & Perdikaris 2021, Algorithm 1).
 
-    Computes instantaneous target weights inversely proportional to each
-    active equation's mean absolute gradient (sum = ``n_eq``, zero target
-    for zero-gradient tasks, retaining previous weights if all stationary),
-    then updates the weights by EMA:
-    ``lambda(t) = alpha * lambda(t-1) + (1 - alpha) * target(t)``.
-    Non-finite gradient statistics propagate NaN rather than masking as zero.
+    Target ∝ 1/mean_abs_gradient, sum n_eq; zero-gradient equations get zero
+    target, all-stationary retains old weights. Update alpha*old+(1-alpha)*target.
+    Missing gradients are not approximated from losses; nonfinite stats propagate NaN.
     """
     finite = jnp.all(jnp.isfinite(eq_grad_stats))
     active = eq_grad_stats > 0.0
@@ -152,10 +122,10 @@ def update_reweighting(
     eq_grad_stats: Optional[Array] = None,
     key: Optional[Array] = None,
 ):
-    """Apply adaptive loss reweighting and return ``(new_weights, new_rw)``.
+    """Return (new_weights, new_state) in equation_names order (aux_* excluded).
 
-    The weights are positional in ``equation_names`` (``model.equation_names``),
-    the order ``compute_loss`` reads ``TrainState.loss_weights`` in.
+    lr_annealing requires eq_grad_stats; relobralo requires an explicit PRNG key.
+    Other strategies pass through unchanged.
     """
     if loss_reweight not in ("lr_annealing", "relobralo"):
         return state.loss_weights, state.reweight_state

@@ -1,36 +1,6 @@
-"""Moment-matching auxiliary loss: penalize ergodic-moment deviation from a target.
+"""Policy-output minibatch moments against Dynare targets.
 
-Why this exists: residual minimization on its own can land in a *wrong-
-attractor* manifold even when the four Calvo auxiliaries are held linear by
-the K/F restriction. That restriction closes the
-mean gap to ~18%, but the std gap stays high (~80%) because the network
-can satisfy residuals while keeping its policies near-constant — a
-state-blind solution. Direct fix: penalize ``(net_std − target_std)²``
-during training. The target is Dynare's ergodic moment vector, the same
-reference we already use for the eval comparison.
-
-Interaction with other auxiliaries:
-  - The per-equation ``eq_losses`` dict tracks the moment-matching term
-    under the key ``aux_moment_match``. The ``aux_`` prefix means
-    reweighting (``lr_annealing`` / ``relobralo``) and gradient-surgery
-    paths exclude it — same convention as the composite-loss aux terms.
-  - Layered cleanly with composite loss: the wrapper takes any base
-    loss callable and adds the aux penalty on top.
-
-Estimator: per-minibatch policy-output moments. The minibatch is a
-small sample, so the per-step estimate is noisy, but Adam-family
-optimizers average it out over training. Crucially, the gradient
-flows through ``policy(s)`` only: the states are inputs that came from a
-separate rollout, so no gradient reaches them. This means
-we're matching "policy-output distribution conditional on the visited
-states" rather than the true ergodic moments. As the policy improves
-and the visited-state distribution approaches the true ergodic, the
-two coincide; in early training the bias toward the target moments
-shapes which states the policy steers toward.
-
-API: ``make_moment_matching_wrapper(base_loss_fn, target_idx_to_moments,
-weight, ...)`` returns a callable with the same signature as
-``base_loss_fn`` (``training.loss.compute_loss`` when it is None).
+No gradient through rollout/invariant distributions, nor ergodic certification.
 """
 
 from __future__ import annotations
@@ -48,14 +18,7 @@ def _resolve_target_indices(
     target_moments: Dict[str, Dict[str, float]],
     name_aliases: Optional[Dict[str, str]] = None,
 ) -> Dict[int, Tuple[float, float]]:
-    """Map DEQN policy index → ``(dyn_mean, dyn_std)`` for variables that exist
-    in the Dynare reference.
-
-    ``name_aliases`` maps DEQN policy name → Dynare variable name (identity
-    when absent). For the disaster model this typically holds ``{"i": "i_var"}``.
-    Policies absent from ``target_moments`` are silently skipped — only the
-    overlap contributes to the aux loss.
-    """
+    """Map overlapping policy indices to (Dynare mean, std), applying optional name aliases."""
     aliases = name_aliases or {}
     out: Dict[int, Tuple[float, float]] = {}
     for i, pname in enumerate(policy_names):
@@ -74,15 +37,12 @@ def _moment_matching_aux_loss(
     std_weight: float,
     scale_eps: float,
 ) -> Array:
-    """Per-minibatch moment-matching penalty as a single scalar.
+    """Sum mean_weight*((mean-dm)/max(abs(dm),eps))² plus the analogous std term.
 
-    Computes the mean and std of ``policy_fn(s)`` for each ``s`` in the
-    batch (using ``vmap``), per overlapping policy variable. Returns the
-    sum over variables of relative squared error in mean + std.
+    Use max(target_std, eps) for std scaling. For [B,H,D] inputs, evaluate only
+    the last states, so policy_fn must accept plain state vectors.
     """
     if states.ndim == 3:
-        # Sequence input — drop the history dimension and use only the
-        # current-period state for moment computation.
         flat_states = states[:, -1, :]
     else:
         flat_states = states
@@ -109,16 +69,11 @@ def make_moment_matching_wrapper(
     std_weight: float = 1.0,
     scale_eps: float = 1.0e-3,
 ) -> Callable:
-    """Wrap a base loss callable to add a moment-matching aux term.
+    """Add the weighted moment penalty to a compute_loss-compatible base callable.
 
-    The returned function has the same signature as ``compute_loss``
-    (model, params, states, key, ...) -> (total_loss, eq_losses) and
-    layers an additive penalty on top of ``base_loss_fn`` (or the
-    default MSE residual loss when ``base_loss_fn`` is None).
-
-    The aux loss is exposed in ``eq_losses`` under the key
-    ``aux_moment_match`` (the ``aux_`` prefix excludes it from
-    reweighting / gradient-surgery paths).
+    aux_moment_match logs that weighted contribution; aux_* excludes it from
+    equation reweighting/surgery. With no overlapping targets return base
+    unchanged; None selects compute_loss.
     """
     if base_loss_fn is None:
         from deqn_jax.training.loss import compute_loss
@@ -126,9 +81,6 @@ def make_moment_matching_wrapper(
         base_loss_fn = compute_loss
 
     if not target_idx_to_moments:
-        # Nothing to match — return the base unchanged. Safe default for
-        # configs where the model's policies don't overlap with the
-        # Dynare reference.
         return base_loss_fn
 
     @functools.wraps(base_loss_fn)

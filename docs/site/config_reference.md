@@ -45,14 +45,14 @@ Top-level training configuration.
 | `tensorboard_dir` | `Union[str, None]` | `None` | Directory for TensorBoard event files. None disables TB logging. |
 | `wandb_project` | `Union[str, None]` | `None` | W&B project name. None disables W&B logging. |
 | `checkpoint_dir` | `Union[str, None]` | `None` | Directory to save checkpoints (`checkpoint_<episode>.eqx` + `checkpoint_best.eqx`, each with a `.eqx.json` config/probe sidecar; `config.yaml` is a legacy fallback). None disables. |
-| `checkpoint_every` | `Union[int, None]` | `None` | Episodes between periodic checkpoints. None = no periodic checkpoints (only best is saved). |
+| `checkpoint_every` | `Union[int, None]` | `None` | Periodic-save interval in episodes; None disables periodic saves. Best saves also require save_best_checkpoint=True. |
 | `max_checkpoints` | `Union[int, None]` | `None` | Keep only the N most recent periodic checkpoints (best is never deleted). |
 | `gradient_surgery` | `str` | `'none'` | Multi-equation gradient conflict resolution: `none` or `pcgrad` (projecting conflicting gradients). |
 | `resume` | `Union[str, None]` | `None` | Path to a `.eqx` checkpoint to resume from. Rebuilds and verifies from its `.eqx.json` sidecar (legacy fallback: `config.yaml` with a warning). Network/constants changes are refused; episodes, optimizer settings and output directories may change. |
 | `switch_optimizer` | `Union[str, None]` | `None` | If set, switch to this optimizer name at `switch_episode`. Old optimizer state is discarded; the new optimizer is initialized at the current params. Every `optimizer` field carries over except the name and, when `switch_lr` is set, the learning rate; the switched combination is validated at setup like the configured one. The LR schedule is not applied after the switch. |
 | `switch_episode` | `Union[int, None]` | `None` | Episode at which to activate `switch_optimizer` and `switch_lr`. |
 | `switch_lr` | `Union[float, None]` | `None` | Learning rate for the switched optimizer. None = keep the original optimizer's LR. |
-| `early_stop_patience` | `Union[int, None]` | `None` | Stop training if loss hasn't improved by `early_stop_min_delta` for this many episodes. None = no early stopping. |
+| `early_stop_patience` | `Union[int, None]` | `None` | Stop after this many episodes without improvement > early_stop_min_delta; counting waits for any configured optimizer switch. None disables. |
 | `early_stop_min_delta` | `float` | `1e-06` | Minimum absolute loss improvement counted against `early_stop_patience`. |
 | `curriculum_episodes` | `int` | `0` | Ramp `shock_scale` linearly from `curriculum_start` to 1.0 over this many episodes. 0 = no curriculum. |
 | `curriculum_start` | `float` | `0.1` | Initial `shock_scale` when curriculum is active. |
@@ -145,7 +145,7 @@ Composite-loss weights (only active when ``loss_type: composite``); nested under
 | `drift_horizon` | `int` | `20` | Closed-loop rollout length T for the drift loss (gradient flows through all T steps). |
 | `drift_eps` | `float` | `0.001` | Scale of the ergodic-shaped SS perturbations used as drift probes. |
 | `drift_n_probes` | `int` | `4` | Number of fixed probe directions (drawn once at build time, a priori). |
-| `drift_target` | `float` | `0.99` | Growth-factor target: the hinge fires when the per-period growth exceeds log(drift_target). 0.99 asks for mild contraction. |
+| `drift_target` | `float` | `0.99` | Per-period growth-factor target; penalize log growth minus log(drift_target) with a smooth hinge. 0.99 targets mild contraction. |
 | `res_sobolev_weight` | `float` | `0.0` | Residual-Sobolev loss: penalize directional derivatives of the per-state EXPECTED residual toward zero (the true policy zeroes E[r] on a neighborhood; impostors keep values small with finite gradients). Adds selection information the value loss cannot see. 0 = off, bit-identical. Quadrature expectations + single-stage models only. |
 | `res_sobolev_n_states` | `int` | `16` | Batch subsample size for the residual-Sobolev term (cost control). |
 | `res_sobolev_n_dirs` | `int` | `2` | Number of fixed ergodic-shaped unit directions for the JVPs (drawn once at build time). |
@@ -161,7 +161,7 @@ Prioritized state-replay buffer (only active when ``enabled: true``); nested und
 |---|---|---|---|
 | `enabled` | `bool` | `False` | Master switch. When False, the cycle path is byte-identical to no-replay training. |
 | `capacity` | `int` | `65536` | Number of past states retained in the ring buffer. Memory: capacity × n_states × 4B. |
-| `mix_ratio` | `float` | `0.5` | Fraction of each minibatch dataset drawn from the buffer (0=none, 1=all-buffer). 0.5 is the natural default. |
+| `mix_ratio` | `float` | `0.5` | Buffered rows appended per trajectory row after warmup (rounded down). 1 doubles the dataset; it does not replace trajectory rows. |
 | `min_fill_frac` | `float` | `0.25` | Buffer must reach this fraction of capacity before sampling activates. Until then, training uses current trajectory only. |
 | `priority_alpha` | `float` | `0.6` | PER's α: sampling probability ∝ (priority + eps)^α. α=0 is uniform, α=1 is fully proportional. 0.6 is the original PER default. |
 | `priority_eps` | `float` | `1e-06` | Floor added to priorities before exponentiation. Prevents zero-priority states from being completely starved. |

@@ -1,12 +1,4 @@
-"""Console reporting helpers for the training entry points.
-
-Header / footer banners, residual tables, per-episode scalar/histogram
-logging, the verbose console progress line, and the small formatting
-utilities they depend on. Pure presentation / logging orchestration --
-no training numerics. Lives separately from ``trainer.py`` so the
-orchestrator file is shorter and the print/log formatting can evolve
-without churning the train loop.
-"""
+"""Training console output and metric/hook reporting, outside JIT."""
 
 import re
 import time
@@ -40,7 +32,7 @@ def print_residual_table(items: list, n_cols: int = 3):
 
 
 def count_params(model: eqx.Module) -> int:
-    """Count trainable parameters in an Equinox model."""
+    """Count elements in all array leaves, including non-trainable arrays."""
     params = eqx.filter(model, eqx.is_array)
     leaves = jax.tree_util.tree_leaves(params)
     return sum(x.size for x in leaves)
@@ -167,10 +159,10 @@ def log_episode(
     history_len: int,
     logger,
 ) -> None:
-    """Emit scalar + histogram logs and run cycle/scalar_diagnostics hooks.
+    """Log scalars/histograms and model hooks, evaluating policy outputs once.
 
-    Computes ``policy_out`` once for both policy and derived histograms
-    so the JIT-eval cost is paid once per logging episode.
+    Hook failures warn without stopping training; sequence diagnostics use
+    constant histories, not the carried rollout window.
     """
     import numpy as np
 
@@ -206,7 +198,6 @@ def log_episode(
         for i, name in enumerate(model.state_names):
             hist_dict[f"state/{name}"] = np.asarray(ep_states[:, i])
 
-    # For sequence nets, approximate with constant history at current state.
     if history_len > 1:
         ep_history = make_constant_history(ep_states, history_len)
         policy_out = jax.vmap(state.params)(ep_history)
@@ -217,7 +208,6 @@ def log_episode(
             hist_dict[f"policy/{name}"] = np.asarray(policy_out[:, i])
 
     if model.definitions_fn is not None:
-        # Bind to local to keep narrowing inside the lambda body.
         defs_fn = model.definitions_fn
         defs = jax.vmap(lambda s, p: defs_fn(s, p, model.constants))(
             ep_states, policy_out
@@ -249,15 +239,12 @@ def log_episode(
 
     logger.log_scalars(log_dict, step=ep_num)
 
-    # Filter out arrays with NaN/Inf (early training can produce these).
     hist_dict = {
         k: v for k, v in hist_dict.items() if np.isfinite(v).all() and v.size > 0
     }
     if hist_dict:
         logger.log_histograms(hist_dict, step=ep_num)
 
-    # Model-provided cycle hook (plots, custom diagnostics). Errors are
-    # swallowed so a bad plot doesn't kill training.
     if model.cycle_hook is not None:
         try:
             model.cycle_hook(state, model, ep_num)

@@ -19,10 +19,6 @@ from deqn_jax.config._base import (
     _ConfigBase,
 )
 
-# ---------------------------------------------------------------------------
-# OptimizerConfig
-# ---------------------------------------------------------------------------
-
 
 class OptimizerConfig(_ConfigBase):
     """Optimizer configuration."""

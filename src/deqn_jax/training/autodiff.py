@@ -1,31 +1,4 @@
-"""Framework helper: synthesize equations_fn from a period-return function.
-
-The researcher writes one scalar function
-
-    Pi(K_t, K_{t+1}, z_t, policy_t, constants) = per-period return
-
-(or a multi-agent variant ``Pi(..., agent_index=i)`` where each agent has
-its own capital column). This is the special case of
-``deqn_jax.training.lagrangian.residuals_from_lagrangian`` with a scalar
-endogenous state per agent, no prices, no constraints and the raw Euler
-form; the helper adapts ``Pi`` to that interface and delegates.
-
-**Euler** (one per capital column), from the envelope theorem:
-
-    euler = -(dPi/dK_{t+1} at (K_t, K_{t+1}, z_t, policy_t)
-            + beta * dPi/dK_t at (K_{t+1}, K_{t+2}, z_{t+1}, policy_{t+1})),
-
-with K_{t+2} rebuilt by the model's ``step_fn`` at zero shock and
-``policy_{t+1}`` frozen (``stop_gradient``). The loss module averages the
-per-shock residuals, which is the expectation.
-
-**Intratemporal FOCs** (optional): ``-dPi/d(policy[j])`` for each listed
-index, holding ``K_{t+1}`` fixed. In multi-agent mode the derivative is
-taken of agent 0's return.
-
-For constraints with multipliers, prices taken as given, or the ratio
-Euler form, use ``residuals_from_lagrangian`` directly.
-"""
+"""Derive Euler and optional static residuals from scalar period returns."""
 
 from typing import Callable, Iterable, Optional, Sequence
 
@@ -47,54 +20,27 @@ def euler_from_period_return(
     capital_indices: Optional[Sequence[int]] = None,
     equation_names: Optional[Sequence[str]] = None,
 ) -> Callable:
-    """Build an ``equations_fn`` that synthesizes residuals via ``jax.grad``.
+    """Adapt period returns to residuals_from_lagrangian with raw Euler residuals.
 
-    Two modes, dispatched on whether ``capital_indices`` is given:
+    Pi(K, K_next, z, policy, constants) is scalar per agent. Single-agent mode
+    uses capital_idx (default 0), equation_name (default "euler"); multi-agent
+    mode uses capital_indices/equation_names and Pi(..., agent_index=i).
+    exog_idx selects the z vector. capital_idx and capital_indices are exclusive.
 
-    **Single-agent (legacy):** pass ``capital_idx=int`` and optionally
-    ``equation_name=str``. ``period_return_fn`` has signature
-    ``Pi(K_scalar, K_next_scalar, z_vec, policy_vec, constants) -> scalar``.
+    euler = -(dPi_t/dK_next + beta * dPi_next/dK), averaged over shocks by loss.
+    step_fn rebuilds K_{t+2} at zero shock; next_policy is stop-gradient
+    (semi-gradient training). Each endogenous next-state column must be
+    shock-independent and enter only its owner's return. Multi-agent Euler
+    derivatives use summed returns; optional -dPi/dpolicy[j] FOCs use agent 0
+    only, holding K_next fixed. Use the Lagrangian helper for constraints,
+    given prices or ratio-form Euler residuals.
 
-    **Multi-agent OLG:** pass ``capital_indices=Sequence[int]`` and
-    ``equation_names=Sequence[str]`` (same length). ``period_return_fn``
-    has signature
-    ``Pi(K_scalar, K_next_scalar, z_vec, policy_vec, constants, *, agent_index: int) -> scalar``.
-    The factory builds N per-agent gradient functions and returns N
-    Euler residuals, one per ``capital_indices[i]``.
-
-    Args:
-        period_return_fn: per-period return; see modes above.
-        step_fn: ``step(state, policy, shock, constants) -> next_state``,
-            used at zero shock to reconstruct ``K_{t+2}``. For multi-agent,
-            step_fn must update *all* capital states from the policy vector;
-            the factory simply calls it once and indexes into the resulting
-            next_next_state.
-        capital_idx: legacy single-agent capital column. Mutually exclusive
-            with ``capital_indices``.
-        exog_idx: columns of ``state`` that are exogenous. Passed into
-            ``period_return_fn`` as a 1-D vector in that order.
-        n_shocks: number of shocks on the model; used to build a zero
-            shock for the deterministic step.
-        equation_name: legacy single-agent equation key (default ``"euler"``).
-        intratemporal_policy_idx: policy indices whose intratemporal FOC
-            ``dPi/d(policy[j]) = 0`` is synthesized as an additional
-            equation. Default empty.
-        intratemporal_equation_names: optional custom names for each
-            intratemporal equation.
-        capital_indices: keyword-only; when provided, switches to
-            multi-agent mode. One entry per savings-choosing agent.
-        equation_names: keyword-only; required when ``capital_indices`` is
-            given; one entry per agent.
-
-    Returns:
-        ``equations_fn(state, policy, next_state, next_policy, constants)``
-        returning a dict of residuals.
+    Returns batched equations_fn(state, policy, next_state, next_policy, constants).
     """
     exog_idx = tuple(exog_idx)
     intratemporal_policy_idx = tuple(intratemporal_policy_idx)
     intratemporal_equation_names = tuple(intratemporal_equation_names)
 
-    # Resolve single- vs multi-agent mode.
     if capital_indices is not None:
         if capital_idx is not None:
             raise ValueError(
@@ -139,7 +85,6 @@ def euler_from_period_return(
     exog = jnp.asarray(exog_idx)
 
     def agent_objective(agents):
-        """Sum of the listed agents' returns, each on its own capital column."""
 
         def objective(state, x_next, policy, prices, constants):
             del prices
@@ -173,8 +118,6 @@ def euler_from_period_return(
             **common,
         )
 
-    # Multi-agent: Eulers from the summed returns; intratemporal FOCs from
-    # agent 0's return alone, as this helper has always defined them.
     eulers = residuals_from_lagrangian(
         agent_objective(range(len(capital_indices))),
         step_fn,

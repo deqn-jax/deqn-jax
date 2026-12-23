@@ -1,13 +1,6 @@
-"""Structured configuration for DEQN-JAX training.
+"""Pydantic training configuration and YAML/CLI merging.
 
-Seven Pydantic models: ``TrainConfig`` and the six blocks nested in it
-(``OptimizerConfig``, ``NetworkConfig``, ``CompositeLossConfig``,
-``ReplayBufferConfig``, ``CoverageConfig``, ``MomentMatchingConfig``), with
-YAML loading and CLI override merging.
-Priority: --set overrides > CLI args > YAML file > defaults.
-
-This module re-exports the public surface of the ``config`` package, so
-``from deqn_jax.config import TrainConfig`` works.
+Priority: --set overrides > non-None CLI arguments > YAML > defaults.
 """
 
 from deqn_jax.config.coverage import CoverageConfig

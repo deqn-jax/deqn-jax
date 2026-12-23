@@ -1,12 +1,4 @@
-"""Episode simulation using lax.scan for efficient trajectory generation.
-
-An episode consists of:
-1. Initialize states (from distribution or previous episode)
-2. Simulate T steps: s_{t+1} = step(s_t, π(s_t), ε_t)
-3. Collect trajectory for training
-
-Using lax.scan makes the entire episode JIT-compilable.
-"""
+"""JIT-compatible lax.scan rollouts with shared simulation shock conventions."""
 
 from typing import Any, Callable, Optional, Tuple
 
@@ -26,30 +18,13 @@ def run_episode(
     shock_scale: Any = 1.0,
     shock_mask: Optional[Array] = None,
 ) -> Tuple[Array, Array]:
-    """Run a full episode and collect trajectory.
+    """Return pre-transition trajectory s_0..s_{T-1} [T, batch, states] and final s_T.
 
-    Uses lax.scan for efficient JIT compilation. ``shock_scale`` and
-    ``shock_mask`` are threaded through to every ``simulation_step`` call
-    so that the training-time shock conventions apply uniformly across
-    the episode (not just at the loss evaluation).
-
-    Args:
-        model: Model specification
-        policy_fn: Policy network
-        init_state: Initial state [batch, n_states]
-        key: PRNG key
-        episode_length: Number of steps in episode
-        shock_scale: Curriculum shock ramp. Scalar or per-dim vector.
-        shock_mask: Optional per-dimension 0/1 mask over shocks.
-
-    Returns:
-        Tuple of:
-            trajectory: States visited [episode_length, batch, n_states]
-            final_state: Last state [batch, n_states]
+    policy_fn accepts state batches. shock_scale and shock_mask multiply the
+    Gaussian shocks at every step; discrete-chain/disaster draws are unaffected.
     """
 
     def scan_fn(carry: EpisodeState, _) -> Tuple[EpisodeState, Array]:
-        """Single step for lax.scan."""
         state, key = carry.state, carry.key
         key, step_key = jax.random.split(key)
 
@@ -63,12 +38,10 @@ def run_episode(
         )
 
         new_carry = EpisodeState(state=next_state, key=key)
-        return new_carry, state  # Output current state (before transition)
+        return new_carry, state
 
-    # Initialize
     init_carry = EpisodeState(state=init_state, key=key)
 
-    # Run episode
     final_carry, trajectory = lax.scan(
         scan_fn,
         init_carry,
@@ -84,31 +57,15 @@ def sample_initial_states(
     key: Array,
     batch_size: int,
 ) -> Array:
-    """Sample initial states for episode.
-
-    If model has init_state_fn, uses that. Otherwise adds N(0, 0.1²) noise
-    to the steady state, or draws U[0.1, 2.0] per dimension when the model
-    has no steady_state_fn either.
-
-    Args:
-        model: Model specification
-        key: PRNG key
-        batch_size: Number of states to sample
-
-    Returns:
-        Initial states [batch, n_states]
-    """
+    """Use init_state_fn, else SS + N(0, 0.1²), else per-state U[0.1, 2.0]."""
     if model.init_state_fn is not None:
         return model.init_state_fn(key, batch_size, model.constants)
 
-    # Default: sample around steady state if available
     if model.steady_state_fn is not None:
         ss_state, _ = model.steady_state_fn(model.constants)
-        # Add small perturbation
         noise = jax.random.normal(key, (batch_size, model.n_states)) * 0.1
         return ss_state + noise
 
-    # Fallback: uniform in reasonable range
     return jax.random.uniform(
         key,
         (batch_size, model.n_states),
@@ -128,34 +85,13 @@ def run_episode_with_history(
     shock_mask: Optional[Array] = None,
     init_history: Optional[Array] = None,
 ) -> Tuple[Array, Array, Array]:
-    """Run episode with history-aware policy (LSTM/Transformer).
+    """Roll policy_fn([B, H, states]) while shifting history at every step.
 
-    Carries a sliding history window [B, H, D] through the episode.
-    At each step: policy = policy_fn(history), then shift_history.
-
-    If ``init_history`` is None, the window is initialized as a constant
-    tile of ``init_state`` — appropriate for an episodic fresh start. If
-    ``init_history`` is passed (from ``TrainState.history_state``), the
-    window is continued from the previous rollout's final window, so
-    recurrent policies see continuous ergodic trajectories across cycles
-    rather than a constant-prefix cold start every time.
-
-    Args:
-        model: Model specification
-        policy_fn: Policy network taking [B, H, D] -> [B, P]
-        init_state: Initial state [batch, n_states]
-        key: PRNG key
-        episode_length: Number of steps in episode
-        history_len: History window size
-        init_history: Optional existing history window [B, H, D] to
-            continue from; default None rebuilds a constant window.
-
-    Returns:
-        Tuple of:
-            trajectory: States visited [episode_length, batch, n_states]
-            final_state: Last state [batch, n_states]
-            final_history: Final history window [batch, H, n_states]
-                (to persist across rollouts; feed back as ``init_history``).
+    Return trajectory s_0..s_{T-1} [T, B, states], final s_T [B, states] and
+    final_history [B, H, states]. Missing init_history tiles init_state; supplied
+    history is used as-is. Caller must align its last state with init_state
+    for a continuous path; this helper does not reconcile resets. Gaussian
+    shock_scale/mask semantics match run_episode.
     """
     from deqn_jax.training.history import make_constant_history, shift_history
 
@@ -166,7 +102,6 @@ def run_episode_with_history(
         state, history, key = carry
         key, step_key = jax.random.split(key)
 
-        # History-aware policy eval, same shock contract as run_episode.
         def _history_policy_fn(s):
             return policy_fn(history)
 
@@ -179,10 +114,9 @@ def run_episode_with_history(
             shock_mask=shock_mask,
         )
 
-        # Shift history
         next_history = shift_history(history, next_state)
 
-        return (next_state, next_history, key), state  # output current state
+        return (next_state, next_history, key), state
 
     init_carry = (init_state, init_history, key)
 

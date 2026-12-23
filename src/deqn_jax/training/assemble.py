@@ -1,15 +1,4 @@
-"""Pre-loop run assembly for DEQN-JAX training.
-
-Construction helpers (validation lives in ``validate.py``):
-
-- ``build_optimizer`` / ``checkpoint_optimizer_config`` : optimizer creation
-- ``create_train_state`` / ``build_state_from_config`` : policy net +
-  optimizer + initial ``TrainState``
-- ``make_train_step`` / ``make_config_train_step`` : Python-level cycle step
-  (one JIT'd rollout + JIT'd minibatch grad step)
-- ``_build_initial_state`` : resume-or-build-fresh + optional warm start
-- ``_build_custom_loss_fn`` : optional loss wrappers with lazy addon imports
-"""
+"""Build policy/state templates, optimizers, loss wrappers and Python train cycles."""
 
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -34,11 +23,7 @@ from deqn_jax.types import ModelSpec, TrainState, make_reweight_state
 
 
 def build_optimizer(optimizer_config, n_equations: int) -> Tuple[Any, OptimizerKind]:
-    """Create the optimizer for ``optimizer_config`` and size it to the model.
-
-    The one place an optimizer is built for training (fresh state, resume,
-    mid-run switch): MAO needs the equation count before ``init``.
-    """
+    """Build the optimizer, sizing MAO to n_equations before initializing its state."""
     opt, kind = create_optimizer(optimizer_config)
     if kind == OptimizerKind.MAO and hasattr(opt, "with_num_tasks"):
         opt = opt.with_num_tasks(n_equations)
@@ -61,30 +46,18 @@ def create_train_state(
     replay_config=None,
     ss_reset_mode: str = "relative",
 ) -> Tuple[TrainState, Any, OptimizerKind]:
-    """Initialize training state and optimizer.
+    """Build a policy, optimizer and TrainState; return (state, optimizer, kind).
 
-    Args:
-        model: Model specification
-        key: PRNG key
-        hidden_sizes: MLP hidden layer sizes
-        learning_rate: Optimizer learning rate
-        batch_size: Batch size for states
-        optimizer: Optimizer name (used if optimizer_config is None)
-        grad_clip: Global gradient clipping norm
-        loss_weights: Manual per-equation weights
-        n_equations: Number of equations
-        optimizer_config: OptimizerConfig (if provided, overrides optimizer/learning_rate/grad_clip)
-        network_config: NetworkConfig (if provided, overrides hidden_sizes and adds activations/init)
-
-    Returns:
-        Tuple of (TrainState, optimizer, OptimizerKind)
+    optimizer_config overrides the individual optimizer settings; network_config
+    overrides hidden_sizes. sim_batch (else batch_size) sets the rollout count.
+    Relative seeding uses the model sampler/fallback; ergodic_std uses
+    SS + U[-1, 1] * linearized_std. Enabled replay gets a fixed-shape buffer.
     """
     key, net_key, state_key = jax.random.split(key, 3)
 
     policy_net = build_policy_net(model, net_key, hidden_sizes, network_config)
 
     if optimizer_config is None:
-        # Legacy path: build OptimizerConfig from individual args
         from deqn_jax.config import OptimizerConfig
 
         optimizer_config = OptimizerConfig(
@@ -95,9 +68,6 @@ def create_train_state(
     opt, kind = build_optimizer(optimizer_config, n_equations)
     opt_state = opt.init(eqx.filter(policy_net, eqx.is_array))
 
-    # Sample initial states. When sim_batch is set, the rollout carries
-    # sim_batch parallel trajectories; otherwise fall back to batch_size
-    # (so trajectory count == minibatch size).
     n_sim = sim_batch if sim_batch is not None else batch_size
     if ss_reset_mode == "ergodic_std":
         from deqn_jax.training.linearize import ergodic_state_std
@@ -116,18 +86,12 @@ def create_train_state(
             "Valid: ['ergodic_std', 'relative']"
         )
 
-    # Loss weights
     if loss_weights is not None:
         weights = jnp.array(loss_weights)
     else:
         weights = jnp.ones(n_equations)
 
-    # Seed the history window for sequence policies (LSTM/Transformer).
-    # For MLP (history_len=1) keep history_state=None -- the rollout
-    # path never touches it in that case. make_constant_history tiles
-    # init_states across the time axis so the first rollout sees a
-    # well-defined but uninformative prefix; subsequent rollouts persist
-    # the actual final window via TrainState.history_state.
+    # Seed a constant history only initially; later rollouts carry final_history.
     hist_len = get_history_len(policy_net)
     if hist_len > 1:
         init_history = make_constant_history(init_states, hist_len)
@@ -181,36 +145,14 @@ def make_train_step(
     replay_cfg: Any = None,
     reset_std: Optional[Array] = None,
 ):
-    """Build the per-episode cycle step: one JIT'd rollout + a sweep of
-    JIT'd minibatch grad steps (the cycle itself is Python-level).
+    """Compose one JIT rollout with JIT minibatch updates in a Python cycle.
 
-    Dispatches to the correct grad-step variant based on OptimizerKind.
-
-    Args:
-        model: Model specification
-        opt: Selected optimizer or custom state initializer
-        episode_length: Steps per episode
-        mc_samples: MC samples for loss
-        batch_size: Batch size
-        loss_reweight: Adaptive strategy
-        reweight_alpha: EMA decay
-        kind: OptimizerKind determining step variant
-        gradient_surgery: "none" or "pcgrad"
-        grad_clip: NGD clips the scalar-loss gradient; MAO clips its update.
-            STANDARD handles clipping via optax.chain.
-        quad_nodes: Quadrature nodes [n_nodes, shock_dim] (None -> use MC)
-        quad_weights: Quadrature weights [n_nodes] (None -> use MC)
-        history_len: History window size (1=MLP, >1=LSTM/Transformer)
-        compute_loss_fn: Optional custom loss function (e.g. composite loss)
-
-    Returns:
-        cycle_step ``(state, lr_scale, shock_scale) -> (state, Metrics)``
+    Dispatch by OptimizerKind and gradient_surgery. STANDARD clipping belongs
+    to the supplied optimizer; MAO clips per-equation gradients before moments,
+    NGD the scalar gradient before its metric solve. Quadrature arrays have
+    shapes [nodes, shock_dim] and [nodes]; None selects MC on chain-free models.
+    Returns (state, lr_scale, shock_scale) -> (state, Metrics).
     """
-    # All kinds now use the DEQN-style rollout + minibatch-sweep cycle.
-    # Per outer iteration: 1 rollout (fills state_episode) + n_epochs ×
-    # n_minibatches gradient updates over the full trajectory. The kind
-    # determines only the per-batch grad step (standard / pcgrad / mao /
-    # lbfgs / gn / ngd); the rollout + sweep wrapper is shared.
     rollout_fn = _make_rollout_fn(
         model,
         episode_length,
@@ -268,12 +210,7 @@ def make_config_train_step(
     compute_loss_fn: Optional[Callable],
     use_target_network: bool,
 ):
-    """``make_train_step`` with every per-run setting read from ``config``.
-
-    The one constructor for the train step of a run: the initial step and
-    the step after a mid-run optimizer switch differ only in ``opt`` and
-    ``kind``.
-    """
+    """Build the initial or post-switch cycle from the same run settings."""
     if (
         getattr(config, "ss_reset_mode", "relative") == "ergodic_std"
         and config.ss_reset_frac > 0.0
@@ -310,7 +247,7 @@ def make_config_train_step(
 
 
 def checkpoint_optimizer_config(config, episode=0):
-    """Optimizer configuration active at the snapshot's episode."""
+    """Select the snapshot episode's optimizer; scheduled training uses base LR 1."""
     if config.switch_optimizer and episode >= config.switch_episode:
         return switch_optimizer_config(config)
     opt_cfg = config.optimizer
@@ -324,11 +261,10 @@ def checkpoint_optimizer_config(config, episode=0):
 def build_state_from_config(
     config, *, checkpoint_episode=0, model=None, key=None, optimizer_config=None
 ):
-    """The single config-to-template path for fresh training, resume and loading.
+    """Rebuild static policy fields and all state subtrees for training or loading.
 
-    Rebuild *all* static policy fields and TrainState subtrees. The checkpoint's
-    episode selects the post-switch optimizer layout, including best snapshots.
-    Returns ``(state, optimizer, kind, calibrated_model)``.
+    The checkpoint episode selects the post-switch optimizer layout. Returns
+    (state, optimizer, kind, calibrated_model). An explicit model is used as-is.
     """
     from deqn_jax.config import TrainConfig
     from deqn_jax.models import load_model
@@ -366,12 +302,10 @@ def _build_initial_state(
     n_equations: int,
     effective_opt_cfg,
 ):
-    """Resume from checkpoint or build fresh state, then optionally warm-start.
+    """Resume a verified snapshot or initialize and optionally warm-start.
 
-    Returns ``(state, opt, kind, start_episode, total_for_schedule)``.
-    ``total_for_schedule`` is the episode count to feed an LR schedule
-    (config.episodes for both fresh and resume; kept here so the caller
-    doesn't need to recompute it).
+    Returns (state, optimizer, kind, start_episode, config.episodes).
+    Changed optimizer settings reinitialize optimizer state; resume skips warm start.
     """
     from deqn_jax.config import TrainConfig
     from deqn_jax.training.checkpoint_record import (
@@ -417,13 +351,7 @@ def _build_initial_state(
         config, model=model, key=key, optimizer_config=effective_opt_cfg
     )
 
-    # BK-anchored nets (linear_plus_mlp, disaster_policy_net)
-    # start AT the linearized policy by construction; fitting them to a
-    # CONSTANT SS policy teaches the MLP delta to cancel the linear slope.
-    # Measured 2026-09-02 on the shipped disaster recipe: the warm start moved
-    # rho(SS) from the 0.98699 exogenous floor to 1.14 before episode 1, and
-    # every 2026-07 certification arm ran through it (the skip below used to
-    # test for linear_plus_mlp only). Detect the anchor structurally.
+    # A constant-SS fit would teach the residual MLP to cancel the BK slope.
     is_bk_anchored = hasattr(state.params, "P")
     if config.warm_start and is_bk_anchored:
         if config.verbose:
@@ -434,8 +362,7 @@ def _build_initial_state(
     elif config.warm_start:
         _hl = get_history_len(state.params)
         if _hl > 1:
-            # Sequence nets have only the constant-SS fit below; a requested
-            # linearized or Dynare target would be replaced by it silently.
+            # Reject targets that the sequence warm start cannot fit.
             requested = [
                 name
                 for name, value in (
@@ -453,7 +380,6 @@ def _build_initial_state(
                     "non-sequence network."
                 )
             if model.steady_state_fn is None:
-                # Same notice as warm_start_network on non-sequence nets.
                 if config.verbose:
                     print("No steady_state_fn, skipping warm start")
             else:
@@ -512,11 +438,10 @@ def _build_initial_state(
 
 
 def _build_custom_loss_fn(config, model: ModelSpec, history_len: int):
-    """Assemble optional loss wrappers (coverage, composite, barrier, moment).
+    """Build enabled wrappers lazily; composite adds auxiliaries once over coverage.
 
-    Lives in ``assemble.py`` (the single run-assembly module) with lazy
-    imports per addon so neither core training nor ``composite_loss.py``
-    imports addons when disabled.
+    Standalone coverage returns immediately; validation rejects combinations
+    whose barrier, moment or loss-choice settings would otherwise be dropped.
     """
     from functools import partial
 

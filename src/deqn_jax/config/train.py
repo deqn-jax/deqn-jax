@@ -24,20 +24,9 @@ from deqn_jax.config.network import NetworkConfig
 from deqn_jax.config.optimizer import OptimizerConfig
 from deqn_jax.config.replay import ReplayBufferConfig
 
-# ---------------------------------------------------------------------------
-# TrainConfig
-# ---------------------------------------------------------------------------
-
 
 class TrainConfig(_ConfigBase):
-    """Complete training configuration.
-
-    Supports construction from:
-    - Direct keyword arguments
-    - YAML file via from_yaml()
-    - Dictionary via from_dict()
-    - Overrides via with_overrides()
-    """
+    """Run settings; nested blocks validate on construction."""
 
     model: str = Field(
         default="brock_mirman",
@@ -153,7 +142,7 @@ class TrainConfig(_ConfigBase):
     )
     checkpoint_every: Optional[int] = Field(
         default=None,
-        description="Episodes between periodic checkpoints. None = no periodic checkpoints (only best is saved).",
+        description="Periodic-save interval in episodes; None disables periodic saves. Best saves also require save_best_checkpoint=True.",
     )
     max_checkpoints: Optional[int] = Field(
         default=None,
@@ -183,7 +172,7 @@ class TrainConfig(_ConfigBase):
 
     early_stop_patience: Optional[int] = Field(
         default=None,
-        description="Stop training if loss hasn't improved by `early_stop_min_delta` for this many episodes. None = no early stopping.",
+        description="Stop after this many episodes without improvement > early_stop_min_delta; counting waits for any configured optimizer switch. None disables.",
     )
     early_stop_min_delta: float = Field(
         default=1e-6,
@@ -344,8 +333,6 @@ class TrainConfig(_ConfigBase):
     VALID_EXPECTATION_TYPES: ClassVar[frozenset] = frozenset(
         {"mc", "quadrature", "gh", "gauss_hermite", "monomial", "discrete"}
     )
-
-    # -- before-mode validators for type coercion --
 
     @field_validator("model", mode="before")
     @classmethod
@@ -596,9 +583,6 @@ class TrainConfig(_ConfigBase):
             )
         return self
 
-    # String-shorthand key for a nested block given as a bare string, e.g.
-    # ``optimizer: "adam"`` or ``network: "mlp"``. Blocks not listed here
-    # don't support the shorthand.
     _BLOCK_SHORTHAND_KEY: ClassVar[Dict[str, str]] = {
         "optimizer": "name",
         "network": "type",
@@ -606,12 +590,10 @@ class TrainConfig(_ConfigBase):
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "TrainConfig":
-        """Create config from a flat or nested dictionary.
+        """Validate top-level fields/nested block dictionaries, not dot-notation keys.
 
-        Handles every nested ``_ConfigBase`` sub-dict on TrainConfig
-        (optimizer, network, composite_loss, replay_buffer, moment_matching,
-        coverage, ...), derived from the model so a new block needs no edits
-        here (see ``config.io._nested_blocks``).
+        Discover nested config blocks from model fields; tolerate only inert
+        removed settings in saved configs, rejecting unknown keys.
         """
         from deqn_jax.config.io import (
             _check_unknown_keys,
@@ -637,7 +619,6 @@ class TrainConfig(_ConfigBase):
                 _drop_removed_fields(name, sub) if isinstance(sub, dict) else sub
             )
 
-        # Validate: reject unknown keys (with did-you-mean suggestions)
         for name, block_cls in blocks.items():
             _check_unknown_keys(
                 set(block_dicts[name].keys()), set(block_cls.model_fields.keys()), name
@@ -664,14 +645,7 @@ class TrainConfig(_ConfigBase):
         return cls.from_dict(data)
 
     def with_overrides(self, overrides: Dict[str, Any]) -> "TrainConfig":
-        """Return a new config with dot-notation overrides applied.
-
-        ``network.options.<name>`` sets one entry of the network's options
-        block and keeps the others.
-
-        Example:
-            config.with_overrides({"optimizer.learning_rate": 0.01, "episodes": 500})
-        """
+        """Apply dot-notation overrides; network.options.<name> preserves other options."""
         from deqn_jax.config.io import (
             _config_to_flat_dict,
             _flat_dict_to_config,
@@ -696,13 +670,7 @@ class TrainConfig(_ConfigBase):
         """Write config to a YAML file."""
         import yaml
 
-        # Convert tuples to lists for YAML readability + safe_load compat:
-        # PyYAML's default dumper writes tuples as `!!python/tuple` which
-        # safe_load refuses; the round-trip path uses safe_load (correctly,
-        # since trusting arbitrary-Python deserialization on a config is
-        # bad). Recursive coercion (not a per-field whitelist) so that any
-        # tuple-valued field — including tuples nested in dict values like
-        # coverage.stress_ranges — is covered without maintenance.
+        # safe_load rejects Python tuple tags; recursively emit lists, including nested ranges.
         def _tuples_to_lists(obj):
             if isinstance(obj, (tuple, list)):
                 return [_tuples_to_lists(v) for v in obj]

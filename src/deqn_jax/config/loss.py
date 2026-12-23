@@ -14,17 +14,13 @@ from deqn_jax.config._base import (
     _ConfigBase,
 )
 
-# ---------------------------------------------------------------------------
-# CompositeLossConfig
-# ---------------------------------------------------------------------------
-
 
 class CompositeLossConfig(_ConfigBase):
-    """Composite loss configuration (anchor + Jacobian + barrier + Newton terms).
+    """Weights and sampling settings for composite-loss auxiliaries.
 
-    Anchor and Jacobian losses decay with shock_scale during curriculum
-    (most useful near SS, fade as stochastic domain expands).
-    Barrier and Newton losses don't decay (always useful for feasibility).
+    Value-anchor and Jacobian-match terms decay with shock_scale, down to
+    ``aux_decay_floor``. Drift, residual-Sobolev and model-supplied barrier
+    and Newton terms are added without this curriculum decay.
     """
 
     anchor_weight: float = Field(
@@ -73,7 +69,7 @@ class CompositeLossConfig(_ConfigBase):
     )
     drift_target: float = Field(
         default=0.99,
-        description="Growth-factor target: the hinge fires when the per-period growth exceeds log(drift_target). 0.99 asks for mild contraction.",
+        description="Per-period growth-factor target; penalize log growth minus log(drift_target) with a smooth hinge. 0.99 targets mild contraction.",
     )
     res_sobolev_weight: float = Field(
         default=0.0,
@@ -179,20 +175,8 @@ class CompositeLossConfig(_ConfigBase):
         return self
 
 
-# ---------------------------------------------------------------------------
-# MomentMatchingConfig
-# ---------------------------------------------------------------------------
-
-
 class MomentMatchingConfig(_ConfigBase):
-    """Aux loss that penalizes ergodic-moment deviation from a Dynare reference.
-
-    Composes with any base loss (residual MSE, composite, etc). Uses
-    per-minibatch policy-output moments as the estimator; the gradient
-    flows through ``policy(s)`` only, because the states are inputs that
-    came from a separate rollout. See ``training/moment_loss.py`` for the
-    design rationale.
-    """
+    """Match minibatch policy moments to Dynare targets, not rollout gradients."""
 
     enabled: bool = Field(
         default=False,
