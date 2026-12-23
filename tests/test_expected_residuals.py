@@ -29,6 +29,7 @@ from deqn_jax.models import load_model
 from deqn_jax.networks.factory import build_policy_net
 from deqn_jax.networks.lstm import create_lstm
 from deqn_jax.networks.transformer import create_transformer
+from deqn_jax.optimizers._step_common import StepConfig
 from deqn_jax.training.loss import (
     average_residuals,
     build_quadrature,
@@ -392,16 +393,15 @@ def test_gauss_newton_step_matches_expected_residuals_with_and_without_disaster(
         qn = jnp.zeros((1, 1))
         qw = jnp.ones(1)
         grad_step = make_grad_step_gn(
-            model=model,
-            opt=opt,
-            mc_samples=1,
-            batch_size=4,
-            quad_nodes=qn,
-            quad_weights=qw,
-            loss_reweight="none",
-            reweight_alpha=0.9,
-            use_target_network=False,
-            compute_loss_fn=compute_loss,
+            model,
+            opt,
+            StepConfig(
+                mc_samples=1,
+                batch_size=4,
+                quad_nodes=qn,
+                quad_weights=qw,
+                compute_loss_fn=compute_loss,
+            ),
         )
         batch = jnp.array([[1.0], [2.0], [3.0], [4.0]])
         state = TrainState(
