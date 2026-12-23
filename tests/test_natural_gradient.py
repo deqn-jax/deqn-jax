@@ -24,7 +24,6 @@ from deqn_jax.training.assemble import (
     create_train_state,
 )
 from deqn_jax.training.checkpointing import (
-    load_policy_from_checkpoint,
     save_checkpoint,
 )
 from deqn_jax.training.trainer import train_from_config
