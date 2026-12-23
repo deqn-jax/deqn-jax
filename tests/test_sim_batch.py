@@ -64,7 +64,7 @@ def test_sim_batch_carries_through_episode_state():
 
     from deqn_jax.config import NetworkConfig, OptimizerConfig
     from deqn_jax.models.brock_mirman import MODEL
-    from deqn_jax.training.trainer import create_train_state
+    from deqn_jax.training.assemble import create_train_state
 
     key = jax.random.PRNGKey(0)
     state, _, _ = create_train_state(
@@ -88,7 +88,7 @@ def test_sim_batch_none_uses_batch_size_for_episode_state():
 
     from deqn_jax.config import NetworkConfig, OptimizerConfig
     from deqn_jax.models.brock_mirman import MODEL
-    from deqn_jax.training.trainer import create_train_state
+    from deqn_jax.training.assemble import create_train_state
 
     key = jax.random.PRNGKey(0)
     state, _, _ = create_train_state(

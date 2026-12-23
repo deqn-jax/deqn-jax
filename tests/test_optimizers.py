@@ -161,7 +161,7 @@ class TestGaussNewtonIntegration:
 
         from deqn_jax.config import OptimizerConfig
         from deqn_jax.models import load_model
-        from deqn_jax.training.trainer import create_train_state, make_train_step
+        from deqn_jax.training.assemble import create_train_state, make_train_step
 
         model = load_model("brock_mirman")
         key = jax.random.PRNGKey(0)

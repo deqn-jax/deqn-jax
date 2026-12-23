@@ -14,8 +14,8 @@ import yaml
 
 from deqn_jax.config import ReplayBufferConfig
 from deqn_jax.models import load_model
+from deqn_jax.training.assemble import create_train_state
 from deqn_jax.training.checkpointing import load_policy_from_checkpoint
-from deqn_jax.training.trainer import create_train_state
 
 
 def _save_run(tmp_path, sim_batch=None, replay_enabled=False):

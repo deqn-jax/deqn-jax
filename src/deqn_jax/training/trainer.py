@@ -25,47 +25,19 @@ import jax.numpy as jnp
 
 from deqn_jax.optimizers.registry import OptimizerKind
 from deqn_jax.runtime import resolve_runtime
-
-# Console banners and residual formatting now live in
-# training/reporting.py; periodic / best-snapshot checkpointing lives
-# in training/checkpointing.py. Both are imported above under their
-# previous private names so call sites read unchanged.
-# ---------------------------------------------------------------------------
-# State + optimizer construction
-# ---------------------------------------------------------------------------
-# Pre-loop validation (training/validate.py) and assembly (training/assemble.py).
-# Re-imported here under the same names so call sites + external imports read unchanged.
-from deqn_jax.training.assemble import (  # noqa: E402  (re-export)
+from deqn_jax.training.assemble import (
     _build_custom_loss_fn,
     _build_initial_state,
     make_config_train_step,
 )
-from deqn_jax.training.assemble import (
-    create_train_state as create_train_state,  # re-export (not used internally)
-)
-from deqn_jax.training.assemble import (
-    make_train_step as make_train_step,  # re-export (not used internally)
-)
 from deqn_jax.training.checkpointing import (
-    best_checkpoint_path as _best_checkpoint_path,
-)
-from deqn_jax.training.checkpointing import (
-    final_save_best_fallback as _final_save_best_fallback,
-)
-from deqn_jax.training.checkpointing import (
-    maybe_checkpoint as _maybe_checkpoint,
-)
-from deqn_jax.training.checkpointing import (
-    maybe_save_best as _maybe_save_best,
+    best_checkpoint_path,
+    final_save_best_fallback,
+    maybe_checkpoint,
+    maybe_save_best,
 )
 from deqn_jax.training.history import get_history_len
-
-# ---------------------------------------------------------------------------
-# Per-episode phase helpers for _run_training_loop
-# ---------------------------------------------------------------------------
-# Per-episode runtime controllers now live in training/loop_control.py.
-# Re-imported under the same names so _run_training_loop reads unchanged.
-from deqn_jax.training.loop_control import (  # noqa: E402  (re-export)
+from deqn_jax.training.loop_control import (
     _check_early_stop,
     _episode_lr_scale,
     _episode_shock_scale,
@@ -83,34 +55,17 @@ from deqn_jax.training.loss import (
 )
 from deqn_jax.training.metrics import create_logger
 from deqn_jax.training.reporting import (
-    count_params as _count_params,
+    count_params,
+    log_episode,
+    print_episode_progress,
+    print_final,
+    print_header,
 )
-from deqn_jax.training.reporting import (
-    log_episode as _log_episode,
-)
-from deqn_jax.training.reporting import (
-    print_episode_progress as _print_episode_progress,
-)
-from deqn_jax.training.reporting import (
-    print_final as _print_final,
-)
-from deqn_jax.training.reporting import (
-    print_header as _print_header,
-)
-from deqn_jax.training.validate import (  # noqa: E402  (re-export)
+from deqn_jax.training.validate import (
     _resolve_model_for_training,
     _validate_train_config,
 )
 from deqn_jax.types import ModelSpec, TrainState
-
-# _log_episode / _print_episode_progress now live in training/reporting.py
-# (pure logging + console output); imported above under their previous
-# private names so the call sites in _run_training_loop read unchanged.
-
-
-# Checkpoint orchestration helpers (_maybe_checkpoint / _maybe_save_best /
-# _final_save_best_fallback) moved to training/checkpointing.py and imported
-# above. trainer.py keeps only the loop; checkpointing.py owns save policy.
 
 
 def _run_training_loop(
@@ -215,7 +170,7 @@ def _run_training_loop(
         history["grad_norm"].append(grad_val)
 
         if ep_num % config.log_every == 0 or ep_num == total_episodes:
-            _log_episode(
+            log_episode(
                 config,
                 model,
                 state,
@@ -229,18 +184,18 @@ def _run_training_loop(
                 logger,
             )
         if config.verbose and ep_num % config.log_every == 0:
-            _print_episode_progress(
+            print_episode_progress(
                 metrics, ep_num, total_episodes, ep_width, start_episode, t_start
             )
 
-        _maybe_checkpoint(config, state, nan, ep_num, model=model)
-        _maybe_save_best(config, state, save_best, loss_val, ep_num, model=model)
+        maybe_checkpoint(config, state, nan, ep_num, model=model)
+        maybe_save_best(config, state, save_best, loss_val, ep_num, model=model)
 
-    _final_save_best_fallback(config, state, nan, save_best, history, model=model)
+    final_save_best_fallback(config, state, nan, save_best, history, model=model)
 
     if config.verbose and last_metrics is not None:
         elapsed = time.perf_counter() - t_start
-        _print_final(
+        print_final(
             elapsed=elapsed,
             episodes=episodes_run,
             final_loss=float(last_metrics.loss),
@@ -249,7 +204,7 @@ def _run_training_loop(
         if save_best.best_loss < float("inf"):
             print(
                 f"Best checkpoint: {save_best.best_loss:.2e} at episode "
-                f"{save_best.best_episode} → {_best_checkpoint_path(config.checkpoint_dir)}"
+                f"{save_best.best_episode} → {best_checkpoint_path(config.checkpoint_dir)}"
             )
 
     logger.close()
@@ -324,12 +279,12 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
 
     # ---- Print header ----
     if config.verbose:
-        _print_header(
+        print_header(
             model_spec=model,
             optimizer=config.optimizer.name,
             learning_rate=config.optimizer.learning_rate,
             hidden_sizes=hidden_sizes,
-            n_params=_count_params(state.params),
+            n_params=count_params(state.params),
             batch_size=config.batch_size,
             mc_samples=config.mc_samples,
             warm_start=config.warm_start,

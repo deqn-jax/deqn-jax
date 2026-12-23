@@ -19,8 +19,8 @@ from deqn_jax.config import NetworkConfig, OptimizerConfig
 from deqn_jax.models import load_model
 from deqn_jax.models.disaster.network import create_disaster_policy_net
 from deqn_jax.optimizers.registry import create_optimizer
+from deqn_jax.training.assemble import create_train_state
 from deqn_jax.training.checkpointing import load_policy_from_checkpoint
-from deqn_jax.training.trainer import create_train_state
 
 ANCHORS = ("P", "ss_state", "ss_policy")
 LR = 1e-2
