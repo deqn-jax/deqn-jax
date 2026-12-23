@@ -56,7 +56,7 @@ def plot_irf_grid(
     default_var_labels = {
         "k": "capital",
         "K": "capital",
-        "K_p": "capital",
+        "K_p": r"Calvo price term ($K_p$)",
         "z": "log TFP (state)",
         "Z": "TFP level",
         "c": "consumption",
