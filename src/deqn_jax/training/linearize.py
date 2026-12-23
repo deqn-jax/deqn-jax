@@ -18,7 +18,24 @@ import numpy as np
 from jax import Array
 from scipy.linalg import ordqz, solve_discrete_lyapunov
 
+from deqn_jax.training.shocks import disaster_branches
 from deqn_jax.types import ModelSpec
+
+
+def _expected_step(
+    model: ModelSpec, state: Array, policy: Array, shock: Array, branches
+) -> Array:
+    """Expected next state across ``disaster_branches(model)``."""
+    prob0, kw0 = branches[0]
+    ns = model.step_fn(state, policy, shock, model.constants, **kw0)
+    if len(branches) == 1:
+        return ns
+    total = prob0 * ns
+    for prob, kw in branches[1:]:
+        total = total + prob * model.step_fn(
+            state, policy, shock, model.constants, **kw
+        )
+    return total
 
 
 def linearize_model(
@@ -65,42 +82,13 @@ def linearize_model(
         )
         return jnp.stack([v[0] for v in res.values()])
 
-    # State transition wrapper: unbatched, zero shock.
-    # Disaster-aware: when constants["p_disaster"] > 0, compute
-    #   G_expected(s, p) = (1-p)·step(...,d=0) + p·step(...,d=1)
-    # so the Jacobians reflect how next-period state moves IN EXPECTATION
-    # under the disaster mixture. This matches the law of motion that
-    # agents at the risky steady state actually face. Without this, the
-    # P matrix is computed as if disasters never happen, even though the
-    # SS location already prices them in — an internal inconsistency.
-    p_disaster = float(constants.get("p_disaster", 0.0))
+    # State transition wrapper: unbatched, zero shock, averaged across
+    # disaster_branches(model) so the Jacobians match the risky steady state.
+    branches = disaster_branches(model)
 
-    if p_disaster > 0.0:
-
-        def G_vec(s, p):
-            shock = jnp.zeros((1, model.n_shocks))
-            ns_0 = model.step_fn(
-                s[None, :],
-                p[None, :],
-                shock,
-                constants,
-                d_disaster=jnp.array(0.0),
-            )
-            ns_1 = model.step_fn(
-                s[None, :],
-                p[None, :],
-                shock,
-                constants,
-                d_disaster=jnp.array(1.0),
-            )
-            ns = (1.0 - p_disaster) * ns_0 + p_disaster * ns_1
-            return ns[0]
-    else:
-
-        def G_vec(s, p):
-            shock = jnp.zeros((1, model.n_shocks))
-            ns = model.step_fn(s[None, :], p[None, :], shock, constants)
-            return ns[0]
+    def G_vec(s, p):
+        shock = jnp.zeros((1, model.n_shocks))
+        return _expected_step(model, s[None, :], p[None, :], shock, branches)[0]
 
     # F Jacobians: ∂F/∂(s, p, s', p') at SS
     F_s = jax.jacobian(F_vec, argnums=0)(ss_state, ss_policy, ss_state, ss_policy)
@@ -213,34 +201,12 @@ def compute_ergodic_covariance(
     ss_state, ss_policy = model.steady_state_fn(constants)
 
     # Compute B = d(step)/d(shock) at SS with zero shock.
-    # Disaster-aware: use the disaster-mixture-expected step function so
-    # the ergodic covariance reflects the actual linearized dynamics.
-    p_disaster = float(constants.get("p_disaster", 0.0))
+    branches = disaster_branches(model)
 
-    if p_disaster > 0.0:
-
-        def step_wrt_shock(shock):
-            ns_0 = model.step_fn(
-                ss_state[None, :],
-                ss_policy[None, :],
-                shock[None, :],
-                constants,
-                d_disaster=jnp.array(0.0),
-            )[0]
-            ns_1 = model.step_fn(
-                ss_state[None, :],
-                ss_policy[None, :],
-                shock[None, :],
-                constants,
-                d_disaster=jnp.array(1.0),
-            )[0]
-            return (1.0 - p_disaster) * ns_0 + p_disaster * ns_1
-    else:
-
-        def step_wrt_shock(shock):
-            return model.step_fn(
-                ss_state[None, :], ss_policy[None, :], shock[None, :], constants
-            )[0]
+    def step_wrt_shock(shock):
+        return _expected_step(
+            model, ss_state[None, :], ss_policy[None, :], shock[None, :], branches
+        )[0]
 
     zero_shock = jnp.zeros(model.n_shocks)
     B = jax.jacobian(step_wrt_shock)(zero_shock)  # [n_states, n_shocks]
@@ -282,8 +248,9 @@ def ergodic_state_std(model: ModelSpec) -> Array:
             f"ergodic_state_std requires model '{model.name}' to define steady_state_fn"
         )
 
-    p_disaster = float((model.constants or {}).get("p_disaster", 0.0))
-    if p_disaster > 0.0:
+    branches = disaster_branches(model)
+    if len(branches) > 1:
+        p_disaster = branches[1][0]
         raise ValueError(
             f"ergodic_state_std is invalid for model '{model.name}' with "
             f"p_disaster={p_disaster} > 0: the linearized Lyapunov covariance "

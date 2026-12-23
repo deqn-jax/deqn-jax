@@ -1,8 +1,8 @@
 """``deqn-jax evaluate`` grades Euler errors on the conditional expectation.
 
-The grade is computed on E[residual | state] wherever the model supports it,
-and the report says which measure the grade rests on; where the conditional
-expectation is unsupported it says the grade is single-draw.
+The grade is computed on E[residual | state] (including disaster mixtures),
+the report names the measure the grade rests on, and the library default
+stays single-draw.
 """
 
 import sys
@@ -57,14 +57,20 @@ def test_grade_uses_conditional_expectation(monkeypatch, tmp_path, capsys):
     assert graded["measure"] in out
 
 
-def test_measure_says_single_draw_where_unsupported():
+def test_disaster_supports_conditional_expectation():
     model = load_model("disaster")
     model = model._replace(constants={**model.constants, "p_disaster": 0.5})
     net = build_policy_net(model, jax.random.PRNGKey(0), (16,), None)
     out = euler_equation_errors(
-        net, model, n_periods=30, seed=0, burn_in=5, conditional_expectation=True
+        net,
+        model,
+        n_periods=10,
+        seed=0,
+        burn_in=2,
+        n_quadrature_points=2,
+        conditional_expectation=True,
     )
-    assert out["measure"].startswith("single draw")
+    assert out["measure"].startswith("conditional expectation")
 
 
 def test_library_default_stays_single_draw():
@@ -72,3 +78,9 @@ def test_library_default_stays_single_draw():
     net = build_policy_net(model, jax.random.PRNGKey(0), (16,), None)
     out = euler_equation_errors(net, model, n_periods=50, seed=0)
     assert out["measure"].startswith("single draw")
+
+    disaster = load_model("disaster")
+    disaster = disaster._replace(constants={**disaster.constants, "p_disaster": 0.5})
+    dis_net = build_policy_net(disaster, jax.random.PRNGKey(0), (16,), None)
+    dis_out = euler_equation_errors(dis_net, disaster, n_periods=15, seed=0, burn_in=3)
+    assert dis_out["measure"].startswith("single draw")

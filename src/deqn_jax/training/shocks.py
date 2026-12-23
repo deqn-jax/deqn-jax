@@ -6,12 +6,17 @@ sampling the shocks that drive the state forward, so the disaster
 indicator, the curriculum ``shock_scale`` and the ``shock_mask`` reach
 the rollout as well as the loss.
 
+- ``has_discrete_chain``: whether a model carries a finite-state Markov chain.
+- ``disaster_branches``: discrete disaster mixture branches
+  ``(probability, step_kwargs)`` shared by residual expectations,
+  linearization, simulation draws and evaluation.
 - ``draw_training_shocks``: Gaussian draws with curriculum scale + mask.
 - ``draw_discrete_shocks``: next-z categorical draws for a finite Markov
   chain.
-- ``maybe_draw_disaster``: Bernoulli(p_disaster) draw when the model's
-  step_fn takes a ``d_disaster`` kwarg and ``constants['p_disaster']``
-  is positive; else ``None``.
+- ``draw_shock``: dispatches to ``draw_discrete_shocks`` or
+  ``draw_training_shocks`` for one rollout step.
+- ``maybe_draw_disaster``: Bernoulli(p_disaster) draw when
+  ``disaster_branches`` has an active disaster branch; else ``None``.
 - ``step_accepts_disaster``: signature introspection helper. Called
   at setup time (outside JIT).
 - ``simulation_step``: one-step roll-forward that composes the above
@@ -19,11 +24,19 @@ the rollout as well as the loss.
 """
 
 import inspect
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import jax
 import jax.numpy as jnp
 from jax import Array
+
+
+def has_discrete_chain(model) -> bool:
+    """Whether ``model`` declares a finite-state Markov-chain shock."""
+    return (
+        getattr(model, "transition_matrix", None) is not None
+        and getattr(model, "z_state_idx", None) is not None
+    )
 
 
 def step_accepts_disaster(step_fn: Callable) -> bool:
@@ -37,6 +50,24 @@ def step_accepts_disaster(step_fn: Callable) -> bool:
         return "d_disaster" in inspect.signature(step_fn).parameters
     except (ValueError, TypeError):
         return False
+
+
+def disaster_branches(model) -> Tuple[Tuple[float, Dict[str, Any]], ...]:
+    """Discrete disaster mixture branches as ``(probability, step_kwargs)`` pairs.
+
+    Returns ``((1.0, {}),)`` when the model has no active disaster risk
+    (``step_fn`` does not accept ``d_disaster`` or ``p_disaster <= 0``), and
+    ``((1.0 - p, {"d_disaster": 0.0}), (p, {"d_disaster": 1.0}))`` when active.
+    """
+    if not step_accepts_disaster(model.step_fn):
+        return ((1.0, {}),)
+    p = float((model.constants or {}).get("p_disaster", 0.0))
+    if p <= 0.0:
+        return ((1.0, {}),)
+    return (
+        (1.0 - p, {"d_disaster": 0.0}),
+        (p, {"d_disaster": 1.0}),
+    )
 
 
 def draw_training_shocks(
@@ -95,6 +126,25 @@ def draw_discrete_shocks(
     return jax.random.categorical(key, rows, axis=-1).astype(jnp.int32)
 
 
+def draw_shock(
+    model,
+    key: Array,
+    state: Array,
+    shock_scale: Any = 1.0,
+    shock_mask: Optional[Array] = None,
+) -> Array:
+    """Draw one step's shock for ``model`` (discrete chain or Gaussian)."""
+    if has_discrete_chain(model):
+        z_idx = int(model.z_state_idx)
+        current_z = state[:, z_idx].astype(jnp.int32)
+        return draw_discrete_shocks(
+            key, current_z, jnp.asarray(model.transition_matrix)
+        )
+    return draw_training_shocks(
+        key, state.shape[0], model.n_shocks, shock_scale, shock_mask
+    )
+
+
 def maybe_draw_disaster(
     key: Array,
     batch_size: int,
@@ -102,25 +152,14 @@ def maybe_draw_disaster(
 ) -> Optional[Array]:
     """Draw per-sample Bernoulli(p_disaster) if the model supports disasters.
 
-    Returns a ``[batch]`` array of 0/1 floats, or ``None`` if:
-    - the step_fn doesn't have a ``d_disaster`` kwarg, or
-    - ``constants['p_disaster']`` is missing or zero.
-
-    ``None`` is the caller's signal to call step_fn without the kwarg.
-
-    Shape note: the residual-side ``compute_residuals`` calls step_fn
-    with a *scalar* d_disaster (one value per branch of the disaster
-    mixture). The rollout side wants a per-sample indicator. Both must
-    broadcast cleanly against ``defs["k"]`` which is ``[batch]``; a
-    trailing singleton dim here would broadcast to ``[batch, batch]``
-    inside step_fn (silent until ``jnp.stack`` later mismatches), so
-    we return a flat ``[batch]`` vector.
+    Returns a flat ``[batch]`` array of 0/1 float32 values, or ``None`` when
+    ``disaster_branches(model)`` has no active disaster branch. ``None`` is
+    the caller's signal to call ``step_fn`` without the ``d_disaster`` kwarg.
     """
-    if not step_accepts_disaster(model.step_fn):
+    branches = disaster_branches(model)
+    if len(branches) == 1:
         return None
-    p = model.constants.get("p_disaster", 0.0)
-    if p <= 0.0:
-        return None
+    p = branches[1][0]
     u = jax.random.uniform(key, (batch_size,))
     return (u < p).astype(jnp.float32)
 
@@ -135,37 +174,14 @@ def simulation_step(
 ) -> Tuple[Array, Array]:
     """One rollout step under training-time shock conventions.
 
-    Returns ``(next_state, shock)``. Dispatches on the model:
-
-    - If ``model.transition_matrix is not None``: sample next-z categorical
-      from ``Π[z_t]`` and pass that integer index as the shock. The model's
-      ``step_fn`` is responsible for embedding the index into next-state
-      (e.g. ``state[z_state_idx] = shock`` and looking up any continuous
-      realisations from a model-side table).
-    - Else: sample ``[batch, n_shocks]`` Gaussian shocks (legacy path).
-
-    Disaster indicator is drawn and passed to step_fn only if the model
-    supports it; otherwise step_fn is called positionally. The signature
-    inspection is done at trace time (a compile-time constant), so there
-    is no per-step cost.
+    Returns ``(next_state, shock)``. Dispatches to ``draw_shock`` (discrete
+    chain or Gaussian) and draws a per-sample disaster indicator via
+    ``maybe_draw_disaster`` when the model has an active disaster branch.
     """
     batch_size = state.shape[0]
     shock_key, disaster_key = jax.random.split(key)
 
-    if getattr(model, "transition_matrix", None) is not None:
-        z_idx = int(model.z_state_idx)
-        current_z = state[:, z_idx].astype(jnp.int32)
-        shock = draw_discrete_shocks(
-            shock_key, current_z, jnp.asarray(model.transition_matrix)
-        )
-    else:
-        shock = draw_training_shocks(
-            shock_key,
-            batch_size,
-            model.n_shocks,
-            shock_scale,
-            shock_mask,
-        )
+    shock = draw_shock(model, shock_key, state, shock_scale, shock_mask)
     policy = policy_fn(state)
 
     d_disaster = maybe_draw_disaster(disaster_key, batch_size, model)
