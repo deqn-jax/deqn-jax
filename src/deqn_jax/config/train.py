@@ -204,6 +204,20 @@ class TrainConfig(_ConfigBase):
         ),
     )
 
+    rollout_max_sigma: Optional[float] = Field(
+        default=None,
+        gt=0.0,
+        allow_inf_nan=False,
+        description=(
+            "Training only: replace non-finite rollout seeds or next states and "
+            "those beyond this RMS of deviations in linearized ergodic state stds "
+            "(ignoring zero stds). Redraw near steady state with uniform noise of "
+            "±min(1.5, rollout_max_sigma) std per coordinate. None disables it; "
+            "requires a stationary ergodic linearization without active disaster risk "
+            "and a memoryless policy. Does not change the residual or evaluation."
+        ),
+    )
+
     initialize_each_episode: bool = Field(
         default=False,
         description=(

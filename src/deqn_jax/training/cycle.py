@@ -6,7 +6,12 @@ import jax
 import jax.numpy as jnp
 from jax import Array
 
-from deqn_jax.training.episode import run_episode, run_episode_with_history
+from deqn_jax.training.episode import (
+    RolloutBound,
+    _run_episode,
+    draw_ergodic_reset,
+    run_episode_with_history,
+)
 from deqn_jax.training.history import build_history_windows, make_constant_history
 from deqn_jax.types import Metrics, ModelSpec, TrainState
 
@@ -37,13 +42,9 @@ def _ss_reset(
     idx_key, noise_key = jax.random.split(reset_key)
     idx = jax.random.choice(idx_key, batch_n, (n_reset,), replace=False)
     if reset_std is not None:
-        noise = jax.random.uniform(
-            noise_key,
-            (n_reset, ep_states.shape[1]),
-            minval=-1.5,
-            maxval=1.5,
+        fresh = draw_ergodic_reset(
+            noise_key, (n_reset, ep_states.shape[1]), ss_state, reset_std
         )
-        fresh = ss_state + noise * reset_std
     else:
         noise = jax.random.uniform(
             noise_key,
@@ -62,19 +63,25 @@ def make_rollout_fn(
     ss_reset_frac: float,
     initialize_each_episode: bool = False,
     reset_std: Optional[Array] = None,
+    rollout_bound: Optional[RolloutBound] = None,
 ):
-    """JIT (state, shock_scale) -> (trajectory, final_state, final_history, key).
+    """JIT rollout returning trajectory, final state/history, key and reset count.
 
     Trajectory is [T, paths, states]. initialize_each_episode redraws all seeds
-    when init_state_fn exists; otherwise ss_reset_frac applies. Sequence history
-    is rebuilt for every selected reset row and every redrawn path.
+    when init_state_fn exists; otherwise ss_reset_frac applies. The optional
+    bound checks seeds after ordinary resets and also every next-state proposal.
     """
+    if rollout_bound is not None and history_len > 1:
+        raise ValueError(
+            "rollout_max_sigma is not supported for sequence networks: "
+            "training windows would cross replaced paths."
+        )
 
     @jax.jit
     def rollout_fn(
         state: TrainState,
         shock_scale: Array = jnp.array(1.0),
-    ) -> Tuple[Array, Array, Array, Array]:
+    ) -> Tuple[Array, Array, Optional[Array], Array, Optional[Array]]:
         key, episode_key, reset_key = jax.random.split(state.key, 3)
         ep_states = state.episode_state
         init_history = state.history_state
@@ -95,6 +102,7 @@ def make_rollout_fn(
                 init_history = init_history.at[reset_idx].set(
                     make_constant_history(ep_states[reset_idx], history_len)
                 )
+        replacements = None
         if history_len > 1:
             trajectory, final_state, final_history = run_episode_with_history(
                 model,
@@ -107,16 +115,17 @@ def make_rollout_fn(
                 init_history=init_history,
             )
         else:
-            trajectory, final_state = run_episode(
+            trajectory, final_state, replacements = _run_episode(
                 model,
                 state.params,
                 ep_states,
                 episode_key,
                 episode_length,
                 shock_scale=shock_scale,
+                bound=rollout_bound,
             )
             final_history = state.history_state
-        return trajectory, final_state, final_history, key
+        return trajectory, final_state, final_history, key, replacements
 
     return rollout_fn
 
@@ -131,6 +140,7 @@ def make_cycle_step(
     history_len: int = 1,
     sorted_within_batch: bool = False,
     replay_hook: Optional[Tuple[Callable, Callable]] = None,
+    rollout_bound: Optional[RolloutBound] = None,
 ):
     """Roll once, then run n_epochs sweeps of (state, batch, lr_scale, shock_scale).
 
@@ -166,7 +176,7 @@ def make_cycle_step(
         lr_scale: Array,
         shock_scale: Array = jnp.array(1.0),
     ) -> Tuple[TrainState, Metrics]:
-        trajectory, final_after_T, final_history, new_key = rollout_fn(
+        trajectory, final_after_T, final_history, new_key, replacements = rollout_fn(
             state, shock_scale
         )
         state = state._replace(
@@ -186,7 +196,17 @@ def make_cycle_step(
             dataset = trajectory.reshape(-1, model.n_states)
 
         if replay_hook is not None:
-            state, dataset = replay_hook[1](state, dataset)
+            state, mixed = replay_hook[1](state, dataset)
+            if rollout_bound is not None and mixed.shape[0] > dataset.shape[0]:
+                # Resumed replay may contain old, unbounded rows (or float32
+                # rounding may put a row over the threshold). Use live rows instead.
+                buffered = mixed[dataset.shape[0] :]
+                fallback = dataset[jnp.arange(buffered.shape[0]) % dataset.shape[0]]
+                buffered = jnp.where(
+                    rollout_bound.outside(buffered)[:, None], fallback, buffered
+                )
+                mixed = jnp.concatenate([dataset, buffered])
+            dataset = mixed
 
         n_samples = dataset.shape[0]
         n_mbs_available = max(1, n_samples // batch_size)
@@ -233,7 +253,12 @@ def make_cycle_step(
         n_steps_f = float(n_steps)
         avg_loss = loss_acc / n_steps_f
         avg_eq = {k: v / n_steps_f for k, v in (eq_acc or {}).items()}
-        aggregated = Metrics(loss=avg_loss, residuals=avg_eq, grad_norm=grad_max)
+        aggregated = Metrics(
+            loss=avg_loss,
+            residuals=avg_eq,
+            grad_norm=grad_max,
+            rollout_replacements=replacements,
+        )
         return state, aggregated
 
     return cycle_step

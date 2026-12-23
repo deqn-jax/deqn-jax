@@ -12,6 +12,7 @@ in any minor version bump.
 
 ### Added
 
+- Optional `rollout_max_sigma` bounds training rollout continuations and reports replacement counts without changing the residual or evaluation.
 - Checkpoints carry a per-snapshot `.eqx.json` record with their config,
   calibration, precision and a behavioral probe. Loading and resume refuse
   mismatched records or reconstructed behavior; legacy files warn that the

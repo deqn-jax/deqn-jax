@@ -114,6 +114,8 @@ log_every: 1000
 - **Hybrid** (`episode_length: N` + `initialize_each_episode: true`): fresh rect start, then `N` rollout steps. Fills out both the rect and the attractor.
 - **Minibatch sweep** (`n_epochs_per_rollout > 1`, `n_minibatches_per_epoch > 1`): after simulating, take multiple gradient steps over the same data before re-rolling. Raises sample efficiency; risks overfitting to a single rollout.
 
+The experimental `rollout_max_sigma` setting redraws non-finite or out-of-bound training rollout states near steady state and reports replacements without bounding the next state used in the loss or changing evaluation.
+
 ### Sim batch vs minibatch batch
 
 `sim_batch` (number of trajectories simulated) and `batch_size` (gradient minibatch size) are independent. Simulate 1024 trajectories, do gradient on chunks of 128: set `sim_batch: 1024, batch_size: 128`. If `sim_batch` is omitted it defaults to `batch_size` (the simple case).

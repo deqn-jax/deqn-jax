@@ -185,9 +185,11 @@ class Metrics(NamedTuple):
     """Step losses and unclipped scalar-gradient norm, optionally with aux_* entries.
 
     residuals contains loss scalars, not signed equation residuals. At cycle
-    level, losses average over minibatches and grad_norm is their maximum.
+    level, losses average over minibatches and grad_norm is their maximum;
+    rollout_replacements counts guarded seeds and next-state proposals if enabled.
     """
 
     loss: Array
     residuals: Optional[Dict[str, Array]] = None
     grad_norm: Optional[Array] = None
+    rollout_replacements: Optional[Array] = None

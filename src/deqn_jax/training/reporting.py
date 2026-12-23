@@ -318,10 +318,16 @@ def print_episode_progress(
     loss_val = float(metrics.loss)
     grad_val = float(metrics.grad_norm)
     residuals = metrics.residuals or {}
+    replacements = metrics.rollout_replacements
+    bounded = (
+        f" | rollout_replacements={int(replacements)}"
+        if replacements is not None
+        else ""
+    )
 
     print(
         f"  [{ep_num:>{ep_width}}/{total_episodes}] "
-        f"loss={loss_val:.2e} | grad={grad_val:.2e} | {ep_per_sec:.0f} ep/s"
+        f"loss={loss_val:.2e} | grad={grad_val:.2e} | {ep_per_sec:.0f} ep/s{bounded}"
     )
 
     if residuals:
