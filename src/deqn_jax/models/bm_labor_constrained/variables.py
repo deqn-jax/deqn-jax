@@ -22,7 +22,7 @@ as in his solution.)
 Reuses ``bm_labor``'s SPEC and calibration; only adds the labor bounds.
 """
 
-import jax.numpy as jnp
+import numpy as np
 
 from deqn_jax.models.bm_labor.variables import CONSTANTS as _BM_LABOR_CONSTANTS
 from deqn_jax.models.variable_spec import VariableSpec
@@ -44,8 +44,8 @@ CONSTANTS = {**_BM_LABOR_CONSTANTS, "L_max": L_MAX}
 # sav_rate in (0, 1); L bounded to (0, L_OUT_BOUND]. The finite upper bound makes the
 # output layer use sigmoid bounding for L (see networks/common._apply_bounds). The FB
 # residual (with the higher 1.02 cap) handles complementary slackness.
-POLICY_LOWER = jnp.array([1e-6, 1e-6])
-POLICY_UPPER = jnp.array([1 - 1e-6, L_OUT_BOUND])
+POLICY_LOWER = np.array([1e-6, 1e-6], dtype=np.float64)
+POLICY_UPPER = np.array([1 - 1e-6, L_OUT_BOUND], dtype=np.float64)
 
 N_SHOCKS = 1
 

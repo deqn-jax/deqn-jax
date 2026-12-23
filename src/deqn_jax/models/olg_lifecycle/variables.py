@@ -11,7 +11,7 @@ Policy: the saving rate out of cash-at-hand for cohorts ``0..H-2``; the last
 cohort consumes everything (``s^{H-1} ≡ 0``), so it is NOT a network output.
 """
 
-import jax.numpy as jnp
+import numpy as np
 
 from deqn_jax.models.variable_spec import VariableSpec
 
@@ -46,8 +46,8 @@ CONSTANTS = {
 # construction => consumption c = cah*(1-s) > 0 and savings cah*s >= 0 (the
 # borrowing constraint k' >= 0 holds automatically). FB encodes the complementary
 # slackness between each Euler and its borrowing constraint.
-POLICY_LOWER = jnp.array([1e-6] * (H - 1))
-POLICY_UPPER = jnp.array([1.0 - 1e-6] * (H - 1))
+POLICY_LOWER = np.array([1e-6] * (H - 1), dtype=np.float64)
+POLICY_UPPER = np.array([1.0 - 1e-6] * (H - 1), dtype=np.float64)
 
 N_SHOCKS = 1
 

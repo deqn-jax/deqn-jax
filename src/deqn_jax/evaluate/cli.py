@@ -29,15 +29,15 @@ from deqn_jax.training.checkpointing import load_policy_from_checkpoint
 
 def run_evaluate_cli(args):
     """CLI handler for 'deqn-jax evaluate'; exits 1 if the simulation produces NaN."""
-    # Enable fp64 if config says so
+    from deqn_jax.runtime import resolve_runtime
+
     ckpt_dir = Path(args.checkpoint).parent
     config_path = args.config or str(ckpt_dir / "config.yaml")
     cfg = {}
     if Path(config_path).exists():
         with open(config_path) as f:
             cfg = yaml.safe_load(f) or {}
-        if cfg.get("fp64", False):
-            jax.config.update("jax_enable_x64", True)
+    resolve_runtime(cfg)
 
     print(f"Loading checkpoint: {args.checkpoint}")
     policy_net, model = load_policy_from_checkpoint(

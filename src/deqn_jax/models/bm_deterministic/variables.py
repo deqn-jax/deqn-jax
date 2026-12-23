@@ -11,7 +11,7 @@ serves as the oracle for validating the trained network across the
 whole compact domain we sample from.
 """
 
-import jax.numpy as jnp
+import numpy as np
 
 from deqn_jax.models.variable_spec import VariableSpec
 
@@ -28,8 +28,8 @@ CONSTANTS = {
 }
 
 # sav_rate in (0, 1) enforced by sigmoid output via the MLP's bounding.
-POLICY_LOWER = jnp.array([1e-6])
-POLICY_UPPER = jnp.array([1.0 - 1e-6])
+POLICY_LOWER = np.array([1e-6], dtype=np.float64)
+POLICY_UPPER = np.array([1.0 - 1e-6], dtype=np.float64)
 
 # Truly deterministic. The framework's MC path short-circuits to a
 # single zero-width shock sample, so N_SHOCKS=0 is the right value.

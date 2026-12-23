@@ -1,6 +1,6 @@
 """Variable specification and constants for Brock-Mirman model."""
 
-import jax.numpy as jnp
+import numpy as np
 
 from deqn_jax.models.variable_spec import VariableSpec
 
@@ -18,8 +18,8 @@ CONSTANTS = {
     "sigma_z": 0.04,  # TFP shock std
 }
 
-POLICY_LOWER = jnp.array([1e-6])
-POLICY_UPPER = jnp.array([1 - 1e-6])
+POLICY_LOWER = np.array([1e-6], dtype=np.float64)
+POLICY_UPPER = np.array([1 - 1e-6], dtype=np.float64)
 
 N_SHOCKS = 1
 

@@ -240,11 +240,11 @@ def load_policy_from_checkpoint(
             )
 
     with open(config_path) as f:
-        cfg = yaml.safe_load(f)
+        cfg = yaml.safe_load(f) or {}
 
-    # Enable fp64 if checkpoint was trained with it
-    if cfg.get("fp64", False):
-        jax.config.update("jax_enable_x64", True)
+    from deqn_jax.runtime import resolve_runtime
+
+    resolve_runtime(cfg)
 
     from deqn_jax.models import load_model
     from deqn_jax.training.state_init import calibrate_model

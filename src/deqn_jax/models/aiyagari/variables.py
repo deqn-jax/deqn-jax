@@ -6,7 +6,7 @@ Partial-equilibrium individual savings problem:
   - Prices r, w set at GE-consistent levels with beta*(1+r) < 1
 """
 
-import jax.numpy as jnp
+import numpy as np
 
 from deqn_jax.models.variable_spec import VariableSpec
 
@@ -39,7 +39,7 @@ CONSTANTS["r_ss"] = _r
 CONSTANTS["w_ss"] = float(_w)
 CONSTANTS["K_agg"] = float(_K_agg)
 
-POLICY_LOWER = jnp.array([0.01])
-POLICY_UPPER = jnp.array([0.99])
+POLICY_LOWER = np.array([0.01], dtype=np.float64)
+POLICY_UPPER = np.array([0.99], dtype=np.float64)
 
 N_SHOCKS = 1

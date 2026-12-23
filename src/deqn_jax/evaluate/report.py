@@ -45,7 +45,11 @@ pre{background:#f6f6f6;padding:1em;white-space:pre-wrap}"""
 
 def check_run(run: Path):
     """Check the run against the frozen model files it was trained with."""
+    from deqn_jax.runtime import resolve_runtime
+
     run = Path(run)
+    ckpt_cfg = run / "checkpoints" / "config.yaml"
+    resolve_runtime(config_path=ckpt_cfg if ckpt_cfg.exists() else run / "train.yaml")
     _, module = load_model_file(run, folder_model_name(run.parent.parent))
     ckpts = run / "checkpoints"
     best = Path(best_checkpoint_path(str(ckpts)))
