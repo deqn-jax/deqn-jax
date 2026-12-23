@@ -1,33 +1,8 @@
-"""PCGrad grad-step factory.
+"""One-shot simultaneous PCGrad (Yu et al. 2020) wrapper for ``STANDARD`` optimizers.
 
-This is the ONE-SHOT simultaneous variant of PCGrad (Yu et al. 2020):
-all pairwise projection coefficients are computed from the original Gram
-matrix and applied in a single pass (``G - C G``), rather than the
-paper's randomized sequential procedure. For two tasks the conflicting
-components are removed exactly; for many tasks the single pass need not
-zero every pairwise conflict and is best read as a data-dependent
-reweighting/rotation of the per-equation gradients (2026-07-10 referee
-note). It's a wrapper around any STANDARD-kind optimizer; selected via
-``config.gradient_surgery``, not by optimizer name.
-
-Both the bare-MSE path and the custom ``compute_loss_fn`` (composite)
-path aggregate the projected per-equation gradients with the base loss's
-mean-over-equations convention (``mean_i (g_i - sum_j c_{ij} g_j)``),
-using an exact zero-norm mask on the Gram diagonal instead of adding an
-absolute epsilon.
-
-With a custom ``compute_loss_fn`` (composite loss), the step becomes
-aux-compatible surgery: the projection acts only on the per-equation
-core residual gradients, and the full auxiliary gradient — anchor,
-Jacobian, barriers, Newton, drift, residual-Sobolev — is preserved
-unprojected via ``grad(total) - mean(C G)`` (which equals
-``mean(G - C G) + (grad(total) - mean(G))`` without a separate
-``grad(base)`` pass and with zero floating-point cancellation when no
-pair of equations conflicts). When no pair of equations conflicts the
-projection is the identity and the step reduces to the standard gradient
-on both loss paths — this equivalence requires UNIT loss weights, which
-the config validator enforces — so the only behavioural delta vs a
-STANDARD step is the surgery itself.
+Projects per-equation gradients in one Gram pass ``G - C G`` (exact for 2 tasks;
+simultaneous rotation/reweighting for >2). With composite loss, auxiliary terms
+stay unprojected via ``grad(total) - mean(C G)`` (requires unit loss weights).
 """
 
 from typing import Any, Tuple
@@ -105,10 +80,7 @@ def make_grad_step_pcgrad(model: ModelSpec, opt: Any, cfg: StepConfig):
             eq_jac_arrays
         )
 
-        # Scale each row by its L_inf norm before squaring/forming the Gram
-        # matrix so extreme fp32 gradients (e.g. 1e-23 or 1e20) neither
-        # underflow nor overflow. Non-finite rows propagate NaN rather than
-        # being masked to zero.
+        # L_inf prescaling avoids fp32 square overflow/underflow; non-finite rows propagate NaN.
         row_finite = jnp.all(jnp.isfinite(flat_eq_grads), axis=1)
         all_finite = jnp.all(row_finite)
         row_max = jnp.max(jnp.abs(flat_eq_grads), axis=1)
@@ -135,11 +107,7 @@ def make_grad_step_pcgrad(model: ModelSpec, opt: Any, cfg: StepConfig):
             final_flat_grad = jnp.mean(projected, axis=0)
             loss, eq_losses = base_loss, base_eq_losses
         else:
-            # Aux-compatible surgery: core equations projected at the base
-            # loss's mean-over-equations scale, plus the auxiliary gradient
-            # unprojected. Algebraically, mean(G - C G) + (grad(total) - mean(G))
-            # = grad(total) - mean(C G), avoiding both a second grad(base) pass
-            # and fp cancellation when no equations conflict.
+            # grad(total) - mean(C G) = mean(G - C G) + grad(aux) without a 2nd base grad or cancellation.
             def total_call(params):
                 return total_loss_call(
                     params,

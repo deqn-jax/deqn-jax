@@ -1,16 +1,7 @@
-"""Checkpoint I/O for the training loop.
+"""Checkpoint I/O, pruning, verification, and in-loop save/fallback policies.
 
-Owns the on-disk layout for training checkpoints:
-- ``checkpoint_{episode:06d}.eqx`` — periodic snapshots, used for
-  resume + NaN rollback.
-- ``checkpoint_best.eqx`` (+ ``.meta``) — overwritten whenever loss
-  improves, persisted for the lifetime of the run.
-- ``<checkpoint>.eqx.json`` — full config, precision, calibration and probe.
-- ``config.yaml`` — first-run convenience copy; legacy loading fallback only.
-
-The in-loop policy of *when* to save, prune and fall back
-(``maybe_checkpoint``, ``maybe_save_best``, ``final_save_best_fallback``)
-lives here too, so ``trainer.py`` only calls it.
+Layout: ``checkpoint_{ep:06d}.eqx``, ``checkpoint_best.eqx`` (+ ``.meta``),
+per-snapshot ``<ckpt>.eqx.json`` sidecar, and legacy fallback ``config.yaml``.
 """
 
 import glob as glob_mod
@@ -64,8 +55,7 @@ def _save_snapshot(path, state, config, episode, model=None):
         model = calibrate_model(load_model(config.model), config)
     with jax.default_matmul_precision("highest"):
         record = make_record(state, config, model, episode)
-    # Stage both files before publication, leaving the prior snapshot intact
-    # on serialization/probe errors. These are a pair, not one atomic file.
+    # Stage both files in the target dir so errors leave any prior snapshot intact.
     with tempfile.TemporaryDirectory(dir=Path(path).parent) as temp:
         staged = Path(temp) / "state.eqx"
         eqx.tree_serialise_leaves(staged, state)
@@ -87,12 +77,7 @@ def save_checkpoint(
     *,
     model=None,
 ) -> None:
-    """Save a periodic training snapshot named by episode.
-
-    Each snapshot has its own full config and behavioral record. The shared
-    ``config.yaml`` is only a convenience/legacy fallback. ``config`` must be
-    the full TrainConfig that produced this state.
-    """
+    """Save ``checkpoint_{episode:06d}.eqx`` and its sidecar record (requires full ``config``)."""
     os.makedirs(checkpoint_dir, exist_ok=True)
     path = os.path.join(checkpoint_dir, f"checkpoint_{episode:06d}.eqx")
     _save_snapshot(path, state, config, episode, model)
@@ -107,14 +92,7 @@ def save_best_checkpoint(
     *,
     model=None,
 ) -> None:
-    """Overwrite the best-so-far checkpoint and record the episode/loss.
-
-    Called whenever loss improves past the running minimum. The
-    resulting file is the "best achievable" artefact across the
-    whole run -- useful when training finds a good solution mid-run
-    and then gets destabilised. ``config`` must be the full TrainConfig
-    that produced this state.
-    """
+    """Overwrite ``checkpoint_best.eqx`` and ``.meta`` (requires full ``config``)."""
     os.makedirs(checkpoint_dir, exist_ok=True)
     path = best_checkpoint_path(checkpoint_dir)
     _save_snapshot(path, state, config, episode, model)
@@ -127,7 +105,6 @@ def prune_checkpoints(checkpoint_dir: str, max_keep: int) -> None:
     """Delete oldest periodic checkpoints, keeping only the most recent ``max_keep``."""
     pattern = os.path.join(checkpoint_dir, "checkpoint_*.eqx")
     existing = sorted(glob_mod.glob(pattern))
-    # Don't sweep up the best snapshot — it's not part of the periodic series.
     existing = [p for p in existing if os.path.basename(p) != BEST_CHECKPOINT_FILENAME]
     while len(existing) > max_keep:
         path = existing.pop(0)
@@ -136,15 +113,7 @@ def prune_checkpoints(checkpoint_dir: str, max_keep: int) -> None:
 
 
 def resume_from(template_state: Any, checkpoint_path: str) -> Any:
-    """Load a serialised TrainState from disk into the given template.
-
-    Wrapper around ``eqx.tree_deserialise_leaves`` for training resume.
-    ``template_state`` must
-    have the same pytree structure as the saved state -- typically built
-    from the config that produced the checkpoint. A file that does not fit
-    the template raises ``ValueError`` naming the checkpoint; a file that
-    cannot be read at all (missing, no permission) raises its own ``OSError``.
-    """
+    """Deserialise ``checkpoint_path`` into ``template_state``; layout mismatch raises ``ValueError``, I/O raises ``OSError``."""
     try:
         return eqx.tree_deserialise_leaves(checkpoint_path, template_state)
     except OSError:
@@ -159,13 +128,6 @@ def resume_from(template_state: Any, checkpoint_path: str) -> Any:
         ) from err
 
 
-# ---------------------------------------------------------------------------
-# In-loop orchestration (when to save / refresh-rollback / fallback).
-# ``nan`` / ``tracker`` are duck-typed (loop_control's _NanRollback /
-# _SaveBestTracker) so this module stays free of loop imports.
-# ---------------------------------------------------------------------------
-
-
 def maybe_checkpoint(
     config,
     state: TrainState,
@@ -175,12 +137,7 @@ def maybe_checkpoint(
     loss_val: Optional[float] = None,
     model=None,
 ) -> None:
-    """Periodic checkpoint write + refresh of the NaN-rollback snapshot.
-
-    ``nan`` needs ``.last_good_state`` and ``.last_good_episode`` attributes.
-    Only updates ``nan.last_good_state`` when both ``loss_val`` (if given) and
-    every array leaf of ``state.params`` are finite.
-    """
+    """Write periodic snapshot and refresh duck-typed ``nan.last_good_*`` if loss and params are finite."""
     if (
         config.checkpoint_dir is None
         or config.checkpoint_every is None
@@ -203,10 +160,7 @@ def maybe_checkpoint(
 def maybe_save_best(
     config, state: TrainState, tracker, loss_val: float, ep_num: int, *, model=None
 ) -> None:
-    """Save best-so-far checkpoint on improvement, after the grace period.
-
-    ``tracker`` needs ``.grace``, ``.best_loss``, ``.best_episode`` attributes.
-    """
+    """Save best checkpoint when ``ep_num > tracker.grace`` and ``loss_val < tracker.best_loss``."""
     if not (
         config.save_best_checkpoint
         and config.checkpoint_dir is not None
@@ -225,18 +179,7 @@ def maybe_save_best(
 def final_save_best_fallback(
     config, state: TrainState, nan, tracker, history, *, model=None
 ) -> None:
-    """End-of-training fallback when the in-loop save-best gate never fired.
-
-    The save-best gate (``ep_num > grace AND loss_val < best_save_loss``) is
-    correct for STANDARD training: the curriculum-ramp grace prevents
-    artificially-low ramp losses from being labelled "best". But for a run
-    whose post-grace losses are all NaN (curvature methods at aggressive
-    lr/damping settle into NaN-update regions once shocks reach full
-    magnitude), the gate never fires and no ``checkpoint_best.eqx`` is written
-    even though we have a perfectly good ``last_good_state`` from the
-    periodic-checkpoint NaN-rollback path. Without this fallback, eval tooling
-    can't load anything from such runs.
-    """
+    """Persist ``nan.last_good_state`` (or ``state``) if ``tracker.best_loss`` remained ``inf``."""
     if not (
         config.save_best_checkpoint
         and config.checkpoint_dir is not None
@@ -244,8 +187,6 @@ def final_save_best_fallback(
     ):
         return
     fallback_state = nan.last_good_state if nan.last_good_state is not None else state
-    # Synthesize a best-loss for meta from history if we have one; otherwise
-    # leave NaN so post-hoc eval can detect it's a fallback.
     finite_losses = [v for v in history.get("loss", []) if not math.isnan(v)]
     fallback_loss = min(finite_losses) if finite_losses else float("nan")
     fallback_episode = (
@@ -259,9 +200,7 @@ def final_save_best_fallback(
         config=config,
         model=model,
     )
-    # Annotate fallback so downstream eval can distinguish from a real in-loop
-    # save-best. Append rather than overwrite so the canonical episode/loss line
-    # stays first.
+    # Append so the canonical episode/loss lines remain first in .meta.
     meta_path = os.path.join(config.checkpoint_dir, BEST_CHECKPOINT_META_FILENAME)
     with open(meta_path, "a") as f:
         f.write(
@@ -273,11 +212,6 @@ def final_save_best_fallback(
             f"Best checkpoint: FALLBACK save (post-grace losses all NaN) "
             f"→ {best_checkpoint_path(config.checkpoint_dir)}"
         )
-
-
-# ---------------------------------------------------------------------------
-# Loading a trained policy back (evaluation, IRFs, probes)
-# ---------------------------------------------------------------------------
 
 
 def _checkpoint_episode(checkpoint_path, record):
@@ -314,8 +248,7 @@ def _load_checkpoint(checkpoint_path, cfg, record, *, allow_mismatch, policy_onl
     resolve_runtime(cfg)
     config = TrainConfig.from_dict(cfg).model_copy(update={"verbose": False})
     episode = _checkpoint_episode(checkpoint_path, record)
-    # Preserve the recorded dtype even in a process with another x64 default.
-    # The context is local; do not globally disable a caller's x64 setting.
+    # Match recorded dtype locally without mutating the caller's global x64 flag.
     use_x64 = record["dtype"] == "float64" if record else jax.config.x64_enabled
     if hasattr(jax, "enable_x64"):
         precision_context = jax.enable_x64(use_x64)
@@ -328,9 +261,8 @@ def _load_checkpoint(checkpoint_path, cfg, record, *, allow_mismatch, policy_onl
             config, checkpoint_episode=episode
         )
         if policy_only:
-            # Equinox writes TrainState fields in order; params is first.
-            # Passing an open stream reads this prefix without requiring or
-            # interpreting any optimizer/reweighting leaves that follow it.
+            # Equinox serializes TrainState in field order; params is first, so an open
+            # stream reads only the policy prefix and ignores optimizer/reweighting leaves.
             try:
                 with open(checkpoint_path, "rb") as stream:
                     params = eqx.tree_deserialise_leaves(stream, template.params)
@@ -363,14 +295,10 @@ def load_policy_from_checkpoint(
     *,
     allow_mismatch: bool = False,
 ) -> Tuple[eqx.Module, object]:
-    """Rebuild and verify a saved policy against its per-checkpoint record.
+    """Rebuild and verify ``(params, model)``; ignores optimizer/reweighting leaves.
 
-    A sidecar's config takes precedence over ``config_path``. Legacy files use
-    the explicit config or sibling config.yaml with an unverifiable warning.
-    ``allow_mismatch=True`` is an explicit diagnostic escape hatch: it warns
-    instead of raising CheckpointMismatchError for a failed probe. It cannot
-    repair incompatible policy leaves. Optimizer/reweighting state is not read,
-    so changes to those layouts do not prevent loading a policy.
+    Sidecar config overrides ``config_path``. ``allow_mismatch=True`` warns on
+    constants/fields/probe mismatch (digest mismatch still raises).
     """
     cfg, record = read_checkpoint_config(checkpoint_path, config_path)
     state, model, _ = _load_checkpoint(

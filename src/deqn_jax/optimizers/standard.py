@@ -1,14 +1,4 @@
-"""Standard grad-step factory.
-
-Used for any optimizer registered with ``OptimizerKind.STANDARD``
-(``deqn-jax optimizers`` lists them). Builds a JIT'd
-``grad_step(state, batch, lr_scale, shock_scale)`` that applies one
-optax-style update on an explicit minibatch.
-
-Lives in ``optimizers/`` (rather than ``training/``) so each optimizer
-family owns its own grad-step variant — paired with ``mao.py``,
-``lbfgs.py``, ``gauss_newton.py``, ``natural_gradient.py``, and ``pcgrad.py``.
-"""
+"""JIT grad-step factory for ``OptimizerKind.STANDARD`` optax-style optimizers."""
 
 from typing import Any, Tuple
 
@@ -43,13 +33,7 @@ CAPABILITIES = StepCapabilities(
 
 
 def make_grad_step_standard(model: ModelSpec, opt: Any, cfg: StepConfig):
-    """JIT'd: one STANDARD gradient update on an explicit minibatch.
-
-    No rollout is run here; the cycle (``training/cycle.py``) supplies the
-    minibatch. The gradient of the configured loss goes through
-    ``opt.update``, is scaled by ``lr_scale``, and the step finishes with
-    ``finalize_step`` (loss reweighting and Metrics).
-    """
+    """JIT'd single optax update on a minibatch; supports ``lr_annealing`` via ``jacrev``."""
     n_eq = len(model.equation_names) if model.equation_names else 1
     loss_call = make_loss_call(
         model, cfg.mc_samples, cfg.quad_nodes, cfg.quad_weights, cfg.compute_loss_fn

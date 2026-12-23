@@ -1,14 +1,6 @@
-"""Shared pieces, capability declarations, and dispatch for train-step variants.
+"""Shared loss binding, step finalization, capability flags, and variant dispatch.
 
-Every ``make_grad_step_*`` factory builds the same two things: a call into
-``compute_loss`` with the construction-time constants (model, mc_samples,
-quadrature rule) already bound, and the tail that turns a finished update
-into ``(TrainState, Metrics)``. Each variant also declares a
-``StepCapabilities`` record so config/model validation reads declarations
-instead of branching on optimizer names.
-
-Both helpers are traced inside the variants' ``jax.jit``; they add no
-operations of their own, so the XLA graph is unchanged.
+Helpers are traced inside each variant's ``jax.jit`` with zero extra XLA ops.
 """
 
 import inspect
@@ -91,21 +83,11 @@ def make_loss_call(
     quad_weights: Optional[Array],
     compute_loss_fn: Optional[Callable] = None,
 ) -> Callable:
-    """Bind the construction-time constants of a ``compute_loss`` call.
+    """Bind static loss constants; return ``loss_call(...) -> (loss, eq_losses)``.
 
-    Returns ``loss_call(params, batch, loss_key, *, weights, shock_scale,
-    target_policy_fn, aux_params=None) -> (loss, eq_losses)``. Pass
-    ``compute_loss_fn=None`` for the base (per-equation MSE) loss and the
-    configured composite loss otherwise.
-
-    ``aux_params`` is forwarded only when the wrapped loss declares it, so a
-    loss builder that does not know about a second trainable module keeps its
-    exact signature. A wrapper that swallows everything into ``**kwargs``
-    without naming ``aux_params`` is *opaque*: we cannot tell whether the loss
-    it wraps wants the argument, so forwarding is refused loudly rather than
-    silently dropping the aux module. (Wrappers should carry
-    ``functools.wraps`` so the inner signature shows through and this never
-    trips.)
+    Forwards ``aux_params`` only if declared in ``fn``'s signature; refuses
+    opaque ``**kwargs`` wrappers (use ``functools.wraps``) when ``aux_params``
+    is passed rather than silently dropping it.
     """
     fn = compute_loss_fn or compute_loss
     sig_params = inspect.signature(fn).parameters

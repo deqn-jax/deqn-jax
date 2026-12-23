@@ -1,16 +1,7 @@
-"""In-house Kronecker-factored Shampoo optimizer.
+"""Kronecker-factored Shampoo: ``L = EMA(G G^T)``, ``R = EMA(G^T G)``, ``u = -lr * L^{-1/4} G R^{-1/4}``.
 
-For 2D parameters (weight matrices), maintains Kronecker factors:
-    L = EMA(G @ G^T),  R = EMA(G^T @ G)
-    update = L^{-1/4} @ G @ R^{-1/4}
-
-For 1D parameters (biases), reshapes to [1, n] to avoid data-dependent branching.
-
-``L`` and ``R`` start at zero and accumulate every gradient. Inverse fourth
-roots are computed every step during the first ``precond_update_freq`` steps,
-then at multiples of that interval, and cached in between. Only ``learning_rate`` and
-``precond_update_freq`` are configurable; ``beta`` and ``epsilon`` keep the
-defaults of ``shampoo()``.
+0D/1D leaves reshape to ``[1, n]`` (``ndim > 2`` raises). Inverse fourth roots
+refresh every step through ``precond_update_freq``, then every multiple, cached in between.
 """
 
 from typing import Any, NamedTuple, Optional, Tuple
@@ -22,26 +13,20 @@ from jax import Array
 
 
 class ShampooState(NamedTuple):
-    """Statistics and cached roots.
-
-    The cached-root fields change the checkpoint pytree. Older Shampoo states
-    cannot be deserialized into this template; reinitialize the optimizer when
-    loading their policy parameters.
-    """
+    """Step count, EMA factors ``L, R``, and cached ``L_inv4, R_inv4``."""
 
     count: Array
-    L: Any  # pytree of left preconditioners
-    R: Any  # pytree of right preconditioners
-    L_inv4: Any  # pytree of cached left inverse fourth roots
-    R_inv4: Any  # pytree of cached right inverse fourth roots
+    L: Any
+    R: Any
+    L_inv4: Any
+    R_inv4: Any
 
 
 def _matrix_power_neg_quarter(M: Array, ridge: float = 1e-6) -> Array:
-    """Compute M^{-1/4} via eigendecomposition."""
+    """Symmetric ``M^{-1/4}`` via ``eigh``; zero blocks return ``I``."""
     M = (M + M.T) / 2.0
     eigvals, eigvecs = jnp.linalg.eigh(M)
-    # Condition caps 1e3 (fp32) and 1e4 (fp64) bound nullspace amplification;
-    # fp32 needs the larger relative ridge to dominate eigensolver roundoff.
+    # Relative ridge (1e-3 fp32, 1e-4 fp64) caps nullspace amplification and eigh roundoff.
     relative = 1e-3 if M.dtype == jnp.float32 else 1e-4
     largest = jnp.maximum(jnp.max(eigvals), 0.0)
     floor = jnp.maximum(ridge, relative * largest)
@@ -56,18 +41,7 @@ def shampoo(
     precond_update_freq: int = 10,
     epsilon: float = 1e-12,
 ) -> optax.GradientTransformation:
-    """Kronecker-factored Shampoo optimizer.
-
-    Args:
-        learning_rate: Step size
-        beta: EMA decay for preconditioner statistics
-        precond_update_freq: Refresh every step through this warm-up, then at multiples
-        epsilon: Absolute eigenvalue floor, alongside a block-relative floor of
-            1e-4 (fp64) or 1e-3 (fp32). Zero-statistic blocks use the raw gradient.
-
-    Returns:
-        optax.GradientTransformation
-    """
+    """Kronecker-factored Shampoo ``GradientTransformation``; ``OptimizerConfig`` exposes ``learning_rate`` and ``precond_update_freq``."""
 
     if precond_update_freq < 1:
         raise ValueError("precond_update_freq must be >= 1")

@@ -1,14 +1,4 @@
-"""Pre-loop config, model, and resume validation for DEQN-JAX training.
-
-Pure validation and calibration helpers:
-
-- ``switch_optimizer_config`` / ``_optimizer_configs`` : optimizer config lookup
-- ``_validate_optimizer_options`` / ``_validate_train_config`` : config-only
-  invariants before loading the model
-- ``calibrate_model`` / ``_resolve_model_for_training`` : model loading,
-  calibration, and model-dependent invariants
-- ``_check_resume_config`` : resume compatibility check
-"""
+"""Pre-loop config validation, model calibration, and resume compatibility checks."""
 
 from math import isfinite
 from typing import Tuple
@@ -20,14 +10,7 @@ from deqn_jax.types import ModelSpec
 
 
 def switch_optimizer_config(config):
-    """The ``OptimizerConfig`` a run switches to at ``switch_episode``.
-
-    The configured ``optimizer`` block with ``name`` set to
-    ``switch_optimizer`` and ``learning_rate`` to ``switch_lr`` (else the
-    configured rate). Every other optimizer field carries over -- as the
-    checkpoint loader assumes when it rebuilds a post-switch checkpoint --
-    except the LR schedule, which is not applied after the switch.
-    """
+    """Post-switch ``OptimizerConfig``: overrides ``name``, ``learning_rate``, and forces ``lr_schedule='constant'``."""
     from deqn_jax.config import OptimizerConfig
 
     return OptimizerConfig.model_validate(
@@ -119,17 +102,7 @@ def _validate_optimizer_options(config, opt_cfg, field: str) -> None:
 
 
 def _validate_train_config(config) -> None:
-    """Validate config invariants that don't depend on the loaded model.
-
-    Rejects
-    combinations whose settings would be silently dropped from the
-    gradient (optimizer, gradient surgery, composite loss, coverage,
-    replay and grad_clip combinations) -- for the configured optimizer and
-    for ``switch_optimizer`` alike, so a switch that would drop a setting
-    fails here rather than at the switch episode -- the residual-Sobolev
-    term without quadrature, and ``episode_length=1`` without
-    ``initialize_each_episode``.
-    """
+    """Reject model-independent config combinations that would silently drop terms (checks ``switch_optimizer`` too)."""
     for field, opt_cfg in _optimizer_configs(config):
         _validate_optimizer_options(config, opt_cfg, field)
 
@@ -141,11 +114,7 @@ def _validate_train_config(config) -> None:
             "loss_reweight='none' or loss_choice='mse'."
         )
 
-    # Top-level barrier_weight is consumed by the bare-MSE loss builder only;
-    # under loss_type='composite' the composite loss is built first and the
-    # top-level knob is never forwarded (composite has its own, DIFFERENT
-    # composite_loss.barrier_weight knob for the model aux hook). Reject
-    # instead of silently dropping it.
+    # Top-level barrier_weight is only read by bare MSE; composite uses composite_loss.barrier_weight.
     if config.loss_type == "composite" and config.barrier_weight > 0:
         raise ValueError(
             "barrier_weight>0 is silently ignored under loss_type='composite' "
@@ -155,17 +124,10 @@ def _validate_train_config(config) -> None:
         )
 
     if config.coverage.enabled:
-        # coverage × composite COMPOSES since 2026-07-06: the composite
-        # loss's base residual term becomes the coverage mixture
-        # (composite ∘ coverage in _build_custom_loss_fn); anchor/jac
-        # terms are added once on top. The v1 mutual exclusion is gone.
         if config.loss_type != "composite" and (
             config.barrier_weight > 0 or config.loss_choice != "mse"
         ):
-            # Under loss_type='mse' the coverage wrapper replaces the
-            # partial() that would thread these through; under composite
-            # they thread through make_composite_loss (barrier_weight>0 is
-            # separately rejected for composite above).
+            # Standalone coverage wraps bare compute_loss directly, bypassing the MSE partial().
             raise ValueError(
                 "coverage.enabled wraps plain MSE compute_loss when "
                 "loss_type='mse'; disable barrier_weight / loss_choice!='mse' "
@@ -216,7 +178,6 @@ def _validate_train_config(config) -> None:
         )
 
     if config.replay_buffer.enabled:
-        # Sequence networks deferred to v2 (see replay.py module docstring).
         if config.network.history_len > 1:
             raise NotImplementedError(
                 "replay_buffer.enabled=true is v1-only-MLP. Sequence networks "
@@ -249,15 +210,10 @@ def _validate_train_config(config) -> None:
 
 
 def calibrate_model(model: ModelSpec, config) -> ModelSpec:
-    """Apply a run's calibration to the registered model.
+    """Apply ``config.constants`` overrides and ``model.setup_fn``.
 
-    ``config.constants`` overrides the model's constants, then the model's
-    ``setup_fn`` adapts it to the run (the disaster model swaps in the risky
-    steady state). Shared by training and ``load_policy_from_checkpoint``:
-    whatever is built from the model at construction time and kept outside
-    the parameter tree (the disaster network's anchors) comes from this
-    model, so a loader that skipped it would rebuild another policy.
-    ``config`` is a TrainConfig or any object with the saved run's fields.
+    Shared by training and checkpoint loading so static anchors built from
+    the model match identically.
     """
     constants = getattr(config, "constants", None)
     if constants:
@@ -266,10 +222,6 @@ def calibrate_model(model: ModelSpec, config) -> ModelSpec:
         _check_unknown_keys(
             set(constants), set(model.constants), f"{model.name}.constants"
         )
-        # Surface exactly which calibration constants change (old -> new). A
-        # silent override here shifts the analytical SS / warm-start anchor and
-        # was a source of the historical Brock-Mirman "SS mismatch" confusion
-        # (audit bm-ss-02).
         prev = {k: model.constants.get(k) for k in constants}
         model = model._replace(constants={**model.constants, **constants})
         if getattr(config, "verbose", False):
@@ -284,17 +236,7 @@ def calibrate_model(model: ModelSpec, config) -> ModelSpec:
 
 
 def _resolve_model_for_training(config) -> Tuple[ModelSpec, int]:
-    """Load the model, validate sizes, apply constants override and setup_fn.
-
-    Returns ``(model, n_equations)``. Done as one helper because the
-    validation steps depend on the loaded model and we want to apply
-    all model-side adaptations (constants override, setup_fn) before
-    computing ``n_equations``. Also rejects the optimizer combinations
-    (configured and ``switch_optimizer``) that the loaded model makes lossy:
-    a step without two-stage support, and a step that updates from the
-    per-equation residual vector on a model with ``definition_bounds``.
-    AiO also refuses two-stage models without a declaration of linearity.
-    """
+    """Load, calibrate, and validate model-dependent invariants; return ``(model, n_equations)``."""
     from deqn_jax.models import load_model
 
     model = load_model(config.model)

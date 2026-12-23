@@ -1,11 +1,8 @@
-"""L-BFGS optimizer via optax.
+"""L-BFGS grad step via optax with same-batch curvature refresh and scaled line search.
 
-Optax's history is retained, but the previous-point gradient is recomputed on
-the current minibatch (same shocks, weights and target) before forming each
-curvature pair; inadequate curvature restarts history. This costs one extra
-gradient evaluation per step after the first. Failed searches preserve parameters
-and reset history. The line search uses local coordinates whose displacement includes the
-learning-rate scale, so the accepted point is the point actually applied.
+Recomputes the previous-point gradient on the current minibatch (+1 grad/step)
+so curvature pairs share one objective; inadequate curvature or failed searches
+reset history. Local coordinates absorb ``lr_scale`` so the accepted point is applied.
 """
 
 from typing import Any, Tuple
@@ -87,9 +84,7 @@ def make_grad_step_lbfgs(model: ModelSpec, opt: Any, cfg: StepConfig):
             return v
 
         def take_step(_):
-            # Optax lbfgs is a chain: curvature state, LR scaling, line search.
-            # Replace only the saved gradient, not its parameters or history.
-            # Reusing the old gradient would mix two different objectives.
+            # Replace only curvature.updates on the current minibatch so pairs share one objective.
             curvature = state.opt_state[0]
 
             def refresh_history(_):
@@ -137,13 +132,12 @@ def make_grad_step_lbfgs(model: ModelSpec, opt: Any, cfg: StepConfig):
             )
             candidate = to_actual(optax.apply_updates(params_arrays, updates))
             search = opt_state[-1]
-            # The search differentiates local coordinates. Keep Optax's cache
-            # in actual parameter coordinates for checkpoint/state consumers.
+            # Unscale local-coordinate gradient back to parameter coordinates.
             opt_state = (
                 *opt_state[:-1],
                 search._replace(grad=jax.tree.map(lambda g: g / lr_scale, search.grad)),
             )
-            # Zoom's safe decreasing fallback need not satisfy Wolfe curvature.
+            # Accept any strict decrease; zoom's fallback need not satisfy Wolfe curvature.
             accepted = jnp.isfinite(search.value) & (search.value < loss)
             return jax.lax.cond(
                 accepted,
@@ -152,7 +146,7 @@ def make_grad_step_lbfgs(model: ModelSpec, opt: Any, cfg: StepConfig):
                 operand=None,
             )
 
-        # A zero schedule is a true no-op, including curvature/line-search state.
+        # lr_scale == 0 is a strict no-op, preserving curvature/search state.
         new_params_arrays, new_opt_state = jax.lax.cond(
             lr_scale == 0,
             lambda _: (params_arrays, state.opt_state),

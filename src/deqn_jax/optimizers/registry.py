@@ -1,8 +1,4 @@
-"""Optimizer registry for DEQN-JAX.
-
-Maps optimizer names to factory functions and optimizer kinds.
-The kind determines which train_step variant is used.
-"""
+"""Optimizer name -> ``(factory, OptimizerKind)`` registry and LR schedule builder."""
 
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -11,16 +7,15 @@ import optax
 
 
 class OptimizerKind(str, Enum):
-    """Determines which train_step variant runs."""
+    """Selects the grad-step variant in ``step_variant``."""
 
-    STANDARD = "standard"  # plain optax-style update; `deqn-jax optimizers` lists them
-    MAO = "mao"  # per-equation Jacobian
-    LBFGS = "lbfgs"  # extra args for line search
-    GN = "gn"  # Gauss-Newton / LM (needs residual_fn)
-    NGD = "ngd"  # scalar loss gradient, Gaussian policy metric
+    STANDARD = "standard"
+    MAO = "mao"
+    LBFGS = "lbfgs"
+    GN = "gn"
+    NGD = "ngd"
 
 
-# Registry: name -> (factory_fn(config) -> optimizer, kind)
 _REGISTRY: Dict[str, Tuple[Callable, OptimizerKind]] = {}
 
 
@@ -28,7 +23,7 @@ def register_optimizer(
     name: str,
     kind: OptimizerKind = OptimizerKind.STANDARD,
 ):
-    """Decorator to register an optimizer factory."""
+    """Register ``fn(config) -> optimizer`` under ``name`` and ``kind``."""
 
     def decorator(fn: Callable) -> Callable:
         _REGISTRY[name] = (fn, kind)
@@ -38,16 +33,7 @@ def register_optimizer(
 
 
 def _build_lr_schedule(config, total_steps: int):
-    """Build an LR schedule from config fields.
-
-    Returns the float learning rate for ``constant`` and a stateless optax
-    schedule for ``cosine``. ``train_from_config`` builds a schedule only
-    when ``lr_schedule`` is not ``constant``; the training loop then calls
-    it once per episode with the episode number
-    (``training.loop_control._episode_lr_scale``), so ``total_steps`` and
-    ``lr_warmup`` count episodes. A cosine warm-up must be shorter than the
-    run: the decay spans the episodes left after it.
-    """
+    """Return float LR (``constant``) or optax schedule (``cosine``); counts are episodes."""
     lr = float(config.learning_rate)
     schedule = getattr(config, "lr_schedule", "constant")
     warmup = int(getattr(config, "lr_warmup", 0))
@@ -87,23 +73,11 @@ def create_optimizer(
     config,
     total_steps: Optional[int] = None,
 ) -> Tuple[Any, OptimizerKind]:
-    """Create optimizer from config.
+    """Build ``(optimizer, OptimizerKind)``; chains global-norm clip for ``STANDARD``.
 
-    LR schedules are NOT applied here — they break XLA kernel fusion
-    and cause 5-6x slowdowns. Instead, when a schedule is active the
-    optimizer is created once with LR fixed to 1.0 and the per-episode
-    scheduled LR is passed into the train step as the dynamic ``lr_scale``
-    scalar (updates are multiplied by it). See ``_build_lr_schedule`` for
-    computing schedule values and ``training.loop_control._episode_lr_scale``
-    for where ``lr_scale`` is computed per episode.
-
-    Args:
-        config (OptimizerConfig): config with at least a ``name`` field.
-        total_steps: Unused (kept for API compat). Schedule is handled
-            by the training loop.
-
-    Returns:
-        Tuple of (optimizer, OptimizerKind)
+    LR schedules are not baked into optax (breaks XLA fusion, ~5-6x slower);
+    scheduled runs use LR=1.0 and scale updates via dynamic ``lr_scale``.
+    ``total_steps`` is unused (kept for API compatibility).
     """
     name = config.name
     if name not in _REGISTRY:
@@ -113,7 +87,6 @@ def create_optimizer(
     factory, kind = _REGISTRY[name]
     opt = factory(config)
 
-    # Chain grad clip for STANDARD optimizers
     if kind == OptimizerKind.STANDARD and config.grad_clip is not None:
         opt = optax.chain(optax.clip_by_global_norm(config.grad_clip), opt)
 
@@ -121,13 +94,8 @@ def create_optimizer(
 
 
 def list_optimizers() -> List[str]:
-    """Return sorted list of registered optimizer names."""
+    """Sorted registered optimizer names."""
     return sorted(_REGISTRY.keys())
-
-
-# ---------------------------------------------------------------------------
-# Built-in optax registrations
-# ---------------------------------------------------------------------------
 
 
 @register_optimizer("adam")
