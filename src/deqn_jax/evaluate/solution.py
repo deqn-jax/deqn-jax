@@ -19,6 +19,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from deqn_jax.evaluate.diagnostics import euler_equation_errors
+from deqn_jax.evaluate.simulate import reject_sequence_policy
 
 MEAN_ERROR_MAX = 1e-3  # mean |error| of each equation on the simulated path
 WORST_ERROR_MAX = 1e-2  # 99th percentile of |error|
@@ -74,6 +75,7 @@ def check_solution(
     n_quadrature_points: Optional[int] = None,
 ) -> SolutionCheck:
     """Run the gates on ``policy_net`` (batched state -> policy)."""
+    reject_sequence_policy(policy_net, "check_solution")
     diag = euler_equation_errors(
         policy_net,
         model,

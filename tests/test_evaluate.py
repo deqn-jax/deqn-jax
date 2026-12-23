@@ -386,7 +386,8 @@ class TestSharedRollout:
         """Same key, same clip, same shocks as the loop it replaced."""
         import jax.numpy as jnp
 
-        from deqn_jax.evaluate.simulate import _draw_eval_shock, eval_rollout
+        from deqn_jax.evaluate.simulate import eval_rollout
+        from deqn_jax.training.shocks import draw_shock
 
         model, net = tiny_model_and_net
         ss_state, _ = model.steady_state_fn(model.constants)
@@ -414,7 +415,7 @@ class TestSharedRollout:
         expected = []
         for _ in range(12):
             key, shock_key = jax.random.split(key)
-            shock = _draw_eval_shock(model, shock_key, state)
+            shock = draw_shock(model, shock_key, state)
             next_state, st = step(state, shock, None)
             expected.append(st)
             state = (

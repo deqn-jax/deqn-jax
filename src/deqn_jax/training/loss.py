@@ -1,12 +1,15 @@
-"""Loss computation with Monte Carlo or deterministic quadrature expectations.
+"""Expected equilibrium residuals and DEQN loss computation.
 
-The DEQN loss is the mean squared residual of equilibrium equations:
+The central object of DEQN is the per-state expected residual over next-period
+shocks:
 
-    L = E_s[ ( E_ε[ r(s, π(s), s', π(s')) ] )² ]
+    E_ε[ r(s, π(s), s', π(s')) ]
 
-where the expectation is over:
-1. States s drawn from episode trajectories
-2. Shocks ε determining next state s' = step(s, π(s), ε)
+``expected_residuals`` is the single owner of that expectation across training
+loss, residual-Sobolev, Gauss-Newton and evaluation diagnostics. It composes a
+per-sample part (``sample_residuals``) and an averaging part
+(``average_residuals``) so the all-in-one (AiO) estimator can share the same
+primitives across two independent shock groups.
 
 Expectation methods:
 - **MC**: Antithetic variates (pair each ε with -ε for variance reduction)
@@ -31,6 +34,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from deqn_jax.training.shocks import disaster_branches, has_discrete_chain
 from deqn_jax.types import ModelSpec
 
 GAUSS_HERMITE_EXPECTATION_TYPES = frozenset({"quadrature", "gh", "gauss_hermite"})
@@ -191,14 +195,6 @@ def build_quadrature(
     raise ValueError(f"Unknown expectation_type {expectation_type!r}")
 
 
-def _has_discrete_chain(model: ModelSpec) -> bool:
-    """Whether the model's shock is a finite-state Markov chain."""
-    return (
-        getattr(model, "transition_matrix", None) is not None
-        and getattr(model, "z_state_idx", None) is not None
-    )
-
-
 def check_expectation_matches_model(expectation_type: str, model: ModelSpec) -> str:
     """Resolve a configured ``expectation_type`` against the model it trains.
 
@@ -210,7 +206,7 @@ def check_expectation_matches_model(expectation_type: str, model: ModelSpec) -> 
     cannot honour the configured rule: a deterministic Gaussian rule on a
     chain model, or ``'discrete'`` on a chain-free model.
     """
-    if _has_discrete_chain(model):
+    if has_discrete_chain(model):
         if expectation_type in {"mc", "discrete"}:
             return "discrete"
         raise ValueError(
@@ -229,7 +225,7 @@ def check_expectation_matches_model(expectation_type: str, model: ModelSpec) -> 
 
 
 # ---------------------------------------------------------------------------
-# Residual computation
+# Residual computation & expected residuals
 # ---------------------------------------------------------------------------
 
 
@@ -249,43 +245,26 @@ def compute_residuals(
       compute next_state, shift history window for next_policy
 
     The ndim check resolves at JAX trace time (no runtime branching).
+    Raises if a sequence policy (carrying ``history_len``) is called on 2D
+    states instead of 3D history windows.
 
     If target_policy_fn is provided (target network mode), next_policy is
-    computed from the frozen target network with stop_gradient. This breaks
-    the self-referential gradient loop where the network must simultaneously
-    satisfy today's equations and be consistent with its own future outputs.
-
-    Args:
-        model: Model specification
-        policy_fn: Policy network (states -> policies) or (history -> policies)
-        train_batch: Current states [batch, n_states] or history windows [batch, H, n_states]
-        shock: Shock realization [batch, n_shocks]
-        target_policy_fn: Frozen policy for next_policy (None = use policy_fn)
-
-    Returns:
-        Dict mapping equation names to residuals [batch]
+    computed from the frozen target network with stop_gradient.
     """
-    # Choose which function computes next_policy
+    if train_batch.ndim != 3 and (
+        hasattr(policy_fn, "history_len")
+        or (target_policy_fn is not None and hasattr(target_policy_fn, "history_len"))
+    ):
+        raise ValueError(
+            "sequence policy requires 3D history windows [batch, history_len, n_states], "
+            f"got states with shape {train_batch.shape}"
+        )
+
     next_fn = target_policy_fn if target_policy_fn is not None else policy_fn
-
-    # Two-stage models pass their `inside_fn` here (the shock-dependent terms to
-    # be expectation-averaged); standard models default to `equations_fn`.
     resid_fn = residual_fn if residual_fn is not None else model.equations_fn
+    branches = disaster_branches(model)
 
-    # Disaster probability — discrete mixture over disaster realisation:
-    # E_t[x'] = (1-p) E_t[x' | no disaster] + p E_t[x' | disaster]
-    # We compute both branches and combine residuals at the end.
-    # p_disaster = 0 (default) skips the disaster branch entirely so models
-    # whose step_fn doesn't accept d_disaster still work.
-    p_disaster = float(model.constants.get("p_disaster", 0.0))
-
-    def _branch(d_disaster):
-        """Compute equation residuals under a given disaster indicator.
-
-        When d_disaster is None, call step_fn without the kwarg (baseline
-        models like brock_mirman whose step_fn has no disaster path).
-        """
-        step_kwargs = {} if d_disaster is None else {"d_disaster": d_disaster}
+    def _branch(step_kwargs: Dict[str, Any]) -> Dict[str, Array]:
         if train_batch.ndim == 3:
             states_local = train_batch[:, -1, :]
             policy_local = policy_fn(train_batch)
@@ -321,16 +300,198 @@ def compute_residuals(
             model.constants,
         )
 
-    if p_disaster <= 0.0:
-        # Call without d_disaster kwarg so baseline models work unchanged.
-        return _branch(None)
+    prob0, kw0 = branches[0]
+    r0 = _branch(kw0)
+    if len(branches) == 1:
+        return r0
 
-    r_normal = _branch(jnp.array(0.0))
-    r_disaster = _branch(jnp.array(1.0))
-    return {
-        k: (1.0 - p_disaster) * r_normal[k] + p_disaster * r_disaster[k]
-        for k in r_normal
-    }
+    out = {k: prob0 * v for k, v in r0.items()}
+    for prob, kw in branches[1:]:
+        r = _branch(kw)
+        out = {k: out[k] + prob * r[k] for k in out}
+    return out
+
+
+def _integration_shocks_and_weights(
+    model: ModelSpec,
+    states: Array,
+    *,
+    expectation_type: Optional[str] = None,
+    key: Optional[Array] = None,
+    mc_samples: int = 5,
+    shock_scale: float | Array = 1.0,
+    quad_nodes: Optional[Array] = None,
+    quad_weights: Optional[Array] = None,
+    n_quadrature_points: int = 3,
+) -> Tuple[Array, Array]:
+    """Build ``(shocks, sample_weights [n_samples, batch])`` for an integration rule."""
+    if (quad_nodes is None) != (quad_weights is None):
+        raise ValueError("quad_nodes and quad_weights must be passed together")
+
+    batch_size = states.shape[0]
+    use_discrete = has_discrete_chain(model)
+
+    if expectation_type is not None:
+        resolved = check_expectation_matches_model(expectation_type, model)
+        if resolved in QUADRATURE_EXPECTATION_TYPES and quad_nodes is None:
+            if model.n_shocks == 0:
+                return jnp.zeros((1, batch_size, 0)), jnp.ones((1, batch_size))
+            quad = build_quadrature(resolved, model.n_shocks, n_quadrature_points)
+            if quad is None:
+                raise ValueError(
+                    f"Quadrature rule {resolved!r} with "
+                    f"n_quadrature_points={n_quadrature_points} exceeds its safety "
+                    f"cap for model {model.name!r} (n_shocks={model.n_shocks})."
+                )
+            quad_nodes, quad_weights = jnp.asarray(quad[0]), jnp.asarray(quad[1])
+        elif resolved == "mc" and quad_nodes is not None:
+            raise ValueError(
+                "expectation_type='mc' cannot be combined with quad_nodes/quad_weights"
+            )
+
+    use_quadrature = quad_nodes is not None and quad_weights is not None
+    if use_discrete and use_quadrature:
+        raise ValueError(
+            f"model {model.name!r} carries a discrete shock chain, whose "
+            "expectation is exact enumeration (expectation_type='discrete'); "
+            "it cannot be integrated with the quadrature nodes passed here."
+        )
+
+    if use_discrete:
+        Π = jnp.asarray(model.transition_matrix)
+        K = Π.shape[0]
+        cur = states[:, -1, :] if states.ndim == 3 else states
+        current_z = cur[:, int(model.z_state_idx)].astype(jnp.int32)  # [batch]
+        shocks = jnp.broadcast_to(
+            jnp.arange(K, dtype=jnp.int32)[:, None], (K, batch_size)
+        )
+        sample_weights = Π[current_z, :].T  # [K, batch]
+    elif use_quadrature:
+        n_nodes = quad_nodes.shape[0]
+        shocks = (
+            jnp.broadcast_to(
+                quad_nodes[:, None, :],
+                (n_nodes, batch_size, model.n_shocks),
+            )
+            * shock_scale
+        )
+        sample_weights = jnp.broadcast_to(quad_weights[:, None], (n_nodes, batch_size))
+    else:
+        if model.n_shocks > 0 and key is None:
+            raise ValueError("key is required for Monte Carlo expectations")
+        shocks = sample_antithetic_shocks(
+            key,
+            mc_samples,
+            batch_size,
+            model.n_shocks,
+            shock_scale,
+        )
+        n_samples = shocks.shape[0]
+        sample_weights = jnp.broadcast_to(
+            (jnp.ones(n_samples) / n_samples)[:, None], (n_samples, batch_size)
+        )
+
+    return shocks, sample_weights
+
+
+def sample_residuals(
+    model: ModelSpec,
+    policy_fn: Callable[[Array], Array],
+    states: Array,
+    shocks: Array,
+    target_policy_fn: Optional[Callable[[Array], Array]] = None,
+) -> Dict[str, Array]:
+    """Per-shock residuals (or two-stage ``inside_fn`` terms) vmapped over ``shocks``.
+
+    Returns a dict mapping each equation (or inside term) name to an array of
+    shape ``[n_samples, batch]``. Disaster mixtures are already averaged across
+    branches inside ``compute_residuals``.
+    """
+    sample_fn = model.inside_fn if model.combine_fn is not None else None
+
+    def compute_sample_residuals(shock):
+        return compute_residuals(
+            model,
+            policy_fn,
+            states,
+            shock,
+            target_policy_fn=target_policy_fn,
+            residual_fn=sample_fn,
+        )
+
+    return jax.vmap(compute_sample_residuals)(shocks)
+
+
+def average_residuals(
+    model: ModelSpec,
+    policy_fn: Callable[[Array], Array],
+    states: Array,
+    sample_values: Dict[str, Array],
+    sample_weights: Optional[Array] = None,
+    *,
+    policy: Optional[Array] = None,
+) -> Dict[str, Array]:
+    """Average per-shock values into per-state expected residuals by equation name.
+
+    When ``sample_weights`` is ``None``, takes an unweighted mean along axis 0
+    (used by the all-in-one estimator for each independent shock group). For
+    two-stage models (``combine_fn`` set), averages the ``inside_fn`` values
+    first and then applies ``combine_fn``.
+    """
+    if sample_weights is None:
+        expectations = {k: jnp.mean(v, axis=0) for k, v in sample_values.items()}
+    else:
+        expectations = {
+            k: jnp.einsum("sb,sb->b", sample_weights, v)
+            for k, v in sample_values.items()
+        }
+    if model.combine_fn is not None:
+        cur_states = states[:, -1, :] if states.ndim == 3 else states
+        pol = policy_fn(states) if policy is None else policy
+        return model.combine_fn(cur_states, pol, expectations, model.constants)
+    return expectations
+
+
+def expected_residuals(
+    model: ModelSpec,
+    policy_fn: Callable[[Array], Array],
+    states: Array,
+    expectation_type: Optional[str] = None,
+    *,
+    key: Optional[Array] = None,
+    mc_samples: int = 5,
+    shock_scale: float | Array = 1.0,
+    quad_nodes: Optional[Array] = None,
+    quad_weights: Optional[Array] = None,
+    n_quadrature_points: int = 3,
+    target_policy_fn: Optional[Callable[[Array], Array]] = None,
+) -> Dict[str, Array]:
+    """Per-state expected equilibrium residual by equation name.
+
+    Handles every model kind (single-stage, two-stage ``inside_fn``/
+    ``combine_fn``, discrete Markov chain, disaster mixture) under MC,
+    Gauss-Hermite quadrature, monomial cubature or exact discrete integration.
+    Callers inside JIT may pass pre-built ``quad_nodes``/``quad_weights``;
+    direct callers may pass ``expectation_type`` (``'mc'``, ``'quadrature'``/
+    ``'gh'``/``'gauss_hermite'``, ``'monomial'``, ``'discrete'``).
+    """
+    shocks, sample_weights = _integration_shocks_and_weights(
+        model,
+        states,
+        expectation_type=expectation_type,
+        key=key,
+        mc_samples=mc_samples,
+        shock_scale=shock_scale,
+        quad_nodes=quad_nodes,
+        quad_weights=quad_weights,
+        n_quadrature_points=n_quadrature_points,
+    )
+    all_samples = sample_residuals(
+        model, policy_fn, states, shocks, target_policy_fn=target_policy_fn
+    )
+    return average_residuals(
+        model, policy_fn, states, all_samples, sample_weights=sample_weights
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -450,26 +611,10 @@ def compute_loss(
 
     Handles both MLP [batch, n_states] and sequence [batch, H, n_states] inputs
     transparently (dispatched inside compute_residuals via ndim check).
-
-    Args:
-        model: Model specification
-        policy_fn: Policy network (states -> policies) or (history -> policies)
-        states: State batch [batch, n_states] or history windows [batch, H, n_states]
-        key: PRNG key for MC shock sampling (ignored for quadrature)
-        mc_samples: Number of Monte Carlo samples (ignored for quadrature)
-        weights: Per-equation loss weights [n_eq], positional in
-            ``model.equation_names`` (default: uniform)
-        shock_scale: Curriculum scaling for shocks (0→1 ramp)
-        quad_nodes: Quadrature nodes [n_nodes, shock_dim] (None -> use MC)
-        quad_weights: Quadrature weights [n_nodes] (None -> use MC)
-        barrier_weight: Weight for state barrier penalty (0 = off)
-
-    Returns:
-        Tuple of (scalar loss, dict of per-equation losses)
     """
     batch_size = states.shape[0]
     use_quadrature = quad_nodes is not None and quad_weights is not None
-    use_discrete = _has_discrete_chain(model)
+    use_discrete = has_discrete_chain(model)
     if use_discrete and use_quadrature:
         raise ValueError(
             f"model {model.name!r} carries a discrete shock chain, whose "
@@ -477,11 +622,6 @@ def compute_loss(
             "it cannot be integrated with the quadrature nodes passed here."
         )
 
-    # All-in-one (AiO) estimator (Maliar-Maliar-Winant 2021): replaces the
-    # biased (sample mean)^2 aggregation with the product of TWO independent
-    # group means, which is exactly unbiased for (E[r])^2. Only meaningful
-    # under MC: the quadrature/discrete paths weight nodes exactly and have
-    # no stochastic aggregation bias to remove.
     use_aio = loss_choice == "aio"
     if use_aio and (use_quadrature or use_discrete):
         raise ValueError(
@@ -495,15 +635,13 @@ def compute_loss(
             f"independent shock groups, got {mc_samples}."
         )
 
-    # Sample weights are always [n_samples, batch] post-construction so the
-    # discrete branch's per-batch weights and the GH/MC branches' broadcast
-    # weights share the same einsum aggregation downstream.
-    n_aio = 0  # group-1 size when loss_choice='aio' (0 otherwise)
+    def _residual_loss(mean_residual):
+        if loss_choice == "huber":
+            return jnp.mean(huber(mean_residual, huber_delta))
+        return jnp.mean(mean_residual**2)
+
     if use_aio:
-        # Two INDEPENDENT antithetic groups: independence between the groups
-        # is what makes E[rbar_1 * rbar_2] = (E[r])^2 hold exactly. A single
-        # antithetic stream split in half would correlate the halves
-        # (mirrored pairs) and reintroduce bias.
+        # Two INDEPENDENT antithetic groups: E[rbar_1 * rbar_2] = (E[r])^2.
         key1, key2 = jax.random.split(key)
         n2 = mc_samples // 2
         n1 = mc_samples - n2
@@ -518,135 +656,47 @@ def compute_loss(
             ],
             axis=0,
         )
-        n_aio = n1
-        n_samples = shocks.shape[0]
-        sample_weights = jnp.broadcast_to(
-            (jnp.ones(n_samples) / n_samples)[:, None], (n_samples, batch_size)
+        all_samples = sample_residuals(
+            model, policy_fn, states, shocks, target_policy_fn=target_policy_fn
         )
-    elif use_discrete:
-        Π = jnp.asarray(model.transition_matrix)
-        K = Π.shape[0]
-        # Read current z-index per batch element from state (works for both
-        # MLP states [batch, n_states] and history windows [batch, H,
-        # n_states] — for the latter, the policy is evaluated against the
-        # most-recent slice).
-        cur = states[:, -1, :] if states.ndim == 3 else states
-        current_z = cur[:, int(model.z_state_idx)].astype(jnp.int32)  # [batch]
-        # Enumerate next-z values: shocks[k, b] = k for all b. step_fn
-        # treats the integer shock as the next-period categorical index.
-        shocks = jnp.broadcast_to(
-            jnp.arange(K, dtype=jnp.int32)[:, None], (K, batch_size)
-        )
-        # Per-batch weights: weights[k, b] = Π[current_z[b], k]
-        sample_weights = Π[current_z, :].T  # [K, batch]
-    elif use_quadrature:
-        n_nodes = quad_nodes.shape[0]
-        # Broadcast nodes to [n_nodes, batch_size, shock_dim] and apply curriculum
-        shocks = (
-            jnp.broadcast_to(
-                quad_nodes[:, None, :],
-                (n_nodes, batch_size, model.n_shocks),
-            )
-            * shock_scale
-        )
-        # Lift uniform-over-batch weights to [n_nodes, batch] via broadcast.
-        sample_weights = jnp.broadcast_to(quad_weights[:, None], (n_nodes, batch_size))
-    else:
-        shocks = sample_antithetic_shocks(
-            key,
-            mc_samples,
-            batch_size,
-            model.n_shocks,
-            shock_scale,
-        )
-        n_samples = shocks.shape[0]
-        sample_weights = jnp.broadcast_to(
-            (jnp.ones(n_samples) / n_samples)[:, None], (n_samples, batch_size)
-        )
-
-    # Two-stage (expectation-inside-residual) models compute their `inside_fn`
-    # terms per shock; standard models compute the residual directly.
-    _two_stage = model.combine_fn is not None
-    _sample_fn = model.inside_fn if _two_stage else None
-
-    # Compute residuals (or inside terms) for each shock/node
-    def compute_sample_residuals(shock):
-        return compute_residuals(
+        pol = policy_fn(states) if model.combine_fn is not None else None
+        r1 = average_residuals(
             model,
             policy_fn,
             states,
-            shock,
-            target_policy_fn=target_policy_fn,
-            residual_fn=_sample_fn,
+            {k: v[:n1] for k, v in all_samples.items()},
+            policy=pol,
         )
-
-    # vmap over samples/nodes: Dict[str, [n_samples, batch]]
-    all_residuals = jax.vmap(compute_sample_residuals)(shocks)
-
-    def _residual_loss(mean_residual):
-        if loss_choice == "huber":
-            return jnp.mean(huber(mean_residual, huber_delta))
-        return jnp.mean(mean_residual**2)
-
-    # Aggregate per equation. The shared loop traces one op sequence for every
-    # path; a restructure that merely *looks* equivalent can shift the last
-    # bit via different fusion and bifurcate a chaotic run like disaster.
-    if use_aio:
-        # AiO aggregation: per equation, average each independent group
-        # separately and take the batch mean of the PRODUCT of group means.
-        # Unbiased for (E[r])^2; the loss (and per-eq losses) can be
-        # transiently negative -- that is sampling noise around a
-        # non-negative population value, not an error. On the two-stage
-        # path the combine_fn is applied per group BEFORE the product,
-        # which removes the outer squaring bias (the Jensen bias of a
-        # nonlinear combine_fn itself remains O(1/mc_samples), as on the
-        # mse path).
-        if _two_stage:
-            e1 = {k: jnp.mean(v[:n_aio], axis=0) for k, v in all_residuals.items()}
-            e2 = {k: jnp.mean(v[n_aio:], axis=0) for k, v in all_residuals.items()}
-            cur_states = states[:, -1, :] if states.ndim == 3 else states
-            pol = policy_fn(states)
-            r1 = model.combine_fn(cur_states, pol, e1, model.constants)
-            r2 = model.combine_fn(cur_states, pol, e2, model.constants)
-            group_means = {k: (r1[k], r2[k]) for k in r1}
-        else:
-            group_means = {
-                k: (jnp.mean(v[:n_aio], axis=0), jnp.mean(v[n_aio:], axis=0))
-                for k, v in all_residuals.items()
-            }
-
+        r2 = average_residuals(
+            model,
+            policy_fn,
+            states,
+            {k: v[n1:] for k, v in all_samples.items()},
+            policy=pol,
+        )
+        group_means = {k: (r1[k], r2[k]) for k in r1}
         total_loss, eq_losses = _aggregate_equations(
             model, group_means, weights, lambda m: jnp.mean(m[0] * m[1])
         )
-    elif _two_stage:
-        # Average the inside terms -> E[inside], then apply the nonlinear
-        # combine_fn (the expectation lives INSIDE the residual). MC-correct for
-        # e.g. a Fischer-Burmeister constraint on an intertemporal Euler, where
-        # E[fb(.)] != fb(E[.]).
-        expectations = {
-            k: jnp.einsum("sb,sb->b", sample_weights, v)
-            for k, v in all_residuals.items()
-        }
-        cur_states = states[:, -1, :] if states.ndim == 3 else states
-        residuals_by_eq = model.combine_fn(
-            cur_states, policy_fn(states), expectations, model.constants
-        )
-        total_loss, eq_losses = _aggregate_equations(
-            model, residuals_by_eq, weights, _residual_loss
-        )
     else:
-        # Standard (E[residual])^2 path.
-        total_loss, eq_losses = _aggregate_equations(
+        exp_residuals = expected_residuals(
             model,
-            all_residuals,
-            weights,
-            lambda r: _residual_loss(jnp.einsum("sb,sb->b", sample_weights, r)),
+            policy_fn,
+            states,
+            key=key,
+            mc_samples=mc_samples,
+            shock_scale=shock_scale,
+            quad_nodes=quad_nodes,
+            quad_weights=quad_weights,
+            target_policy_fn=target_policy_fn,
+        )
+        total_loss, eq_losses = _aggregate_equations(
+            model, exp_residuals, weights, _residual_loss
         )
 
     # State barrier: penalize next_states outside plausible bounds
     if barrier_weight > 0 and model.state_barrier_fn is not None:
         current_states = states[:, -1, :] if states.ndim == 3 else states
-        # policy_fn needs the full input (history window or plain states)
         policy = policy_fn(states)
         zero_shock = jnp.zeros((batch_size, model.n_shocks))
         next_states = model.step_fn(current_states, policy, zero_shock, model.constants)
@@ -659,8 +709,6 @@ def compute_loss(
     # by per-variable specs on the model rather than hand-written code.
     if model.state_bounds or model.definition_bounds:
         current_states = states[:, -1, :] if states.ndim == 3 else states
-        # Only evaluate policy/definitions if definition bounds are active,
-        # to avoid a needless forward pass when only state bounds are set.
         policy_out = None
         defs_dict = None
         if model.definition_bounds and model.definitions_fn is not None:
@@ -702,13 +750,11 @@ def _compute_bound_penalty(
     ``jnp.mean`` over all axes. The penalty carries the values' precision
     (default float dtype when no bound names a present variable).
     """
-    # Weakly typed zero: adopts the dtype of the first penalised value.
     penalty = jnp.asarray(0.0)
     for name, spec in bounds_spec.items():
         if name not in values:
             continue
         v = values[name]
-        # Promote to array in case a definition returned a python scalar.
         v = jnp.asarray(v)
         if "lower" in spec:
             lo = float(spec["lower"])

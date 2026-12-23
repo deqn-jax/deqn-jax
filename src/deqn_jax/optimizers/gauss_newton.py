@@ -481,13 +481,13 @@ def make_grad_step_gn(
     import optax
 
     from deqn_jax.optimizers._step_common import finalize_step, make_loss_call
-    from deqn_jax.training.loss import compute_residuals, sample_antithetic_shocks
+    from deqn_jax.training.loss import expected_residuals
 
+    del batch_size
     n_eq = len(model.equation_names) if model.equation_names else 1
     log_loss_call = make_loss_call(
         model, mc_samples, quad_nodes, quad_weights, compute_loss_fn
     )
-    use_quadrature = quad_nodes is not None and quad_weights is not None
 
     @jax.jit
     def grad_step(
@@ -500,38 +500,18 @@ def make_grad_step_gn(
         target_fn = state.target_params if use_target_network else None
 
         def residual_fn(params):
-            if use_quadrature:
-                n_nodes = quad_nodes.shape[0]
-                shocks = (
-                    jnp.broadcast_to(
-                        quad_nodes[:, None, :],
-                        (n_nodes, batch_size, model.n_shocks),
-                    )
-                    * shock_scale
-                )
-                sample_weights = quad_weights
-            else:
-                shocks = sample_antithetic_shocks(
-                    loss_key,
-                    mc_samples,
-                    batch_size,
-                    model.n_shocks,
-                    shock_scale,
-                )
-                n_samples = shocks.shape[0]
-                sample_weights = jnp.ones(n_samples) / n_samples
-
-            def sample_residuals(shock):
-                return compute_residuals(
-                    model, params, batch, shock, target_policy_fn=target_fn
-                )
-
-            all_residuals = jax.vmap(sample_residuals)(shocks)
-            per_eq = []
-            for r in all_residuals.values():
-                mean_r = jnp.einsum("s,sb->b", sample_weights, r)
-                per_eq.append(mean_r)
-            return jnp.concatenate(per_eq)
+            exp_res = expected_residuals(
+                model,
+                params,
+                batch,
+                key=loss_key,
+                mc_samples=mc_samples,
+                shock_scale=shock_scale,
+                quad_nodes=quad_nodes,
+                quad_weights=quad_weights,
+                target_policy_fn=target_fn,
+            )
+            return jnp.concatenate(list(exp_res.values()))
 
         # LOG ONLY: the GN update below differentiates residual_fn (the raw
         # residual vector), so anything the configured loss adds on top —

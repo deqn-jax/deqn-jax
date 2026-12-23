@@ -35,7 +35,7 @@ import jax.numpy as jnp
 from jax import Array
 
 from deqn_jax.training.history import current_states, make_constant_history
-from deqn_jax.training.loss import compute_loss
+from deqn_jax.training.loss import compute_loss, expected_residuals
 from deqn_jax.types import ModelSpec
 
 
@@ -322,36 +322,30 @@ def _residual_sobolev_loss(
     oracle and no validity region. Cheap form: forward-mode JVPs along a few
     fixed ergodic-shaped unit directions, on a subsample of the batch.
 
-    v1: Gaussian-quadrature expectations only; single-stage models only
-    (equations_fn is called directly). Gated in _validate_train_config
-    (quadrature) and _resolve_model_for_training (single-stage, no
-    discrete chain).
+    Delegates the expected residual to ``expected_residuals``, so disaster
+    mixtures (when active) are included automatically alongside the quadrature
+    shock nodes. Gated in _validate_train_config (quadrature) and
+    _resolve_model_for_training (single-stage, no discrete chain).
     """
     markov_fn = _make_markov_wrapper(policy_fn, history_len)
+    batched_policy = jax.vmap(markov_fn) if history_len > 1 else policy_fn
     eq_names = list(model.equation_names)
 
     def e_resid(s):
-        p = markov_fn(s)
-
-        def per_node(eps):
-            sb = s[None, :]
-            pb = p[None, :]
-            s_next = model.step_fn(
-                sb, pb, (eps * shock_scale)[None, :], model.constants
-            )
-            p_next = markov_fn(s_next[0])[None, :]
-            r = model.equations_fn(sb, pb, s_next, p_next, model.constants)
-            return jnp.stack(
-                [
-                    jnp.reshape(r[k], ())
-                    if jnp.ndim(r[k]) == 0
-                    else r[k].reshape(-1)[0]
-                    for k in eq_names
-                ]
-            )
-
-        r_nodes = jax.vmap(per_node)(quad_nodes)  # [n_nodes, n_eq]
-        return quad_weights @ r_nodes  # [n_eq]
+        r = expected_residuals(
+            model,
+            batched_policy,
+            s[None, :],
+            shock_scale=shock_scale,
+            quad_nodes=quad_nodes,
+            quad_weights=quad_weights,
+        )
+        return jnp.stack(
+            [
+                jnp.reshape(r[k], ()) if jnp.ndim(r[k]) == 0 else r[k].reshape(-1)[0]
+                for k in eq_names
+            ]
+        )
 
     def dir_deriv(s, v):
         _, jv = jax.jvp(e_resid, (s,), (v,))
