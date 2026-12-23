@@ -7,7 +7,7 @@ from deqn_jax.training.trainer import train_from_config
 
 
 def test_irbc_ewm_smoke_runs():
-    cfg = TrainConfig.from_yaml("configs/irbc_ewm.yaml").with_overrides(
+    cfg = TrainConfig.from_yaml("configs/experiments/irbc_ewm.yaml").with_overrides(
         {"episodes": 20, "log_every": 1, "verbose": False}
     )
     _params, history = train_from_config(cfg)
@@ -17,7 +17,7 @@ def test_irbc_ewm_smoke_runs():
 
 
 def test_irbc_plain_smoke_runs():
-    cfg = TrainConfig.from_yaml("configs/irbc_plain.yaml").with_overrides(
+    cfg = TrainConfig.from_yaml("configs/experiments/irbc_plain.yaml").with_overrides(
         {"episodes": 20, "log_every": 1, "verbose": False}
     )
     _params, history = train_from_config(cfg)
@@ -40,9 +40,9 @@ def test_irbc_composite_coverage_composition_smoke_and_identity():
     cfg_composite = TrainConfig.from_yaml("configs/irbc.yaml").with_overrides(over)
     _p, h_composite = train_from_config(cfg_composite)
 
-    cfg_full = TrainConfig.from_yaml("configs/irbc_ewm_anchor.yaml").with_overrides(
-        over
-    )
+    cfg_full = TrainConfig.from_yaml(
+        "configs/experiments/irbc_ewm_anchor.yaml"
+    ).with_overrides(over)
     # coverage.* subkeys aren't flat-overridable (dict-valued fields);
     # model_copy the nested config for the zero-pool arm instead.
     cfg_zero = cfg_full.model_copy(

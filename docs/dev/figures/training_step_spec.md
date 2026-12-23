@@ -11,14 +11,14 @@ We ship **two artefacts**:
   embedded in `what_is_deqn.md`. Pure four-level nested ladder
   (CYCLE ⊃ {SIM, TRAIN} ⊃ STEP/EPOCH ⊃ BATCH ⊃ action). No file
   paths, no JIT boundary, no variant fan-out — just the method.
-- **High-level (code-level) SVG** — `docs/site/figures/deqn_solver_loop.svg`,
-  embedded in `reading_guide.md`. Setup region + cycle loop + JIT box,
+- **High-level (code-level) SVG** — `docs/dev/figures/deqn_solver_loop.svg`,
+  retained as a research diagram, not embedded in the current site. Setup region + cycle loop + JIT box,
   with file-path annotations on every node so contributors can navigate
   from diagram label to source. This is the single code-level diagram;
   the originally-planned "detailed companion" was dropped after audit
   (the things it would add — mixture branch, composite aux cluster,
   variant fan-out, tensor-shape cascade — are already covered by prose
-  in `composite_loss.md`, `architecture.md §4`, and the optimizer-
+  in `docs/site/training/composite_loss.md`, `architecture.md §4`, and the optimizer-
   family docs).
 
 Both share the same visual language (JetBrains Mono, palette swap

@@ -10,6 +10,8 @@ in any minor version bump.
 
 ## [Unreleased]
 
+- Move experiment arms to `configs/experiments/` and remove duplicate example notebooks; the public notebooks live only in `docs/site/gallery/`.
+
 ### Added
 
 - Checkpoints carry a per-snapshot `.eqx.json` record with their config,
@@ -253,7 +255,7 @@ on the Taylor-rule interest rate, and improved checkpoint tracking.
   determinacy pinning, log-vs-ratio Jensen fix, target net
   `stop_gradient`, SS caching).
 
-- **Training-step diagram spec** (`docs/figures/training_step_spec.md`):
+- **Training-step diagram spec** (`docs/dev/figures/training_step_spec.md`):
   structural description for digitising the hand-drawn training-step
   diagram.
 

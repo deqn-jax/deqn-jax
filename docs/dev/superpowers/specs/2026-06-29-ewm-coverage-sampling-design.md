@@ -56,7 +56,7 @@ the *outcome* of the experiment is reported, not a merge gate.
    (params, opt_state, loss) to the baseline path — exact equality, same PRNG seed (see Testing).
 3. All validators in place and tested (mutual exclusions, empty-pool guard, name check).
 4. Unit + integration tests green; `uv run pytest tests/ -v` passes.
-5. `configs/irbc_plain.yaml` and `configs/irbc_ewm.yaml` checked in; the three-way comparison table
+5. `configs/experiments/irbc_plain.yaml` and `configs/experiments/irbc_ewm.yaml` checked in; the three-way comparison table
    is produced by a reproducible evaluation path.
 
 ### Research finding (reported, NOT an acceptance gate)
@@ -302,11 +302,11 @@ Name-vs-model validation is **not** here (Pydantic has no model handle) — see 
 
 ### 4. Configs — two files, coverage as the only delta
 
-- `configs/irbc_plain.yaml` — **reconstructed historical plain recipe** that fails: `network.type:
+- `configs/experiments/irbc_plain.yaml` — **reconstructed historical plain recipe** that fails: `network.type:
   mlp`, `loss_type: mse`, **no** `composite_loss` block, but **same** `expectation_type:
   gauss_hermite`, `n_quadrature_points: 3`, `batch_size: 128`, `episode_length: 1`,
   `initialize_each_episode: true`, optimizer adam as `irbc.yaml`. Reproduce/re-measure ρ(SS)≈1.23.
-- `configs/irbc_ewm.yaml` — `irbc_plain.yaml` **+** a `coverage:` block (the only delta), e.g.:
+- `configs/experiments/irbc_ewm.yaml` — `irbc_plain.yaml` **+** a `coverage:` block (the only delta), e.g.:
   ```yaml
   coverage:
     enabled: true
@@ -424,13 +424,13 @@ The v1 coverage×composite mutual exclusion was relaxed in 3ed43c7: `make_compos
 when both are enabled (composite ∘ coverage — anchor/jac added once on top; the reverse order
 would multiply-count the state-independent anchor terms across pools). Exact zero-pool identity
 and pool-divergence guards in `tests/test_coverage_smoke.py`. New arm:
-`configs/irbc_ewm_anchor.yaml` = `irbc.yaml` (composite, linear_plus_mlp) + `irbc_ewm.yaml`'s
+`configs/experiments/irbc_ewm_anchor.yaml` = `irbc.yaml` (composite, linear_plus_mlp) + `irbc_ewm.yaml`'s
 coverage block, knobs unchanged.
 
 **RESULT (2026-07-06): 4 arms × 5 seeds, all 20 retrained fresh on identical code (post-KKT-fix,
 post-3ed43c7), DGX host-uv CPU, 4001 episodes, fp32. Evaluation: `scripts/ewm_stress_table.py`
 (held-out pinned grids, 27-node GH). Raw per-seed artifact:
-`docs/superpowers/specs/data/ewm_composition_table_2026_07_06.json`.**
+`docs/dev/superpowers/specs/data/ewm_composition_table_2026_07_06.json`.**
 
 | arm | median rho(SS) | pass rho<1 | median stress max(fb_0,fb_1,arc) | median base total |
 |---|---|---|---|---|

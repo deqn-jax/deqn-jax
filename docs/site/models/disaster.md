@@ -40,7 +40,7 @@ the model setup swaps to the
 and Blanchard-Kahn linearization. This uses a Gourio-style
 locally-flat policy approximation.
 
-Example config: [`configs/disaster_pdis.yaml`](https://github.com/deqn-jax/deqn-jax/blob/master/configs/disaster_pdis.yaml).
+Example config: [`configs/experiments/disaster_pdis.yaml`](https://github.com/deqn-jax/deqn-jax/blob/master/configs/experiments/disaster_pdis.yaml).
 
 ## Training configuration
 

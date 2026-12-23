@@ -174,7 +174,7 @@ The framework computes, per batch element, `E_shock[residual_shock]^2`. "Expecta
 3. **RHS-normalized dimensionless (Simon's form)**: `resid = 1 − u'(c) / (β E[u'(c') (1 + r' − δ)])`.
    Clean at equilibrium. **Not compatible with per-shock averaging**: the per-shock form `1 − u'(c) / (β u'(c'_ω)(1 + r'_ω − δ))` requires `E[1/X] = 1/E[X]`, which is Jensen-false for non-degenerate shocks. The expectation must be computed *inside* the ratio, for example through `inside_fn` / `combine_fn`; simply switching the outer averaging from MC to Gauss-Hermite does not fix it.
 
-**Default to form (1).** Report accuracy post-training with an explicit normalization in a dimensionless table; `evaluate.print_euler_errors` prints the residuals supplied to it without converting their units (see `examples/brock_mirman.ipynb` section 8 for the pattern). If you find yourself reaching for form (3), you are building against an MC framework with a GH-framework mental model — either expose the expectation through `inside_fn` / `combine_fn` or switch back to form (1).
+**Default to form (1).** Report accuracy post-training with an explicit normalization in a dimensionless table; `evaluate.print_euler_errors` prints the residuals supplied to it without converting their units (see `docs/site/gallery/brock_mirman.ipynb` section 8 for the pattern). If you find yourself reaching for form (3), you are building against an MC framework with a GH-framework mental model — either expose the expectation through `inside_fn` / `combine_fn` or switch back to form (1).
 
 The `brock_mirman` subpackage docstring in `equations.py` documents this trap inline; keep a similar note in any new model that has an Euler-like FOC.
 

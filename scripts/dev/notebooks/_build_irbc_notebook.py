@@ -1,15 +1,20 @@
-"""Build ``examples/irbc.ipynb`` from chapter functions.
+"""Build ``docs/site/gallery/irbc.ipynb`` from chapter functions.
 
 Each ``chapter_*`` returns a list of nbformat cells; ``main`` assembles them and
 writes the .ipynb. Re-run after editing, then execute with::
 
     uv run jupyter nbconvert --to notebook --execute \\
-        examples/irbc.ipynb --output examples/irbc.ipynb
+        docs/site/gallery/irbc.ipynb --inplace
 
 The notebook presents the 2-country International RBC with irreversible
 investment (Geneva 2026 course, Day 3): KKT multipliers as *network outputs*,
 international risk sharing under heterogeneous risk aversion, and quadrature
 expectations over a 3-dimensional shock.
+
+The committed gallery notebook is canonical. This builder predates its expanded
+diagnostic panels and corrected claims. Review generated source against the
+gallery before replacement; regeneration discards outputs and must never be
+used to merge old results into the gallery.
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ from typing import Dict, List
 
 import nbformat as nbf
 
-NB_PATH = Path(__file__).parent / "irbc.ipynb"
+NB_PATH = Path(__file__).resolve().parents[3] / "docs/site/gallery/irbc.ipynb"
 
 
 def md(text: str) -> Dict:
@@ -112,7 +117,7 @@ equilibrium-selection discipline the loss alone lacks."""
             """from deqn_jax.config import load_config
 from deqn_jax.training.trainer import train_from_config
 
-config = load_config("../configs/irbc.yaml")
+config = load_config("../../../configs/irbc.yaml")
 config = config.model_copy(update={"verbose": False})
 params, history = train_from_config(config)
 print(f"final loss: {history['loss'][-1]:.3e}")"""

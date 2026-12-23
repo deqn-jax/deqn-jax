@@ -11,7 +11,12 @@ cd "$(dirname "$0")/../.."
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p runs/disaster_cert logs
 
-for cfg in disaster disaster_gated disaster_elbcov disaster_gated_elbcov; do
+# Optional arguments restrict the sweep to named recipes or experiment arms.
+if [ "$#" -eq 0 ]; then
+  set -- disaster disaster_gated disaster_elbcov disaster_gated_elbcov
+fi
+for cfg in "$@"; do
+  config_path="$(uv run python -m deqn_jax.config.paths "$cfg")" || exit 1
   for s in 0 1 2; do
     tag="${cfg}_s${s}"
     if [ -f "runs/disaster_cert/${tag}/checkpoint_best.eqx" ] && \
@@ -20,7 +25,7 @@ for cfg in disaster disaster_gated disaster_elbcov disaster_gated_elbcov; do
       continue
     fi
     echo "=== ${tag} start $(date) ==="
-    uv run deqn-jax train --config "configs/${cfg}.yaml" \
+    uv run deqn-jax train --config "$config_path" \
       --set seed="${s}" \
       --set checkpoint_dir="runs/disaster_cert/${tag}" \
       --set checkpoint_every=1000 \

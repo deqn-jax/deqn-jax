@@ -7,7 +7,7 @@
 #   4. input_scale_mode: ergodic_std — fixes the 68x input scale distortion in tanh
 #   5. ss_reset_mode: ergodic_std    — removes 6-7 sigma multiplicative reset spikes
 #
-# Also differs from configs/disaster_gated_pcgrad_bkpin.yaml in two other respects:
+# Also differs from configs/experiments/disaster_gated_pcgrad_bkpin.yaml in two other respects:
 #   - optimizer.learning_rate: 1e-4 -> 3e-4
 #   - gradient_surgery: pcgrad dropped (reverts to default none; anchor_gate also dropped as anchor_weight=0)
 model: disaster

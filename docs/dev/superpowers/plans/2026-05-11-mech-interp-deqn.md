@@ -8,7 +8,7 @@
 
 **Tech Stack:** JAX + Equinox (existing project stack); `optax` for training; `matplotlib` for figures (already promoted to required dep); `pytest` for tests.
 
-**Spec:** `docs/superpowers/specs/2026-05-11-mech-interp-deqn-design.md`
+**Spec:** `docs/dev/superpowers/specs/2026-05-11-mech-interp-deqn-design.md`
 
 **Convention note:** the spec mentioned `notebooks/` for the deliverable; the actual codebase uses `examples/` (existing notebooks: `examples/brock_mirman.ipynb`, etc.). The plan uses `examples/` to match the existing pattern. The supporting module path (`src/deqn_jax/interp.py`) is unchanged from the spec.
 
@@ -1660,7 +1660,7 @@ All spec sections have at least one task covering them. The `test_branch_decompo
 
 ## Execution Handoff
 
-Plan complete and saved to `docs/superpowers/plans/2026-05-11-mech-interp-deqn.md`. Two execution options:
+Plan complete and saved to `docs/dev/superpowers/plans/2026-05-11-mech-interp-deqn.md`. Two execution options:
 
 1. **Subagent-Driven (recommended)** — I dispatch a fresh subagent per task, review between tasks, fast iteration.
 

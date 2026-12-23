@@ -1,14 +1,19 @@
-"""Build ``examples/bm_labor_constrained.ipynb`` from chapter functions.
+"""Build ``docs/site/gallery/bm_labor_constrained.ipynb`` from chapter functions.
 
 Each ``chapter_*`` returns a list of nbformat cells; ``main`` assembles them and
 writes the .ipynb. Re-run after editing, then execute with::
 
     uv run jupyter nbconvert --to notebook --execute \\
-        examples/bm_labor_constrained.ipynb --output examples/bm_labor_constrained.ipynb
+        docs/site/gallery/bm_labor_constrained.ipynb --inplace
 
 The notebook presents Brock-Mirman with endogenous labor under an upper labor
 cap (Geneva 2026 course, Day 2 Exercise 3): the introductory example for
 encoding occasionally-binding constraints as Fischer-Burmeister residuals.
+
+The committed gallery notebook is canonical. This builder contains additional
+fixed-grid/burn-in diagnostics and predates some gallery corrections. Review
+generated source against the gallery before replacement; regeneration discards
+outputs and must never be used to merge old results into the gallery.
 """
 
 from __future__ import annotations
@@ -18,7 +23,9 @@ from typing import Dict, List
 
 import nbformat as nbf
 
-NB_PATH = Path(__file__).parent / "bm_labor_constrained.ipynb"
+NB_PATH = (
+    Path(__file__).resolve().parents[3] / "docs/site/gallery/bm_labor_constrained.ipynb"
+)
 
 
 def md(text: str) -> Dict:
@@ -119,7 +126,7 @@ ceiling by construction; the FB residual handles the (slack) complementarity."""
             """from deqn_jax.config import load_config
 from deqn_jax.training.trainer import train_from_config
 
-config = load_config("../configs/bm_labor_constrained.yaml")
+config = load_config("../../../configs/bm_labor_constrained.yaml")
 config = config.model_copy(update={"verbose": False})
 params, history = train_from_config(config)
 print(f"final loss: {history['loss'][-1]:.3e}")"""

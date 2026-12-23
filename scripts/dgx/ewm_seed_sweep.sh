@@ -12,7 +12,12 @@ cd "$(dirname "$0")/../.."
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p runs/ewm_sweep logs
 
-for cfg in irbc_plain irbc_ewm irbc irbc_ewm_anchor; do
+# Optional arguments restrict the sweep to named recipes or experiment arms.
+if [ "$#" -eq 0 ]; then
+  set -- irbc_plain irbc_ewm irbc irbc_ewm_anchor
+fi
+for cfg in "$@"; do
+  config_path="$(uv run python -m deqn_jax.config.paths "$cfg")" || exit 1
   for s in 0 1 2 3 4; do
     tag="${cfg}_s${s}"
     if [ -f "runs/ewm_sweep/${tag}/checkpoint_004000.eqx" ]; then
@@ -20,7 +25,7 @@ for cfg in irbc_plain irbc_ewm irbc irbc_ewm_anchor; do
       continue
     fi
     echo "=== ${tag} start $(date) ==="
-    uv run deqn-jax train --config "configs/${cfg}.yaml" \
+    uv run deqn-jax train --config "$config_path" \
       --set seed="${s}" \
       --set checkpoint_dir="runs/ewm_sweep/${tag}" \
       --set checkpoint_every=4000 \

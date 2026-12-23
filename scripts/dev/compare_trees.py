@@ -143,6 +143,8 @@ def _build_case_config(case_name: str, tree_root: Path, moment_dir: Path | None 
         )
 
     if case_name == "disaster_unblocked_bkpin":
+        # This retained top-level recipe belongs to the tree being measured,
+        # not the invoking tree's configs/experiments/ or installed package.
         cfg_path = tree_root / "configs" / "disaster_unblocked_bkpin.yaml"
         cfg = TrainConfig.from_yaml(str(cfg_path))
         return cfg.model_copy(

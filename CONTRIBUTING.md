@@ -58,7 +58,7 @@ src/deqn_jax/
     trainer.py       Outer loop; assemble.py builds the rollout/grad-step cycle
     loss.py  composite_loss.py  episode.py  linearize.py  warm_start.py
   evaluate/          errREE distribution, ergodic moments, stability checks
-configs/             Example YAML configs
+configs/             Model recipes; experiments/ holds named research arms
 tests/               Unit, property and integration tests
 ```
 

@@ -83,12 +83,18 @@ and hardware. All training is config-driven; there is no hand-tuned magic beyond
 `configs/` file.
 
 ```bash
-uv run jupyter nbconvert --to notebook --execute examples/<name>.ipynb \
-    --output <name>.ipynb --ExecutePreprocessor.timeout=3600
+uv run jupyter nbconvert --to notebook --execute docs/site/gallery/<name>.ipynb \
+    --inplace --ExecutePreprocessor.timeout=3600
 ```
 
-Notebook builders live under `examples/`; edit the corresponding builder
-where present, regenerate, then re-execute.
+The public notebooks live only in `docs/site/gallery/`. Notebook builders live
+under `scripts/dev/notebooks/`; edit the corresponding builder where present,
+regenerate, then re-execute. Builders replace notebooks without preserving
+outputs, so review the source diff before replacing an executed gallery notebook.
+
+The historical disaster notebook is not a current result or part of this gallery:
+its stored outputs predate the wage-equation correction. It is retained under
+`docs/dev/disaster/disaster.ipynb` for research provenance.
 
 **In progress** (not yet certified, not yet in the gallery): `aiyagari`
 (continuum of agents), a 56-agent OLG benchmark, Krusell-Smith, and further

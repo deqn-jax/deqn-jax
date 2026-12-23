@@ -22,7 +22,7 @@
 - **No VariableSpec on the loaded model** — resolve `stress_ranges` names via `model.state_names` (a `Tuple[str, ...]`), never `model.variable_spec`.
 - **Commit messages:** clean and descriptive; do NOT include a `Claude-Session:` line (user preference). A `Co-Authored-By:` line is fine.
 - **ruff pre-edit hook** strips unused imports — make sure every import a test adds is referenced in the test body (it will be, since tests use the symbols).
-- Spec: `docs/superpowers/specs/2026-06-29-ewm-coverage-sampling-design.md`.
+- Spec: `docs/dev/superpowers/specs/2026-06-29-ewm-coverage-sampling-design.md`.
 
 ---
 
@@ -960,15 +960,15 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 ### Task 5: irbc configs + integration smoke
 
 **Files:**
-- Create: `configs/irbc_plain.yaml`
-- Create: `configs/irbc_ewm.yaml`
+- Create: `configs/experiments/irbc_plain.yaml`
+- Create: `configs/experiments/irbc_ewm.yaml`
 - Test: `tests/test_coverage_smoke.py`
 
 **Interfaces:**
 - Consumes: the full coverage path (Tasks 1-4); `train_from_config`.
 - Produces: two runnable configs; an end-to-end smoke proving the irbc+quadrature+coverage path runs.
 
-- [ ] **Step 1: Write `configs/irbc_plain.yaml`** (the failing-recipe baseline)
+- [ ] **Step 1: Write `configs/experiments/irbc_plain.yaml`** (the failing-recipe baseline)
 
 ```yaml
 # 2-country IRBC — PLAIN recipe (reconstructed historical baseline).
@@ -1007,7 +1007,7 @@ warm_start: false
 log_every: 200
 ```
 
-- [ ] **Step 2: Write `configs/irbc_ewm.yaml`** (plain + coverage, the only delta)
+- [ ] **Step 2: Write `configs/experiments/irbc_ewm.yaml`** (plain + coverage, the only delta)
 
 ```yaml
 # 2-country IRBC — EWM coverage recipe = irbc_plain.yaml + a coverage block.
@@ -1084,7 +1084,7 @@ from deqn_jax.training.trainer import train_from_config
 
 
 def test_irbc_ewm_smoke_runs():
-    cfg = TrainConfig.from_yaml("configs/irbc_ewm.yaml").with_overrides(
+    cfg = TrainConfig.from_yaml("configs/experiments/irbc_ewm.yaml").with_overrides(
         {"episodes": 20, "log_every": 1, "verbose": False}
     )
     _params, history = train_from_config(cfg)
@@ -1094,7 +1094,7 @@ def test_irbc_ewm_smoke_runs():
 
 
 def test_irbc_plain_smoke_runs():
-    cfg = TrainConfig.from_yaml("configs/irbc_plain.yaml").with_overrides(
+    cfg = TrainConfig.from_yaml("configs/experiments/irbc_plain.yaml").with_overrides(
         {"episodes": 20, "log_every": 1, "verbose": False}
     )
     _params, history = train_from_config(cfg)
@@ -1110,7 +1110,7 @@ Expected: PASS (2 passed). If `with_overrides` doesn't accept `episodes`, build 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add configs/irbc_plain.yaml configs/irbc_ewm.yaml tests/test_coverage_smoke.py
+git add configs/experiments/irbc_plain.yaml configs/experiments/irbc_ewm.yaml tests/test_coverage_smoke.py
 git commit -m "feat(configs): irbc_plain + irbc_ewm coverage configs + smoke
 
 Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
@@ -1127,8 +1127,8 @@ This produces the comparison table; it trains to completion and computes closed-
 1. **Train both arms over 5–10 seeds each** (DGX, host uv or container); the BK-anchor row reuses the known 0.981 figure or one confirmation run:
    ```bash
    for s in 0 1 2 3 4; do
-     uv run deqn-jax train --config configs/irbc_plain.yaml --set seed=$s   # unstable baseline (documented single-seed: 1.23)
-     uv run deqn-jax train --config configs/irbc_ewm.yaml   --set seed=$s   # coverage (the bet)
+     uv run deqn-jax train --config configs/experiments/irbc_plain.yaml --set seed=$s   # unstable baseline (documented single-seed: 1.23)
+     uv run deqn-jax train --config configs/experiments/irbc_ewm.yaml   --set seed=$s   # coverage (the bet)
    done
    uv run deqn-jax train --config configs/irbc.yaml                          # BK-anchor (0.981, known)
    ```

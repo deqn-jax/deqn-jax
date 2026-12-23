@@ -1,14 +1,16 @@
-"""Build ``examples/disaster.ipynb`` from chapter functions.
+"""Build ``docs/dev/disaster/disaster.ipynb`` from chapter functions.
 
 Each ``chapter_*`` returns a list of nbformat cells; ``main`` assembles them
 and writes the .ipynb. Re-run after editing, then execute with::
 
     uv run jupyter nbconvert --to notebook --execute \\
-        examples/disaster.ipynb --output examples/disaster.ipynb \\
+        docs/dev/disaster/disaster.ipynb --inplace \\
         --ExecutePreprocessor.timeout=3600
 
-The flagship example: the CMR-style NK-DSGE with financial frictions, trained
-with the BK-anchored recipe. An experimental research example.
+Historical builder for the pre-wage-correction CMR-style NK-DSGE notebook.
+The committed outputs are from the OLD equations, before the correction
+merged as #27. Do not regenerate over that record or present it as a current
+result; any newly executed research notebook needs a separate destination.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from typing import Dict, List
 
 import nbformat as nbf
 
-NB_PATH = Path(__file__).parent / "disaster.ipynb"
+NB_PATH = Path(__file__).resolve().parents[3] / "docs/dev/disaster/disaster.ipynb"
 
 
 def md(text: str) -> Dict:
@@ -109,7 +111,7 @@ curriculum ramp on shock scale. ~20 minutes on a laptop CPU."""
             """from deqn_jax.config import load_config
 from deqn_jax.training.trainer import train_from_config
 
-config = load_config("../configs/disaster.yaml")
+config = load_config("../../../configs/disaster.yaml")
 config = config.model_copy(update={
     "verbose": False,
     "checkpoint_dir": None, "tensorboard_dir": None,
@@ -369,13 +371,22 @@ outgrows the node budget)."""
 def main() -> None:
     nb = nbf.v4.new_notebook()
     nb.cells = (
-        chapter_intro()
+        [
+            md(
+                "This notebook shows results of the OLD model equations "
+                "(before the wage correction, merged as #27) and must not "
+                "appear as a current result."
+            )
+        ]
+        + chapter_intro()
         + chapter_train()
         + chapter_stability()
         + chapter_accuracy()
         + chapter_irf()
         + chapter_summary()
     )
+    if NB_PATH.exists():
+        raise FileExistsError(f"Refusing to overwrite historical outputs: {NB_PATH}")
     nbf.write(nb, NB_PATH)
     print(f"wrote {NB_PATH} ({len(nb.cells)} cells)")
 

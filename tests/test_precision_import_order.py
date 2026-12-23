@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
-BKPIN_CONFIG = REPO / "configs" / "disaster_gated_pcgrad_bkpin.yaml"
+BKPIN_CONFIG = REPO / "configs" / "experiments" / "disaster_gated_pcgrad_bkpin.yaml"
 
 # Smoke size for the fp64 BK-pinned disaster arm; the warm-up must be shorter
 # than the run for the cosine schedule to be legal.

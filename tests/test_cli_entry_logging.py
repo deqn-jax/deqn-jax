@@ -1,6 +1,6 @@
 """Metric-logging backends on the documented install (plain ``uv sync``).
 
-Every ``configs/disaster*.yaml`` sets ``tensorboard_dir``, so TensorBoard
+The disaster recipes and experiment arms set ``tensorboard_dir``, so TensorBoard
 logging must work without any extra; W&B stays optional and, when absent,
 ``--wandb`` must stop with one line naming the extra, not a traceback.
 """

@@ -1,16 +1,20 @@
-"""Build ``examples/olg_lifecycle.ipynb`` from chapter functions.
+"""Build ``docs/site/gallery/olg_lifecycle.ipynb`` from chapter functions.
 
 Each ``chapter_*`` returns a list of nbformat cells; ``main`` assembles them and
 writes the .ipynb. Re-run after editing, then execute with::
 
     uv run jupyter nbconvert --to notebook --execute \\
-        examples/olg_lifecycle.ipynb --output examples/olg_lifecycle.ipynb
+        docs/site/gallery/olg_lifecycle.ipynb --inplace
 
 The notebook presents the 6-generation life-cycle OLG with borrowing constraints
 (Geneva 2026 course, Day 2 Exercise 4) and reproduces that exercise's diagnostic
 panels on the deqn-jax port -- the model that motivated the two-stage
 expectation-inside-residual loss.
 """
+
+# The committed gallery notebook is canonical. This builder predates its
+# revised diagnostics and finite-MC-bias caveats; review generated source
+# against the gallery before replacement. Never merge old outputs.
 
 from __future__ import annotations
 
@@ -19,7 +23,7 @@ from typing import Dict, List
 
 import nbformat as nbf
 
-NB_PATH = Path(__file__).parent / "olg_lifecycle.ipynb"
+NB_PATH = Path(__file__).resolve().parents[3] / "docs/site/gallery/olg_lifecycle.ipynb"
 
 
 def md(text: str) -> Dict:
@@ -35,7 +39,7 @@ def chapter_intro() -> List[Dict]:
         md(
             r"""# Life-cycle OLG with borrowing constraints — the two-stage-loss model
 
-The fourth `examples/` stop, and the one that motivated a new capability in the
+The life-cycle gallery stop, and the one that motivated a new capability in the
 framework. This is **Day 2, Exercise 4** of the Geneva 2026 *Deep Learning for
 Economics & Finance* course: a 6-generation overlapping-generations economy
 where households live $H = 6$ deterministic periods (one period $\approx$ 10
@@ -134,7 +138,7 @@ model declares `inside_fn` + `combine_fn`. A few thousand episodes converge in
 seconds on CPU."""
         ),
         code(
-            """cfg = TrainConfig.from_yaml("../configs/olg_lifecycle.yaml")
+            """cfg = TrainConfig.from_yaml("../../../configs/olg_lifecycle.yaml")
 params, history = train_from_config(cfg)"""
         ),
     ]
@@ -298,7 +302,7 @@ def chapter_summary() -> List[Dict]:
 - **No special tooling**: plain MLP + sigmoid bounds + the two model hooks; the
   trainer, loss, and `deqn_jax.plots` suite are all stock.
 
-The companion model with a closed-form oracle is `examples/olg_analytic_6.ipynb`
+The companion model with a closed-form oracle is `olg_analytic_6.ipynb`
 (Krueger-Kubler 2004); the constrained-labor sibling is
 `bm_labor_constrained` (Day 2 Ex 3)."""
         ),

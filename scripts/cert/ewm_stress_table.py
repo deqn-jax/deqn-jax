@@ -1,7 +1,7 @@
 """EWM sweep evaluation table: rho(SS) + held-out stress-grid residuals.
 
 The reproducible evaluation path for the EWM coverage experiments
-(docs/superpowers/specs/2026-06-29-ewm-coverage-sampling-design.md,
+(docs/dev/superpowers/specs/2026-06-29-ewm-coverage-sampling-design.md,
 "Stress-region metric"). For every (arm, seed) checkpoint under --runs-dir
 it reports:
 
@@ -112,8 +112,9 @@ def main() -> None:
     )
     ap.add_argument(
         "--stress-config",
-        default="configs/irbc_ewm.yaml",
-        help="YAML whose coverage.stress_ranges defines the held-out stress box",
+        default="configs/experiments/irbc_ewm.yaml",
+        help="YAML whose coverage.stress_ranges defines the held-out stress box "
+        "(default: configs/experiments/irbc_ewm.yaml)",
     )
     ap.add_argument("--n-quadrature-points", type=int, default=3)
     ap.add_argument("--json-out", default=None, help="also dump rows as JSON")

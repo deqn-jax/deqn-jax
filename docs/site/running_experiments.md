@@ -59,6 +59,26 @@ Dot-notation works for any depth: `--set network.hidden_sizes=128,128`, `--set c
 
 ## YAML config patterns
 
+Top-level `configs/*.yaml` are model entry-point recipes (`default.yaml` is the
+default example); `configs/experiments/` contains named comparison arms.
+A recipe or arm is not a certificate. See the
+[config-family map](https://github.com/deqn-jax/deqn-jax/blob/master/configs/README.md)
+for the hypotheses recorded in each family's YAML headers.
+
+Direct training uses the explicit path, for example:
+
+```bash
+uv run deqn-jax train --config configs/experiments/irbc_ewm.yaml
+```
+
+The DGX sweep launchers instead accept bare arm names and use one shared lookup:
+top-level recipe first, then `configs/experiments/`. Check all default container
+arms without starting training:
+
+```bash
+uv run python scripts/dgx/cert_sweep_container.py --dry-run
+```
+
 Minimal YAML for a stochastic model:
 
 ```yaml

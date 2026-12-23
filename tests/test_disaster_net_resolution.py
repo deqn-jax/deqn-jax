@@ -91,7 +91,9 @@ def _network_blocks():
     """Shipped disaster configs grouped by (model, network block): the net
     built depends on nothing else."""
     blocks = {}
-    for path in sorted(glob.glob(os.path.join(REPO, "configs", "disaster*.yaml"))):
+    for path in sorted(
+        glob.glob(os.path.join(REPO, "configs", "**", "disaster*.yaml"), recursive=True)
+    ):
         cfg = yaml.safe_load(open(path))
         key = json.dumps([cfg["model"], cfg.get("network") or {}], sort_keys=True)
         blocks.setdefault(key, []).append(os.path.basename(path))
@@ -99,6 +101,15 @@ def _network_blocks():
 
 
 BLOCKS = _network_blocks()
+
+
+def test_shipped_disaster_config_coverage():
+    # Before the recipe/experiment split this test covered all 28 disaster YAMLs.
+    paths = glob.glob(
+        os.path.join(REPO, "configs", "**", "disaster*.yaml"), recursive=True
+    )
+    assert len(paths) >= 28
+    assert sum(len(configs) for _, configs in BLOCKS) == len(paths)
 
 
 @pytest.mark.parametrize("block, configs", BLOCKS, ids=[c[0] for _, c in BLOCKS])

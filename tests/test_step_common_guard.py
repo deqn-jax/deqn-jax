@@ -100,6 +100,7 @@ def _disaster_composite_pcgrad():
     cfg_path = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         "configs",
+        "experiments",
         "disaster_gated_pcgrad_bkpin.yaml",
     )
     cfg = TrainConfig.from_yaml(cfg_path)
