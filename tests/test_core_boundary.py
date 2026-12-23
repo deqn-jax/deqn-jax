@@ -72,8 +72,10 @@ sys.meta_path.insert(0, _AddonBlocker())
 
 import jax.numpy as jnp
 import deqn_jax
-from deqn_jax.config import NetworkConfig, OptimizerConfig, TrainConfig
-from deqn_jax.training.trainer import train_from_config
+import deqn_jax.api as api
+from deqn_jax.api import NetworkConfig, OptimizerConfig, TrainConfig, train_from_config
+
+assert api.list_networks()
 
 cfg = TrainConfig(
     model="disaster",
@@ -161,9 +163,10 @@ assert leaked == [], f"Addon modules leaked into sys.modules: {{leaked}}"
 
 
 def test_lazy_exports_still_resolve_when_unblocked():
-    """Public re-exports on deqn_jax.optimizers and deqn_jax.networks stay intact."""
+    """Public re-exports on deqn_jax.api, optimizers, and networks stay intact."""
     _run_py(
         """
+import deqn_jax.api as api
 from deqn_jax.optimizers import (
     GaussNewton,
     MAOTransform,
@@ -175,5 +178,7 @@ from deqn_jax.networks import LSTMPolicy, TransformerPolicy
 
 assert "ngd" in list_optimizers() and "shampoo" in list_optimizers()
 assert all(x is not None for x in (GaussNewton, MAOTransform, ngd, shampoo, LSTMPolicy, TransformerPolicy))
+for name in api.__all__:
+    assert getattr(api, name) is not None, f"api.{name} failed to resolve"
 """
     )

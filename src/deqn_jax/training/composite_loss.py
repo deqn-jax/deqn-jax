@@ -190,10 +190,12 @@ def _drift_loss(
 ) -> Array:
     """Penalize finite-horizon zero-shock growth from fixed ergodic-shaped probes.
 
-    Use step_fn's default branch, not the disaster-averaged transition. Distance
-    is scaled by abs(SS)+1e-8; a softplus hinge penalizes per-period log growth
-    above log_target. Gradients traverse every step. Transient growth or a
-    non-fixed SS reference can affect this loss; it is not a stability certificate.
+    Rolls the deterministic (default-branch, non-disaster) closed loop from small
+    SS probes and softplus-hinges average per-period log relative growth above
+    ``log_target``, approximating ``log rho(SS)`` without eigendecomposition and
+    catching non-normal growth Frobenius Jacobian matching misses. Because it uses
+    fixed probes over a finite horizon, transient growth, unprobed directions, or
+    a non-fixed SS reference can move it; it is not a stability certificate.
     """
     markov_fn = _make_markov_wrapper(policy_fn, history_len)
     ss = data.ss_state
@@ -222,12 +224,13 @@ def _residual_sobolev_loss(
     dirs: Array,
     history_len: int = 1,
 ) -> Array:
-    """Mean squared directional derivatives of E[r] on a batch subsample.
+    """Mean squared directional derivatives of ``E[r]`` on a batch subsample.
 
-    Fixed ergodic-shaped unit directions use forward-mode JVPs through policy
-    and dynamics: small residual values alone do not constrain local slopes.
-    expected_residuals includes disaster mixtures. Setup requires quadrature,
-    a single-stage model and no discrete chain.
+    The true policy zeroes ``E[r](s)`` on a neighborhood so its state gradient vanishes
+    too, whereas an impostor can keep residual values small at sampled states with finite
+    slopes. Forward-mode JVPs along fixed ergodic-shaped unit directions chain through
+    policy and dynamics Jacobians, constraining local dynamics without a linearization
+    oracle. Includes disaster mixtures; setup requires quadrature, single-stage, no chain.
     """
     markov_fn = _make_markov_wrapper(policy_fn, history_len)
     batched_policy = jax.vmap(markov_fn) if history_len > 1 else policy_fn

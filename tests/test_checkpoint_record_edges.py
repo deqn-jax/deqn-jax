@@ -282,3 +282,13 @@ def test_training_state_version_refusal_is_option_and_episode_specific():
     check_resume_training_state(cfg, record, "before-switch.eqx")
     with pytest.raises(ValueError, match="shampoo.*training_state_version"):
         check_resume_training_state(cfg, {**record, "episode": 3}, "after-switch.eqx")
+
+
+def test_save_checkpoint_requires_config_argument(tmp_path):
+    from deqn_jax.training.checkpointing import save_best_checkpoint
+
+    _, state, _, _ = make_snapshot(tmp_path)
+    with pytest.raises(TypeError):
+        save_checkpoint(state, str(tmp_path), 1)
+    with pytest.raises(TypeError):
+        save_best_checkpoint(state, str(tmp_path), 1, 0.1)

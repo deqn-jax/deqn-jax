@@ -43,6 +43,8 @@ from deqn_jax.training.loss import (
 from deqn_jax.training.metrics import create_logger
 from deqn_jax.training.reporting import (
     count_params,
+    format_expectations_label,
+    format_warm_start_label,
     log_episode,
     print_episode_progress,
     print_final,
@@ -232,6 +234,15 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
         wandb_config=wandb_config,
     )
 
+    quad_nodes_jax = None
+    quad_weights_jax = None
+    exp_type = check_expectation_matches_model(config.expectation_type, model)
+    n_qp = config.n_quadrature_points
+    quad = build_quadrature(exp_type, model.n_shocks, n_qp)
+    if quad is not None:
+        quad_nodes_jax = jnp.array(quad[0])
+        quad_weights_jax = jnp.array(quad[1])
+
     if config.verbose:
         print_header(
             model_spec=model,
@@ -241,7 +252,7 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
             n_params=count_params(state.params),
             batch_size=config.batch_size,
             mc_samples=config.mc_samples,
-            warm_start=config.warm_start,
+            warm_start=format_warm_start_label(config, model, state.params),
             grad_clip=config.optimizer.grad_clip,
             loss_reweight=config.loss_reweight,
             fp64=fp64,
@@ -252,37 +263,24 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
             if config.network
             else "mlp",
             history_len=get_history_len(state.params),
+            expectations=format_expectations_label(
+                exp_type, model, config.mc_samples, n_qp, quad
+            ),
         )
+        if quad is None and exp_type in QUADRATURE_EXPECTATION_TYPES:
+            if exp_type == "monomial":
+                print("  Quadrature: monomial rule unavailable, falling back to MC")
+            else:
+                n_total = n_qp**model.n_shocks
+                print(
+                    f"  Quadrature: {n_total} nodes exceeds limit, falling back to MC"
+                )
 
     lr_schedule_fn = None
     if has_schedule and not (
         config.switch_optimizer and start_episode >= config.switch_episode
     ):
         lr_schedule_fn = _build_lr_schedule(config.optimizer, total_for_schedule)
-
-    quad_nodes_jax = None
-    quad_weights_jax = None
-    exp_type = check_expectation_matches_model(config.expectation_type, model)
-    if config.verbose and exp_type != config.expectation_type:
-        print(f"  Expectation: {exp_type} (model carries a discrete shock chain)")
-    n_qp = config.n_quadrature_points
-    quad = build_quadrature(exp_type, model.n_shocks, n_qp)
-    if quad is not None:
-        quad_nodes_jax = jnp.array(quad[0])
-        quad_weights_jax = jnp.array(quad[1])
-        if config.verbose:
-            if exp_type == "monomial":
-                print(f"  Quadrature: {quad[0].shape[0]} nodes (degree-3 monomial)")
-            else:
-                print(
-                    f"  Quadrature: {n_qp}^{model.n_shocks} = {quad[0].shape[0]} nodes (Gauss-Hermite)"
-                )
-    elif exp_type in QUADRATURE_EXPECTATION_TYPES and config.verbose:
-        if exp_type == "monomial":
-            print("  Quadrature: monomial rule unavailable, falling back to MC")
-        else:
-            n_total = n_qp**model.n_shocks
-            print(f"  Quadrature: {n_total} nodes exceeds limit, falling back to MC")
 
     history_len = get_history_len(state.params)
 

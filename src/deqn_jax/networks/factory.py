@@ -89,7 +89,13 @@ def build_policy_net(model: ModelSpec, net_key, hidden_sizes, network_config):
         if isinstance(hidden_sizes, int):
             hidden_dim = hidden_sizes
         else:
-            hidden_dim = hidden_sizes[0] if hidden_sizes else 64
+            if len(hidden_sizes) != 1:
+                raise ValueError(
+                    "network.type='transformer' takes a single hidden_sizes entry "
+                    f"(the model width; depth is controlled by n_layers), got "
+                    f"{tuple(hidden_sizes)}"
+                )
+            hidden_dim = hidden_sizes[0]
         policy_net = create_transformer(
             n_states=model.n_states,
             n_policies=model.n_policies,

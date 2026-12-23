@@ -92,7 +92,7 @@ class NetworkConfig(_ConfigBase):
     )
     hidden_sizes: Tuple[int, ...] = Field(
         default=(64, 64),
-        description="Hidden layer widths. E.g. `(64, 64)` = two 64-unit hidden layers. `lstm` stacks one cell per entry, `transformer` uses only the first entry as its model width, `rss_market_clearing_net` requires exactly two.",
+        description="Hidden layer widths. E.g. `(64, 64)` = two 64-unit hidden layers. `lstm` stacks one cell per entry, `transformer` requires a single entry as its model width (depth is `n_layers`), `rss_market_clearing_net` requires exactly two.",
     )
     activation: str = Field(
         default="tanh",
@@ -250,13 +250,6 @@ class NetworkConfig(_ConfigBase):
             raise ValueError(f"num_heads must be > 0, got {self.num_heads}")
         if self.n_layers <= 0:
             raise ValueError(f"n_layers must be > 0, got {self.n_layers}")
-        if self.type == "transformer":
-            hidden_dim = self.hidden_sizes[0]
-            if hidden_dim % self.num_heads != 0:
-                raise ValueError(
-                    f"For transformer, hidden_dim ({hidden_dim}) must be divisible "
-                    f"by num_heads ({self.num_heads})"
-                )
         read = self.FIELDS_READ[self.type]
         for name, field in type(self).model_fields.items():
             default = field.get_default(call_default_factory=True)
@@ -268,6 +261,19 @@ class NetworkConfig(_ConfigBase):
                 f"with type='{self.type}' it would be silently ignored. Remove "
                 f"the field or switch the network type."
             )
+        if self.type == "transformer":
+            if len(self.hidden_sizes) != 1:
+                raise ValueError(
+                    "For transformer, hidden_sizes must have a single entry "
+                    "(the model width; depth is controlled by n_layers), got "
+                    f"{self.hidden_sizes}"
+                )
+            hidden_dim = self.hidden_sizes[0]
+            if hidden_dim % self.num_heads != 0:
+                raise ValueError(
+                    f"For transformer, hidden_dim ({hidden_dim}) must be divisible "
+                    f"by num_heads ({self.num_heads})"
+                )
         if self.type in self.OPTIONS_CLASS:
             self.typed_options()
         return self

@@ -227,18 +227,15 @@ def run(args):
     from pathlib import Path
 
     from deqn_jax.cli._common import enable_fp64
+    from deqn_jax.runtime import fp64_from_overrides
 
     # Resolve precision before loading model arrays; later x64 changes do not recast them.
     folder_yaml = Path(args.model) / "train.yaml" if args.model else None
-    set_fp64 = [
-        o.partition("=")[2].strip().lower()
-        for o in args.overrides or []
-        if o.partition("=")[0].strip() == "fp64"
-    ]
-    if set_fp64 and set_fp64[-1] not in ("true", "1"):
-        enable_fp64(False)  # --set outranks YAML
+    override_fp64 = fp64_from_overrides(args.overrides)
+    if override_fp64 is not None:
+        enable_fp64(override_fp64)  # --set outranks CLI flags and YAML
     else:
-        enable_fp64(args.fp64 or bool(set_fp64), args.config or folder_yaml)
+        enable_fp64(bool(args.fp64), args.config or folder_yaml)
 
     from deqn_jax.models.folder import is_model_folder
 

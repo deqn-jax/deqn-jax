@@ -178,10 +178,10 @@ Library under `src/deqn_jax/`, one line per component; `uv run deqn-jax list` na
 |`runtime.py`|resolve effective precision before constructing runtime arrays|
 |`config/`|Pydantic v2 TrainConfig/nested blocks; `io.py` merges YAML/CLI, `paths.py` locates repository recipes/experiment arms|
 |`models/`|registered models; each: variables, equations, dynamics, steady_state|
-|`networks/`|factory + mlp / lstm / transformer / linear_plus_mlp / rss_net; the disaster network (π_BK + δ, `bk_pin`) is `models/disaster/network.py`|
-|`optimizers/`|registry + standard / pcgrad / mao / lbfgs / gauss_newton (+ ngd, shampoo); `_step_common` shared by the step variants|
-|`training/`|trainer loop; assemble setup/dispatch; validate capability guards; loop_control/reporting/history; cycle, loss/composite_loss/moment_loss, coverage/replay, episode/shocks, linearize/steady_state/warm_start, checkpointing/checkpoint_record, metrics|
-|`evaluate/`|simulate, diagnostics, dynare, irf|
+|`networks/`|factory + mlp / lstm / transformer / linear_plus_mlp (π_BK + δ, `bk_pin`) / rss_net; the disaster subclass is `models/disaster/network.py`|
+|`optimizers/`|registry + standard / pcgrad / mao / lbfgs / gauss_newton / natural_gradient (+ shampoo); `_step_common` shared by the step variants|
+|`training/`|trainer loop; assemble setup/dispatch; validate capability guards; loop_control/reporting/history; cycle, loss/composite_loss/moment_loss/reweighting, coverage/replay, episode/shocks, linearize/steady_state/warm_start, autodiff/lagrangian, checkpointing/checkpoint_record, metrics|
+|`evaluate/`|simulate, diagnostics, dynare/dynare_io, irf, solution, report|
 |`plots/`|figure helpers|
 |`configs/`|top-level model recipes; `experiments/` arms; see `configs/README.md`; `archive/` at either level is ignored|
 |`scripts/`|`cert/` diagnostics, `dgx/` sweeps, `dev/` plots/config reference/module graph and `notebooks/` builders; `local/` is ignored scratch|
@@ -191,7 +191,7 @@ Library under `src/deqn_jax/`, one line per component; `uv run deqn-jax list` na
 ## Code conventions
 - **Meaning lives in the graph, code references it**: rationale, rejected alternatives, integration layout — a node; in code — `(graph @aleph/deqn, node #N)`, for the rejected too ("not cached: #N"). Mechanics — in words on the spot. Having cited, check the node says it; diverged — fix the node. Readers of this public code include people without graph access: keep references to places where *why* is otherwise unrecoverable, and keep the dev docs self-standing.
 - **Docstrings are claims about the code, and they move with it.** A change that removes, renames or alters behaviour updates, in the same commit, every docstring, comment, Pydantic field description and doc page naming it: grep the old name across `src/`, `docs/`, `README.md` before committing. Never repeat a docstring to the maintainer as fact without checking the code. A docstring enumerating a registry points to the CLI command instead, or is guarded by a test (graph #59).
-- Config precedence: `--set` overrides > CLI args > YAML file > defaults (`load_config()` in `config/io.py`; dot-notation reaches every nested block; lists cannot be set from `--set`). A hyperparameter "didn't take" — check the launcher for a `--set` before editing the YAML.
+- Config precedence: `--loss-weights` > `--set` overrides > CLI args > YAML file > defaults (`load_config()` in `config/io.py`; dot-notation reaches every nested block; comma-separated integer lists can be set from `--set`, other lists cannot). A hyperparameter "didn't take" — check the launcher for a `--set` before editing the YAML.
 - Two JIT boundaries per cycle (rollout + grad-step sweep); everything runtime-variable resolves at construction time, before tracing (graph #42).
 - Five optimizer kinds: STANDARD, MAO, LBFGS, GN, NGD (`optimizers/registry.py`). PCGrad is a STANDARD surgery mode, not a kind. `_step_common.step_variant` returns the factory and `StepCapabilities`; `training/assemble.py` binds the step; `training/validate.py::_validate_train_config` rejects unsupported combinations, including switch targets.
 - `aux_` is a logging convention, not the selection rule: reweighting and surgery use explicit `model.equation_names`. PCGrad adds auxiliary gradients unprojected; MAO rejects composite loss.

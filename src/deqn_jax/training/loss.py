@@ -94,9 +94,11 @@ def gauss_hermite_nd(
 def monomial_nd(dim: int) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     """Degree-3 standard-normal cubature: ``±sqrt(dim) * e_i`` with weights ``1/(2*dim)``.
 
-    Returns ``([2*dim, dim], [2*dim])`` or ``None`` if ``dim <= 0``. Integrates
-    constants, odd cubics, and ``I`` covariance exactly (RSS ref used radius
-    ``sqrt(dim/2)``, half-variance).
+    Returns ``([2*dim, dim], [2*dim])`` or ``None`` if ``dim <= 0``; integrates
+    constants, odd cubics, and ``I`` covariance exactly. In the Hermite basis the
+    radius is ``sqrt(dim / 2)`` before the ``sqrt(2)`` conversion to standard-normal
+    coordinates; the RSS reference omitted ``sqrt(2)`` and used ``±sqrt(dim/2) * sigma_i``
+    directly, giving a half-variance operator and only approximate checkpoint parity.
     """
     if dim <= 0:
         return None

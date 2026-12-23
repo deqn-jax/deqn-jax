@@ -27,7 +27,26 @@ def fp64_from_yaml(config_path: Optional[Union[str, Path]]) -> bool:
 
     with path.open() as fh:
         data = yaml.safe_load(fh) or {}
-    return bool(data.get("fp64", False))
+    return data.get("fp64", False) is True
+
+
+def fp64_from_overrides(overrides) -> Optional[bool]:
+    """Read the last ``fp64=<val>`` from ``--set`` overrides using config type inference.
+
+    Returns ``None`` when ``fp64`` is not overridden, ``True`` when the last
+    override parses as boolean ``True`` (every spelling ``_infer_type`` accepts),
+    and ``False`` otherwise so ``--set`` outranks CLI flags and YAML.
+    """
+    from deqn_jax.config.io import _infer_type
+
+    last: Optional[bool] = None
+    for item in overrides or ():
+        if "=" not in item:
+            continue
+        key, val = item.split("=", 1)
+        if key == "fp64":
+            last = _infer_type(val) is True
+    return last
 
 
 def configure_precision(fp64: bool) -> bool:

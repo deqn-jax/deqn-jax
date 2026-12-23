@@ -2,13 +2,15 @@
 
 import re
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple, Union
 
 import equinox as eqx
 import jax
+import jax.numpy as jnp
 import optax
 
 from deqn_jax.training.history import make_constant_history
+from deqn_jax.training.loss import QUADRATURE_EXPECTATION_TYPES
 from deqn_jax.types import ModelSpec, TrainState
 
 
@@ -56,6 +58,49 @@ def _format_time(seconds: float) -> str:
         return f"{seconds / 3600:.1f}h"
 
 
+def format_expectations_label(
+    exp_type: str,
+    model_spec: ModelSpec,
+    mc_samples: int,
+    n_quadrature_points: int,
+    quad: Optional[Tuple[Any, Any]],
+) -> str:
+    """Describe the expectation operator actually active in the training loop."""
+    if exp_type == "discrete":
+        n_states = int(jnp.asarray(model_spec.transition_matrix).shape[0])
+        return f"discrete ({n_states}-state Markov chain)"
+    if quad is not None:
+        n_nodes = quad[0].shape[0]
+        if exp_type == "monomial":
+            return f"monomial ({n_nodes} nodes)"
+        return (
+            f"Gauss-Hermite ({n_quadrature_points}^{model_spec.n_shocks}"
+            f" = {n_nodes} nodes)"
+        )
+    if exp_type in QUADRATURE_EXPECTATION_TYPES:
+        return f"{mc_samples} MC samples (fallback from {exp_type})"
+    if model_spec.n_shocks == 0:
+        return "deterministic (no shocks)"
+    return f"{mc_samples} MC samples"
+
+
+def format_warm_start_label(config, model_spec: ModelSpec, policy_net: Any) -> str:
+    """Describe whether warm start actually ran and with which target."""
+    if not config.warm_start:
+        return "no"
+    if config.resume:
+        return "skipped (resumed)"
+    if hasattr(policy_net, "P"):
+        return "skipped (anchored at linear policy)"
+    if model_spec.steady_state_fn is None:
+        return "skipped (no steady_state_fn)"
+    if config.warm_start_dynare:
+        return "yes (Dynare)"
+    if config.warm_start_linearize:
+        return "yes (linearized)"
+    return "yes (steady state)"
+
+
 def print_header(
     model_spec: ModelSpec,
     optimizer: str,
@@ -64,7 +109,7 @@ def print_header(
     n_params: int,
     batch_size: int,
     mc_samples: int,
-    warm_start: bool,
+    warm_start: Union[bool, str],
     grad_clip: Optional[float],
     loss_reweight: str,
     fp64: bool,
@@ -73,6 +118,7 @@ def print_header(
     lr_min_factor: float = 0.0,
     net_type: str = "mlp",
     history_len: int = 1,
+    expectations: Optional[str] = None,
 ):
     """Print rich training header."""
     eq_names = list(model_spec.equation_names or [])
@@ -80,7 +126,10 @@ def print_header(
         eq_names = ["(auto-discovered)"]
 
     precision = "float64" if fp64 else "float32"
-    ws_str = "yes" if warm_start else "no"
+    ws_str = (
+        warm_start if isinstance(warm_start, str) else ("yes" if warm_start else "no")
+    )
+    exp_str = expectations if expectations is not None else f"{mc_samples} MC samples"
     clip_str = str(grad_clip) if grad_clip else "none"
     reweight_str = loss_reweight if loss_reweight != "none" else "none"
 
@@ -104,7 +153,7 @@ def print_header(
     print(f"  Network:         {net_str}")
     print(f"  Parameters:      {n_params:,}")
     print(f"  Batch size:      {batch_size}")
-    print(f"  Expectations:    {mc_samples} MC samples")
+    print(f"  Expectations:    {exp_str}")
     print(f"  Warm start:      {ws_str}")
     if grad_clip:
         print(f"  Grad clip:       {clip_str}")

@@ -4,8 +4,9 @@ from math import isfinite
 from typing import Tuple
 
 from deqn_jax.optimizers._step_common import step_variant
-from deqn_jax.optimizers.registry import OptimizerKind, create_optimizer
+from deqn_jax.optimizers.registry import create_optimizer
 from deqn_jax.training.loss import QUADRATURE_EXPECTATION_TYPES
+from deqn_jax.training.shocks import has_discrete_chain
 from deqn_jax.types import ModelSpec
 
 
@@ -46,13 +47,6 @@ def _validate_optimizer_options(config, opt_cfg, field: str) -> None:
     who = f"{field} '{opt_cfg.name}' ({kind.value} step)"
     surgery = " + gradient_surgery='pcgrad'" if pcgrad else ""
     hint = "`deqn-jax optimizers` lists each optimizer with its kind"
-
-    if pcgrad and kind != OptimizerKind.STANDARD:
-        raise ValueError(
-            f"gradient_surgery='pcgrad' has no effect with {who}: PCGrad is "
-            "only wired for the STANDARD grad-step variant. "
-            f"Use a STANDARD optimizer ({hint}) or set gradient_surgery='none'."
-        )
 
     _, caps = step_variant(kind, config.gradient_surgery)
 
@@ -196,6 +190,17 @@ def _validate_train_config(config) -> None:
                 "on. Disable one."
             )
 
+    if config.sorted_within_batch and (
+        config.network.history_len > 1 or config.network.type in ("lstm", "transformer")
+    ):
+        raise ValueError(
+            "sorted_within_batch=True is not supported with sequence networks "
+            f"(network.type={config.network.type!r}, history_len="
+            f"{config.network.history_len}): sequence training builds "
+            "[batch, H, n_states] history windows instead of flat trajectory "
+            "slices. Set sorted_within_batch=False or use a non-sequence network."
+        )
+
     if config.ss_reset_mode == "ergodic_std":
         if config.initialize_each_episode:
             raise ValueError(
@@ -251,6 +256,13 @@ def _resolve_model_for_training(config) -> Tuple[ModelSpec, int]:
             f"Increase episode_length or sim_batch, or decrease batch_size."
         )
 
+    if config.shock_mask is not None and has_discrete_chain(model):
+        raise ValueError(
+            f"shock_mask is not supported on discrete-chain model '{model.name}': "
+            "categorical draws from transition_matrix and exact chain enumeration "
+            "do not use shock_mask. Remove shock_mask."
+        )
+
     if config.shock_mask is not None and len(config.shock_mask) != model.n_shocks:
         raise ValueError(
             f"shock_mask length ({len(config.shock_mask)}) must equal the "
@@ -283,6 +295,18 @@ def _resolve_model_for_training(config) -> Tuple[ModelSpec, int]:
 
     model = calibrate_model(model, config)
 
+    if config.barrier_weight > 0 and model.state_barrier_fn is None:
+        raise ValueError(
+            f"barrier_weight={config.barrier_weight} has no effect on model "
+            f"'{model.name}': the model does not define state_barrier_fn. "
+            "Set barrier_weight=0 or use a model with a state_barrier_fn hook."
+        )
+    if config.loss_choice == "aio" and has_discrete_chain(model):
+        raise ValueError(
+            f"loss_choice='aio' does not support discrete-chain model '{model.name}': "
+            "discrete expectations are exact enumeration and have no Monte Carlo "
+            "bias to remove. Use loss_choice='mse'."
+        )
     if config.loss_choice == "aio" and model.n_shocks > 0 and config.mc_samples < 2:
         raise ValueError(
             "loss_choice='aio' needs mc_samples >= 2 for Gaussian shock groups; "

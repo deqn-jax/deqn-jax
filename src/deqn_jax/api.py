@@ -5,6 +5,8 @@ Import from this module; underlying implementation modules may change.
 
 from __future__ import annotations
 
+import importlib
+
 from deqn_jax.config import (
     CompositeLossConfig,
     MomentMatchingConfig,
@@ -34,15 +36,7 @@ from deqn_jax.evaluate.solution import (
     print_solution_check,
 )
 from deqn_jax.models import list_models, load_model, register_model
-from deqn_jax.networks import (
-    MLP,
-    LSTMPolicy,
-    TransformerPolicy,
-    create_linear_plus_mlp,
-    create_lstm,
-    create_mlp,
-    create_transformer,
-)
+from deqn_jax.networks import MLP, create_linear_plus_mlp, create_mlp
 from deqn_jax.networks.linear_plus_mlp import LinearPlusMLP
 from deqn_jax.optimizers.registry import list_optimizers
 from deqn_jax.training.assemble import create_train_state, make_train_step
@@ -62,6 +56,25 @@ from deqn_jax.types import (
     TrainState,
     make_reweight_state,
 )
+
+_LAZY_NETWORK_EXPORTS = {
+    "LSTMPolicy": "lstm",
+    "create_lstm": "lstm",
+    "TransformerPolicy": "transformer",
+    "create_transformer": "transformer",
+}
+
+
+def __getattr__(name: str):
+    mod_name = _LAZY_NETWORK_EXPORTS.get(name)
+    if mod_name is not None:
+        mod = importlib.import_module(f"deqn_jax.networks.{mod_name}")
+        return getattr(mod, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
 
 
 def list_networks() -> list[str]:
@@ -113,11 +126,8 @@ __all__ = [
     "save_irf_csv",
     "print_irf_summary",
     "MLP",
-    "LSTMPolicy",
-    "TransformerPolicy",
     "LinearPlusMLP",
     "create_mlp",
-    "create_lstm",
-    "create_transformer",
     "create_linear_plus_mlp",
+    *_LAZY_NETWORK_EXPORTS,
 ]

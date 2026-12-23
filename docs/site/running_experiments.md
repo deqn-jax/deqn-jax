@@ -50,10 +50,10 @@ uv run deqn-jax init-config          # generate a default YAML
 ### Override precedence
 
 ```
---set overrides  >  CLI flags  >  YAML file  >  Pydantic defaults
+--loss-weights  >  --set overrides  >  CLI flags  >  YAML file  >  Pydantic defaults
 ```
 
-Dot-notation works for any depth: `--set network.hidden_sizes=128,128`, `--set composite_loss.anchor_weight=0.01`, etc. Repeat `--set` as many times as needed.
+`--loss-weights` is applied after merging, so it outranks `--set`. Dot-notation works for any depth: `--set network.hidden_sizes=128,128`, `--set composite_loss.anchor_weight=0.01`, etc. Repeat `--set` as many times as needed.
 
 ---
 
@@ -143,8 +143,7 @@ lives in `src/deqn_jax/training/composite_loss.py`.
 warm_start: true
 ```
 
-Runs an L-BFGS pre-fit of the network to the deterministic steady-state policy before gradient-based training starts. The default helper allows up to 100 L-BFGS iterations; the main training loop
-then uses the fitted policy. Residual architectures skip this extra fit.
+Runs a pre-fit of the network to the model's own steady-state policy (the risky steady state when configured, e.g. `disaster` with `use_risky_steady_state: true` and `p_disaster > 0`) before gradient-based training starts. Constant-SS and `warm_start_linearize` fits use up to 100 L-BFGS iterations; `warm_start_dynare` fits the Dynare first-order policy with Adam. Residual architectures skip this extra fit.
 
 **When to use it:**
 - Models with a non-trivial `steady_state_fn` where a cold random init wastes the first few hundred gradient steps drifting toward the fixed point.
@@ -154,7 +153,7 @@ then uses the fitted policy. Residual architectures skip this extra fit.
 - Debugging a freshly ported model — warm start can mask a bug by starting the network at a hand-computed steady state regardless of whether the Euler equation is correct.
 - Small/closed-form models where the rect is tiny and the cold init is cheap.
 
-Implementation lives in `src/deqn_jax/training/warm_start.py` — it is a thin wrapper around `optax.lbfgs` with a flat-parameter loop.
+Implementation lives in `src/deqn_jax/training/warm_start.py` — L-BFGS (`optax.lbfgs` on flattened parameters) for steady-state / linearized targets, and Adam (`optax.adam`) for Dynare warm starts.
 
 ---
 

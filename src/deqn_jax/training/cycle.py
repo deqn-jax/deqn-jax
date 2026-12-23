@@ -153,6 +153,13 @@ def make_cycle_step(
             "Replay buffer for sequence networks (history_len > 1) is a v2 "
             "follow-up. v1 supports MLP only."
         )
+    if sorted_within_batch and history_len > 1:
+        raise ValueError(
+            "sorted_within_batch=True is not supported for sequence networks "
+            "(history_len > 1): sequence training operates on [batch, H, n_states] "
+            "history windows rather than flat trajectory slices. Disable "
+            "sorted_within_batch or use a non-sequence network."
+        )
 
     def cycle_step(
         state: TrainState,

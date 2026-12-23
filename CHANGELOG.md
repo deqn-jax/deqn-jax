@@ -10,8 +10,6 @@ in any minor version bump.
 
 ## [Unreleased]
 
-- Move experiment arms to `configs/experiments/` and remove duplicate example notebooks; the public notebooks live only in `docs/site/gallery/`.
-
 ### Added
 
 - Checkpoints carry a per-snapshot `.eqx.json` record with their config,
@@ -65,13 +63,23 @@ in any minor version bump.
   four `optimizer.lr_reduce_*` fields, the one-shot AIO and anchor diagnostics
   and the second-order sweep. The last commit carrying them is tagged
   `pre-prune-2026-09-15`.
+- `deqn_jax.training.state_init` (split into `deqn_jax.training.validate` and
+  `deqn_jax.training.assemble`) and `deqn_jax.optimizers.ngd` (replaced by
+  `deqn_jax.optimizers.natural_gradient`; the former RMSProp-like update is
+  registered as `rmsprop`).
 
 ### Changed
 
+- Move experiment arms to `configs/experiments/` and remove duplicate example
+  notebooks; the public notebooks live only in `docs/site/gallery/`.
+- `save_checkpoint` and `save_best_checkpoint` now require `config` as an
+  argument (removing the `config=None` default that always raised) so every
+  saved snapshot writes its `.eqx.json` record.
 - `ngd` is now a natural gradient in the metric of the policy, for any scalar
   loss, with relative damping and an optional `policy_radius`; the former
-  RMSProp-like update is registered as `rmsprop`. A run saved with the old `ngd`
-  cannot be resumed; its policy still loads.
+  RMSProp-like update is registered as `rmsprop`. Setup refuses `ngd` with
+  `gradient_surgery: pcgrad` and `loss_reweight: lr_annealing`. A run saved
+  with the old `ngd` cannot be resumed; its policy still loads.
 - First-order optimizers and adaptive loss reweighting:
   - PCGrad (`gradient_surgery: pcgrad`) removes the `+1e-8` denominator bias
     with an exact zero-norm mask, averages projected gradients across equations
@@ -91,7 +99,10 @@ in any minor version bump.
   - `loss_reweight: lr_annealing` implements gradient-based balancing (Wang,
     Teng & Perdikaris, 2021) over per-equation mean absolute gradients on
     STANDARD optimizers and is rejected at setup for step variants without
-    per-equation gradients (such as `lbfgs`).
+    per-equation gradients (including `lbfgs`, `ngd`, `mao`, `gn`, and
+    `pcgrad`). Resuming a run saved with the old `lr_annealing` is refused
+    because `ReweightState.running_ema` now stores weights rather than loss
+    EMAs (`training_state_version`); its policy still loads.
 - Resume rejects changes to the saved policy/training state by field name;
   run length, optimizer and output/logging settings may change. Calibration
   overrides reject constant names the model does not declare.
@@ -114,15 +125,24 @@ in any minor version bump.
 - `tensorboardX` is a core dependency (the `logging` extra is gone): configs
   that set `tensorboard_dir` run on a plain `uv sync`.
 - Setup rejects, instead of silently ignoring: bound penalties under PCGrad,
-  MAO and Gauss–Newton; a linearized or Dynare warm start on a sequence
-  network; an LR warm-up at least as long as the run; an expectation type the
-  model's shock process contradicts; a disaster-network prior whose state or
-  constant is missing.
+  MAO and Gauss–Newton; `gradient_surgery: pcgrad` on non-STANDARD step
+  variants (enforced in `step_variant`, so direct `make_train_step` calls
+  refuse it too); `loss_choice: aio` and `shock_mask` on discrete-chain
+  models; `barrier_weight > 0` on models without `state_barrier_fn`;
+  `switch_episode` / `switch_lr` without `switch_optimizer`;
+  `sorted_within_batch` on sequence networks; extra `hidden_sizes` entries
+  after the first on `transformer`; a linearized or Dynare warm start on a
+  sequence network; an LR warm-up at least as long as the run; an expectation
+  type the model's shock process contradicts; a disaster-network prior whose
+  state or constant is missing.
 - The disaster-only network settings (`kf_names`, `use_zlb_feature`,
   `zlb_feature_kind`) left `NetworkConfig` for `network.options`, a block owned
   by the disaster model (`DisasterNetOptions`). `network.bk_pin` stays a general
   setting and now also works with `linear_plus_mlp`: it fixes the policy's level
-  and slope at the steady state to the linear solution. `DisasterPolicyNet` is now
+  and slope at the steady state to the linear solution. If you followed `master`
+  and wrote `network.options.bk_pin` (or `--set network.options.bk_pin=true`),
+  move it up to `network.bk_pin` (`--set network.bk_pin=true`);
+  `DisasterNetOptions` no longer accepts `bk_pin`. `DisasterPolicyNet` is now
   a subclass of `LinearPlusMLP` instead of a copy of it, and `LinearPlusMLP`
   keeps its linearization anchors outside the parameter tree as well, so
   `linear_plus_mlp` checkpoints saved before this change do not load.

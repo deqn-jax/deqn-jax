@@ -77,9 +77,11 @@ def solve_omega_bar(
 ) -> Array:
     """Solve bank participation ``h(w) = Gamma(w) - mu_mon*G(w) = target`` via projected Newton.
 
-    ``target = (L_lag - 1) / (L_lag * R_k / R_lag)``. Clips ``w`` to
-    ``[0.01, 3.0]`` each iteration (keeping ``log(w)`` defined) in a fixed-count
-    ``lax.scan`` so autodiff differentiates through the steps.
+    Here ``target = (L_lag - 1) / (L_lag * R_k / R_lag)`` and
+    ``h'(w) = (1 - F(w)) - mu_mon * G'(w)`` (well-conditioned near SS: ``h'(0.488) ≈ 0.98``).
+    Unprojected Newton steps can overshoot into ``w <= 0`` during early training, making
+    ``log(w)`` inside ``F_omega``/``G_omega`` NaN; clipping to ``[0.01, 3.0]`` each step
+    keeps iterates feasible inside the fixed-count ``lax.scan`` so autodiff stays finite.
     """
     omega = jnp.full_like(target, init)
 
@@ -219,8 +221,10 @@ def anchor_gate(
 ) -> Array:
     """ELB anchor gate: ``sigmoid(400 * (R_taylor - R_lb - 0.005))``, 0 where non-finite.
 
-    Down-weights BK anchor points near/below the rate floor where the linear
-    rule misses the ELB kink; evaluated once at trainer setup.
+    Down-weights BK anchor points near or below the rate floor where the linear
+    rule misses the ELB kink; evaluated once at trainer setup. At the deterministic
+    SS (``R_taylor - R_lb ≈ 0.0116``) the weight is ``≈ 0.934``; at the floor
+    (``R_taylor = R_lb``) it is ``sigmoid(-2) ≈ 0.119``, decaying toward ``0`` below.
     """
     defs = definitions(anchor_points, anchor_lin_policy, constants)
     r_gap = defs["R_taylor"] - constants.get("R_lb", 1.0) - 0.005

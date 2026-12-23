@@ -84,7 +84,7 @@ class TrainConfig(_ConfigBase):
 
     loss_choice: str = Field(
         default="mse",
-        description="Residual aggregation: `mse` (square the shock-mean residual), `huber` (Huber of the shock-mean; caps gradient at ±huber_delta when rare pathological states dominate), or `aio` (all-in-one, Maliar-Maliar-Winant 2021: product of two independent shock-group means -- unbiased for (E[r])² on single-stage models, removing the Var(r̄)/N bias of `mse` under MC; two-stage models with combine_fn are rejected because linearity in the expectation is not declared. Requires expectation_type='mc'; Gaussian shocks require mc_samples>=2. Without Gaussian shocks, one sample suffices for the exact residual/disaster expectation. Per-eq losses can be transiently negative, so prefer loss_reweight='none').",
+        description="Residual aggregation: `mse` (square the shock-mean residual), `huber` (Huber of the shock-mean; caps gradient at ±huber_delta when rare pathological states dominate), or `aio` (all-in-one, Maliar-Maliar-Winant 2021: product of two independent shock-group means -- unbiased for (E[r])² on single-stage models, removing the Var(r̄)/N bias of `mse` under MC; two-stage models with combine_fn and discrete-chain models are rejected. Requires expectation_type='mc'; Gaussian shocks require mc_samples>=2. Without Gaussian shocks, one sample suffices for the exact residual/disaster expectation. Per-eq losses can be transiently negative, so prefer loss_reweight='none').",
     )
     huber_delta: float = Field(
         default=1.0,
@@ -163,11 +163,11 @@ class TrainConfig(_ConfigBase):
     )
     switch_episode: Optional[int] = Field(
         default=None,
-        description="Episode at which to activate `switch_optimizer` and `switch_lr`.",
+        description="Episode at which to activate `switch_optimizer` and `switch_lr`. Rejected when `switch_optimizer` is None.",
     )
     switch_lr: Optional[float] = Field(
         default=None,
-        description="Learning rate for the switched optimizer. None = keep the original optimizer's LR.",
+        description="Learning rate for the switched optimizer. None = keep the original optimizer's LR. Rejected when `switch_optimizer` is None.",
     )
 
     early_stop_patience: Optional[int] = Field(
@@ -239,14 +239,15 @@ class TrainConfig(_ConfigBase):
 
     barrier_weight: float = Field(
         default=0.0,
-        description="Legacy state-barrier penalty weight. 0 disables. Applies only to models that define `state_barrier_fn`, and only under `loss_type='mse'` (rejected with `composite`). Prefer `definition_bounds` on the ModelSpec for new models.",
+        description="Legacy state-barrier penalty weight. 0 disables. Applies only to models that define `state_barrier_fn`, and only under `loss_type='mse'` (rejected on models without `state_barrier_fn` and with `composite`). Prefer `definition_bounds` on the ModelSpec for new models.",
     )
     shock_mask: Optional[List[float]] = Field(
         default=None,
         description=(
             "Per-dimension multiplicative mask over shocks (length must equal "
             "`model.n_shocks`). Values in [0, 1]; 0 zeroes that shock entirely. "
-            "Applied to BOTH the residual expectation and the rollout state path."
+            "Applied to BOTH the residual expectation and the rollout state path. "
+            "Rejected on discrete-chain models."
         ),
     )
 
@@ -309,7 +310,7 @@ class TrainConfig(_ConfigBase):
             "contiguous slice of the trajectory-major data (RL-style), which "
             "can span several trajectories when `episode_length` is not a multiple of "
             "`batch_size`; batch order shuffled, intra-batch order preserved. "
-            "MLP-only."
+            "Rejected for sequence networks and with `replay_buffer.enabled`."
         ),
     )
 
@@ -544,6 +545,13 @@ class TrainConfig(_ConfigBase):
         if self.switch_optimizer is not None and self.switch_episode is None:
             raise ValueError(
                 "switch_episode must be set when switch_optimizer is specified"
+            )
+        if self.switch_optimizer is None and (
+            self.switch_episode is not None or self.switch_lr is not None
+        ):
+            raise ValueError(
+                "switch_episode and switch_lr require switch_optimizer to be set "
+                "(without switch_optimizer they have no effect)"
             )
         if self.checkpoint_every is not None and self.checkpoint_every <= 0:
             raise ValueError(

@@ -25,7 +25,7 @@ FEATURES = {
     "reweight_relobralo": {"loss_reweight": "relobralo"},
     "weights": {"model": "bm_labor", "loss_weights": [1.0, 2.0]},
     "huber": {"loss_choice": "huber"},
-    "barrier": {"barrier_weight": 1.0},
+    "barrier": {"model": "disaster", "barrier_weight": 1.0},
     "coverage": {"coverage": {"enabled": True, "stress_ranges": {"z": [-0.1, -0.05]}}},
     # model-dependent: olg_lifecycle declares combine_fn (two-stage)
     "two_stage": {"model": "olg_lifecycle"},

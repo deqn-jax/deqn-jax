@@ -268,3 +268,96 @@ r_sticky = resolve_runtime(fp64=False)
 assert r_sticky.fp64 is True and r_sticky.dtype == jnp.float64
 """
     )
+
+
+def test_cli_train_set_fp64_yes_enables_x64_before_folder_model_import(tmp_path: Path):
+    folder = tmp_path / "fp64_set_yes_model"
+    folder.mkdir()
+    (folder / "train.yaml").write_text(
+        "fp64: false\nepisodes: 1\nbatch_size: 4\nepisode_length: 2\n"
+        "mc_samples: 1\nverbose: false\n"
+        "network:\n  type: mlp\n  hidden_sizes: [8]\n"
+    )
+    (folder / "model.py").write_text(
+        '''"""Temp folder model that asserts x64 is enabled at import time."""
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from deqn_jax.api import ModelSpec
+
+assert jax.config.read("jax_enable_x64") is True, (
+    "x64 must be enabled before importing model.py"
+)
+
+
+def _eq(state, policy, next_state, next_policy, c):
+    s_star = c["alpha"] * c["beta"]
+    return {"euler": policy[:, 0] - s_star}
+
+
+def _step(state, policy, shock, c):
+    y = state[:, 0] ** c["alpha"]
+    return (policy[:, 0] * y)[:, None]
+
+
+def _ss(c):
+    s = c["alpha"] * c["beta"]
+    k = s ** (1.0 / (1.0 - c["alpha"]))
+    return jnp.array([k]), jnp.array([s])
+
+
+def _init(key, batch_size, c):
+    k_ss = _ss(c)[0][0]
+    return k_ss * jax.random.uniform(key, (batch_size, 1), minval=0.8, maxval=1.2)
+
+
+MODEL = ModelSpec(
+    name="fp64_set_yes_model",
+    n_states=1,
+    n_policies=1,
+    n_shocks=0,
+    state_names=("k",),
+    policy_names=("s",),
+    equation_names=("euler",),
+    constants={"alpha": 0.36, "beta": 0.96},
+    equations_fn=_eq,
+    step_fn=_step,
+    steady_state_fn=_ss,
+    init_state_fn=_init,
+    policy_lower=np.array([0.0], dtype=np.float64),
+    policy_upper=np.array([1.0], dtype=np.float64),
+)
+'''
+    )
+
+    for spelling in ("yes", "YES", "True", "true"):
+        _run_py(
+            f"""
+import sys
+import jax
+from deqn_jax.cli import main
+
+assert jax.config.read("jax_enable_x64") is False
+sys.argv = ["deqn-jax", "train", {str(folder)!r}, "--set", "fp64={spelling}", "-n", "1", "-q"]
+main()
+assert jax.config.read("jax_enable_x64") is True
+""",
+            extra_env={"JAX_ENABLE_X64": "0"},
+        )
+
+    _run_py(
+        """
+from deqn_jax.runtime import fp64_from_overrides
+
+assert fp64_from_overrides(None) is None
+assert fp64_from_overrides(["episodes=10"]) is None
+assert fp64_from_overrides(["fp64=yes"]) is True
+assert fp64_from_overrides(["fp64=YES"]) is True
+assert fp64_from_overrides(["fp64=true"]) is True
+assert fp64_from_overrides(["fp64=True"]) is True
+assert fp64_from_overrides(["fp64=true", "fp64=no"]) is False
+assert fp64_from_overrides(["fp64=false", "fp64=yes"]) is True
+"""
+    )

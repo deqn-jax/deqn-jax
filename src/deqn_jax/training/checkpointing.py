@@ -73,7 +73,7 @@ def save_checkpoint(
     state: TrainState,
     checkpoint_dir: str,
     episode: int,
-    config=None,
+    config: Any,
     *,
     model=None,
 ) -> None:
@@ -88,7 +88,7 @@ def save_best_checkpoint(
     checkpoint_dir: str,
     episode: int,
     loss: float,
-    config=None,
+    config: Any,
     *,
     model=None,
 ) -> None:

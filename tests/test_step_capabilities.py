@@ -124,3 +124,45 @@ def test_step_variant_declares_all_variants():
         factory, caps = step_variant(kind, surgery)
         assert callable(factory)
         assert isinstance(caps, StepCapabilities)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param("GN", id="gn"),
+        pytest.param("MAO", id="mao"),
+        pytest.param("LBFGS", id="lbfgs"),
+        pytest.param("NGD", id="ngd"),
+    ],
+)
+def test_step_variant_and_make_train_step_refuse_pcgrad_on_non_standard(kind):
+    import optax
+
+    from deqn_jax.models import load_model
+    from deqn_jax.optimizers._step_common import step_variant
+    from deqn_jax.optimizers.registry import OptimizerKind
+    from deqn_jax.training.assemble import make_train_step
+
+    opt_kind = getattr(OptimizerKind, kind)
+    with pytest.raises(ValueError, match="pcgrad"):
+        step_variant(opt_kind, "pcgrad")
+
+    model = load_model("brock_mirman")
+    with pytest.raises(ValueError, match="pcgrad"):
+        make_train_step(
+            model,
+            optax.adam(1e-3),
+            episode_length=2,
+            mc_samples=1,
+            batch_size=4,
+            kind=opt_kind,
+            gradient_surgery="pcgrad",
+        )
+
+
+def test_step_variant_refuses_unknown_gradient_surgery():
+    from deqn_jax.optimizers._step_common import step_variant
+    from deqn_jax.optimizers.registry import OptimizerKind
+
+    with pytest.raises(ValueError, match="gradient_surgery"):
+        step_variant(OptimizerKind.STANDARD, "bogus")

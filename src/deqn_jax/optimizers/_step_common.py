@@ -48,7 +48,18 @@ def step_variant(
     kind: OptimizerKind, gradient_surgery: str = "none"
 ) -> Tuple[Callable, StepCapabilities]:
     """Return ``(make_grad_step, StepCapabilities)`` for ``(kind, gradient_surgery)``."""
-    if gradient_surgery == "pcgrad" and kind == OptimizerKind.STANDARD:
+    if gradient_surgery not in ("none", "pcgrad"):
+        raise ValueError(
+            f"Unknown gradient_surgery={gradient_surgery!r}; expected 'none' or 'pcgrad'."
+        )
+    if gradient_surgery == "pcgrad":
+        if kind != OptimizerKind.STANDARD:
+            raise ValueError(
+                f"gradient_surgery='pcgrad' has no effect with {kind.value} step: "
+                "PCGrad is only wired for the STANDARD grad-step variant. "
+                "Use a STANDARD optimizer (`deqn-jax optimizers` lists each "
+                "optimizer with its kind) or set gradient_surgery='none'."
+            )
         from deqn_jax.optimizers.pcgrad import CAPABILITIES, make_grad_step_pcgrad
 
         return make_grad_step_pcgrad, CAPABILITIES
@@ -71,9 +82,11 @@ def step_variant(
         from deqn_jax.optimizers.gauss_newton import CAPABILITIES, make_grad_step_gn
 
         return make_grad_step_gn, CAPABILITIES
-    from deqn_jax.optimizers.standard import CAPABILITIES, make_grad_step_standard
+    if kind == OptimizerKind.STANDARD:
+        from deqn_jax.optimizers.standard import CAPABILITIES, make_grad_step_standard
 
-    return make_grad_step_standard, CAPABILITIES
+        return make_grad_step_standard, CAPABILITIES
+    raise ValueError(f"Unknown OptimizerKind: {kind!r}")
 
 
 def make_loss_call(

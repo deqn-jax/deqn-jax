@@ -318,10 +318,13 @@ _risky_ss_cache: dict = {}
 
 
 def risky_steady_state(constants: Dict) -> Tuple[Array, Array]:
-    """Cached flat-next-policy disaster-mixture anchor (``pi(s'(s, d)) = pi(s)``; heuristic anchor, not the true risky SS).
+    """Cached flat-next-policy disaster-mixture anchor (heuristic, not the true risky SS).
 
-    Reduces to deterministic SS when ``p_disaster = 0``; swapped in by
-    ``disaster._setup`` when ``p_disaster > 0`` and ``use_risky_steady_state=True``.
+    Solves ``E_d[F(s, pi, s'(s, d), pi)] = 0`` holding next-period policy flat at
+    ``pi(s)`` in both disaster branches, because the true risky SS depends on the
+    unknown nonlinear policy being trained. Against the BK-linear next policy, the
+    mixture residual max ``|E_d[F]|`` is ``3.0e-3`` at ``p=0.02`` and ``1.5e-2`` at
+    ``p=0.10``; reduces to deterministic SS at ``p_disaster=0``.
     """
     key = _cache_key(constants)
     if key not in _risky_ss_cache:
