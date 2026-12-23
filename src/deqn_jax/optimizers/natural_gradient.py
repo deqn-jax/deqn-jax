@@ -1,9 +1,7 @@
-"""Natural gradient for a fixed-covariance Gaussian POLICY, not residuals.
+"""Policy-space natural gradient ``(A^T A + lam I) d = -g`` (fixed-covariance Gaussian policy).
 
-The dual Cholesky solve is only (batch * outputs) square. At small damping,
-Woodbury subtraction can lose the entire answer; a checked residual selects
-Jacobi-preconditioned CG using policy JVP/VJP products instead. Every returned
-solve passes a recomputed residual check. No P-by-P matrix exists.
+Solves the ``(B * m)``-square Woodbury dual via Cholesky, falling back to
+Jacobi-preconditioned JVP/VJP CG when cancellation or residual checks fail.
 """
 
 from typing import NamedTuple
@@ -35,7 +33,7 @@ CAPABILITIES = StepCapabilities(
 
 
 class NGDState(NamedTuple):
-    """Versioned state, deliberately unlike the old RMSProp-like ngd tree."""
+    """Versioned policy-metric state (``policy_metric_version``, ``count``)."""
 
     policy_metric_version: jax.Array
     count: jax.Array
@@ -71,14 +69,11 @@ def policy_direction(
     policy_radius=None,
     step_size=1.0,
 ):
-    """Solve the policy metric with lambda = damping * trace(F).
+    """Solve ``(F + lam I) d = -g`` with ``lam = damping * trace(F)`` (``F = A^T A``).
 
-    ``policy(theta, batch)`` returns [B, m], also for history-window batches.
-    Scales are fixed, not differentiated. Zero trace gives plain descent.
-    At most eight x10 damping increases rescue unverified CG solves; exhaustion
-    returns NaNs for training's rollback, never an unchecked finite direction.
-    ``policy_radius`` bounds the predicted scaled policy-level change on this
-    batch, not derivatives or cumulative drift.
+    ``policy(theta, batch) -> [B, m]``; ``scales`` are stop-grad; ``trace == 0``
+    returns ``-g``. Up to 8 x10 damping escalations rescue CG; exhaustion returns
+    NaN for rollback. ``policy_radius`` caps ``|step_size| * ||A @ d||``.
     """
 
     def whitened(p):
@@ -155,13 +150,7 @@ def policy_direction(
 
 
 def make_grad_step_ngd(model, opt, cfg):
-    """Differentiate the full configured scalar loss, then use the policy metric.
-
-    The steady-state output magnitudes have a 1e-3 floor (or unit scales
-    without a steady state). grad_clip clips g before solving. Damping is
-    relative to the Fisher trace; policy_radius caps the predicted RMS
-    normalized policy-level change, including learning_rate and lr_scale.
-    """
+    """JIT'd policy-metric NGD step on the full scalar loss; scales ``max(|ss_pol|, 1e-3)``."""
     scales = (
         jnp.maximum(jnp.abs(model.steady_state_fn(model.constants)[1]), 1e-3)
         if model.steady_state_fn is not None

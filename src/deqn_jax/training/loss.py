@@ -1,28 +1,7 @@
-"""Expected equilibrium residuals and DEQN loss computation.
+"""Expected equilibrium residuals ``E_ε[r(s, π(s), s', π(s'))]`` and DEQN loss.
 
-The central object of DEQN is the per-state expected residual over next-period
-shocks:
-
-    E_ε[ r(s, π(s), s', π(s')) ]
-
-``expected_residuals`` is the single owner of that expectation across training
-loss, residual-Sobolev, Gauss-Newton and evaluation diagnostics. It composes a
-per-sample part (``sample_residuals``) and an averaging part
-(``average_residuals``) so the all-in-one (AiO) estimator can share the same
-primitives across two independent shock groups.
-
-Expectation methods:
-- **MC**: Antithetic variates (pair each ε with -ε for variance reduction)
-- **Quadrature**: Gauss-Hermite tensor-product or degree-3 monomial nodes
-- **Discrete chain**: exact enumeration of next-period states, for a model
-  that sets ``transition_matrix`` and ``z_state_idx``
-  (``check_expectation_matches_model`` resolves the configured rule against
-  the model before tracing)
-
-Residual aggregation uses (E[r])² (average THEN square):
-- Correct loss for E[r]=0 equilibrium conditions
-- Robust to outlier residuals (averages first, tames singularities)
-- With quadrature weights: weighted mean then square
+Supports antithetic MC, Gauss-Hermite / degree-3 monomial quadrature, discrete
+Markov enumeration, disaster mixtures, and MSE / Huber / AiO aggregation.
 """
 
 import math
@@ -40,10 +19,6 @@ from deqn_jax.types import ModelSpec
 GAUSS_HERMITE_EXPECTATION_TYPES = frozenset({"quadrature", "gh", "gauss_hermite"})
 QUADRATURE_EXPECTATION_TYPES = GAUSS_HERMITE_EXPECTATION_TYPES | {"monomial"}
 
-# ---------------------------------------------------------------------------
-# Shock sampling: Monte Carlo
-# ---------------------------------------------------------------------------
-
 
 def sample_antithetic_shocks(
     key: Array,
@@ -52,46 +27,26 @@ def sample_antithetic_shocks(
     shock_dim: int,
     shock_scale: float | Array = 1.0,
 ) -> Array:
-    """Generate Monte Carlo shocks with antithetic variates.
+    """Draw ``[n_samples, batch_size, shock_dim]`` antithetic ``N(0, shock_scale²)`` pairs.
 
-    Antithetic sampling pairs each shock ε with -ε, reducing variance
-    for symmetric distributions (like standard normal).
-
-    Args:
-        key: JAX PRNG key
-        n_samples: Number of MC samples; an odd count adds one unpaired draw
-        batch_size: Batch size
-        shock_dim: Dimension of shock vector
-        shock_scale: Curriculum scaling for shocks (0→1 ramp)
-
-    Returns:
-        Shocks array [n_samples, batch_size, shock_dim]
+    Odd ``n_samples`` appends one unpaired draw; non-positive ``n_samples`` or
+    ``shock_dim`` returns ``zeros((1, batch_size, shock_dim))``.
     """
     if n_samples <= 0 or shock_dim <= 0:
         return jnp.zeros((1, batch_size, shock_dim))
 
     half = n_samples // 2
-    # Split up front so `base` and the odd "extra" sample draw from independent
-    # subkeys, never the parent key (audit JAX-SILENT-07). Previously `base`
-    # used the parent key and `extra` used a split-child of it; JAX's PRNG
-    # independence guarantee is between split children, not parent-vs-child.
+    # Sibling subkeys so base and odd extra draw are independent (not parent vs child).
     base_key, extra_key = jax.random.split(key)
     base = jax.random.normal(base_key, (half, batch_size, shock_dim))
 
-    # Pair each shock with its antithetic twin
     shocks = jnp.concatenate([base, -base], axis=0)
 
-    # Handle odd n_samples
     if n_samples % 2 == 1:
         extra = jax.random.normal(extra_key, (1, batch_size, shock_dim))
         shocks = jnp.concatenate([shocks, extra], axis=0)
 
     return shocks * shock_scale
-
-
-# ---------------------------------------------------------------------------
-# Shock sampling: deterministic quadrature
-# ---------------------------------------------------------------------------
 
 
 @lru_cache(maxsize=16)
@@ -105,19 +60,10 @@ def gauss_hermite_nd(
     dim: int,
     max_points: int = 4096,
 ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
-    """Tensor-product Gauss-Hermite nodes/weights for standard normal.
+    """Tensor-product standard-normal Gauss-Hermite ``(nodes [N, dim], weights [N])`` or ``None``.
 
-    Transforms from Hermite basis (weight exp(-x²)) to standard normal:
-    - Nodes: x' = sqrt(2) * x
-    - Weights: w' = w / sqrt(π)
-
-    Args:
-        n_points: Quadrature points per dimension
-        dim: Number of shock dimensions
-        max_points: Safety cap on total grid points
-
-    Returns:
-        Tuple of (nodes [n_nodes, dim], weights [n_nodes]), or None if too many.
+    Hermite transform: ``x' = sqrt(2) * x``, ``w' = w / sqrt(pi)``. Returns ``None``
+    if ``dim <= 0``, ``n_points <= 0``, or ``n_points**dim > max_points``.
     """
     if dim <= 0 or n_points <= 0:
         return None
@@ -127,44 +73,26 @@ def gauss_hermite_nd(
         return None
 
     x, w = _hermgauss_1d(n_points)
-    # Convert to standard normal: x' = sqrt(2)*x, w' = w/sqrt(pi)
     x = x * math.sqrt(2.0)
     w = w / math.sqrt(math.pi)
 
     if dim == 1:
         return x.reshape(-1, 1), w
 
-    # Tensor product grid
     grids = np.array(np.meshgrid(*([x] * dim), indexing="ij"))
-    nodes = grids.reshape(dim, -1).T  # [n_nodes, dim]
+    nodes = grids.reshape(dim, -1).T
     w_grids = np.array(np.meshgrid(*([w] * dim), indexing="ij"))
-    weights = np.prod(w_grids, axis=0).reshape(-1)  # [n_nodes]
+    weights = np.prod(w_grids, axis=0).reshape(-1)
 
     return nodes, weights
 
 
 def monomial_nd(dim: int) -> Optional[Tuple[np.ndarray, np.ndarray]]:
-    """Fully symmetric degree-3 cubature rule for a standard normal.
+    """Degree-3 standard-normal cubature: ``±sqrt(dim) * e_i`` with weights ``1/(2*dim)``.
 
-    The ``2 * dim`` nodes are ``+/- sqrt(dim) * e_i``, each with weight
-    ``1 / (2 * dim)``.  Consequently the rule integrates constants, all odd
-    monomials through degree three, and the standard-normal covariance
-    exactly.  Its node count grows linearly rather than exponentially, making
-    it the practical deterministic rule when ``dim > 6``.
-
-    Equivalently, the radius is ``sqrt(dim / 2)`` in the Hermite basis before
-    applying the usual ``sqrt(2)`` conversion to standard-normal coordinates.
-    The RSS reference instead used ``+/- sqrt(dim / 2) * sigma_i * e_i``
-    directly in shock coordinates, giving a half-variance operator; checkpoint
-    parity is therefore approximate for its expectation-bearing equations under
-    this mathematically correct rule.
-
-    Args:
-        dim: Number of independent standard-normal shocks.
-
-    Returns:
-        Tuple of ``(nodes [2 * dim, dim], weights [2 * dim])``, or ``None``
-        when ``dim`` is not positive.
+    Returns ``([2*dim, dim], [2*dim])`` or ``None`` if ``dim <= 0``. Integrates
+    constants, odd cubics, and ``I`` covariance exactly (RSS ref used radius
+    ``sqrt(dim/2)``, half-variance).
     """
     if dim <= 0:
         return None
@@ -181,11 +109,7 @@ def build_quadrature(
     n_shocks: int,
     n_points: int,
 ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
-    """Build the deterministic shock rule selected by a training config.
-
-    ``None`` means that the selected rule is stochastic Monte Carlo or an exact
-    discrete chain, or that a deterministic grid exceeds its safety limit.
-    """
+    """Build deterministic quadrature ``(nodes, weights)``, or ``None`` for MC/discrete/capped grids."""
     if expectation_type in GAUSS_HERMITE_EXPECTATION_TYPES:
         return gauss_hermite_nd(n_points, n_shocks)
     if expectation_type == "monomial":
@@ -196,16 +120,7 @@ def build_quadrature(
 
 
 def check_expectation_matches_model(expectation_type: str, model: ModelSpec) -> str:
-    """Resolve a configured ``expectation_type`` against the model it trains.
-
-    A model with a discrete shock chain is integrated by exact enumeration
-    over the chain, and a chain-free model never is. Returns the rule that
-    will run: ``'discrete'`` for a chain model configured ``'discrete'`` or
-    left at the default ``'mc'`` (Monte Carlo is not implemented for a
-    chain), otherwise ``expectation_type`` unchanged. Raises when the model
-    cannot honour the configured rule: a deterministic Gaussian rule on a
-    chain model, or ``'discrete'`` on a chain-free model.
-    """
+    """Resolve ``expectation_type`` against ``model``; promotes ``'mc'`` to ``'discrete'`` on chain models, else raises on mismatch."""
     if has_discrete_chain(model):
         if expectation_type in {"mc", "discrete"}:
             return "discrete"
@@ -224,11 +139,6 @@ def check_expectation_matches_model(expectation_type: str, model: ModelSpec) -> 
     return expectation_type
 
 
-# ---------------------------------------------------------------------------
-# Residual computation & expected residuals
-# ---------------------------------------------------------------------------
-
-
 def compute_residuals(
     model: ModelSpec,
     policy_fn: Callable[[Array], Array],
@@ -237,19 +147,10 @@ def compute_residuals(
     target_policy_fn: Optional[Callable[[Array], Array]] = None,
     residual_fn: Optional[Callable[..., Dict[str, Array]]] = None,
 ) -> Dict[str, Array]:
-    """Compute equilibrium equation residuals for a single shock realization.
+    """Single-shock residuals averaged over ``disaster_branches(model)``.
 
-    Handles both MLP [B, D] and sequence [B, H, D] inputs:
-    - For [B, D]: standard MLP path, policy_fn(states)
-    - For [B, H, D]: extract current state from last timestep,
-      compute next_state, shift history window for next_policy
-
-    The ndim check resolves at JAX trace time (no runtime branching).
-    Raises if a sequence policy (carrying ``history_len``) is called on 2D
-    states instead of 3D history windows.
-
-    If target_policy_fn is provided (target network mode), next_policy is
-    computed from the frozen target network with stop_gradient.
+    Accepts ``[B, D]`` or sequence ``[B, H, D]`` (trace-time ``ndim`` check);
+    ``target_policy_fn`` computes next-period policy under ``stop_gradient``.
     """
     if train_batch.ndim != 3 and (
         hasattr(policy_fn, "history_len")
@@ -361,11 +262,11 @@ def _integration_shocks_and_weights(
         Π = jnp.asarray(model.transition_matrix)
         K = Π.shape[0]
         cur = states[:, -1, :] if states.ndim == 3 else states
-        current_z = cur[:, int(model.z_state_idx)].astype(jnp.int32)  # [batch]
+        current_z = cur[:, int(model.z_state_idx)].astype(jnp.int32)
         shocks = jnp.broadcast_to(
             jnp.arange(K, dtype=jnp.int32)[:, None], (K, batch_size)
         )
-        sample_weights = Π[current_z, :].T  # [K, batch]
+        sample_weights = Π[current_z, :].T
     elif use_quadrature:
         n_nodes = quad_nodes.shape[0]
         shocks = (
@@ -401,12 +302,7 @@ def sample_residuals(
     shocks: Array,
     target_policy_fn: Optional[Callable[[Array], Array]] = None,
 ) -> Dict[str, Array]:
-    """Per-shock residuals (or two-stage ``inside_fn`` terms) vmapped over ``shocks``.
-
-    Returns a dict mapping each equation (or inside term) name to an array of
-    shape ``[n_samples, batch]``. Disaster mixtures are already averaged across
-    branches inside ``compute_residuals``.
-    """
+    """Per-shock residuals (or ``inside_fn`` terms) ``{name: [n_samples, batch]}`` via ``vmap``."""
     sample_fn = model.inside_fn if model.combine_fn is not None else None
 
     def compute_sample_residuals(shock):
@@ -431,13 +327,7 @@ def average_residuals(
     *,
     policy: Optional[Array] = None,
 ) -> Dict[str, Array]:
-    """Average per-shock values into per-state expected residuals by equation name.
-
-    When ``sample_weights`` is ``None``, takes an unweighted mean along axis 0
-    (used by the all-in-one estimator for each independent shock group). For
-    two-stage models (``combine_fn`` set), averages the ``inside_fn`` values
-    first and then applies ``combine_fn``.
-    """
+    """Average ``sample_values`` along axis 0 (weighted if given), then apply ``combine_fn`` if set."""
     if sample_weights is None:
         expectations = {k: jnp.mean(v, axis=0) for k, v in sample_values.items()}
     else:
@@ -466,14 +356,10 @@ def expected_residuals(
     n_quadrature_points: int = 3,
     target_policy_fn: Optional[Callable[[Array], Array]] = None,
 ) -> Dict[str, Array]:
-    """Per-state expected equilibrium residual by equation name.
+    """Per-state ``E[r]`` dict across single/two-stage, discrete chain, and disaster models.
 
-    Handles every model kind (single-stage, two-stage ``inside_fn``/
-    ``combine_fn``, discrete Markov chain, disaster mixture) under MC,
-    Gauss-Hermite quadrature, monomial cubature or exact discrete integration.
-    Callers inside JIT may pass pre-built ``quad_nodes``/``quad_weights``;
-    direct callers may pass ``expectation_type`` (``'mc'``, ``'quadrature'``/
-    ``'gh'``/``'gauss_hermite'``, ``'monomial'``, ``'discrete'``).
+    JIT callers pass pre-built ``quad_nodes``/``quad_weights``; direct callers
+    may pass ``expectation_type``.
     """
     shocks, sample_weights = _integration_shocks_and_weights(
         model,
@@ -494,22 +380,8 @@ def expected_residuals(
     )
 
 
-# ---------------------------------------------------------------------------
-# Loss computation (unified MC + quadrature)
-# ---------------------------------------------------------------------------
-
-
 def huber(x: Array, delta: float) -> Array:
-    """Huber function: quadratic near 0, linear beyond |x| = delta.
-
-    ``huber(x, δ) = 0.5·x²`` for ``|x| ≤ δ``
-    ``huber(x, δ) = δ·(|x| - 0.5·δ)`` for ``|x| > δ``
-
-    Matches DEQN_MAO's Huber_loss convention. Gradient saturates at
-    ±δ for large residuals, which limits the influence of outlier
-    batch elements on parameter updates — useful when a few ZLB-binding
-    or extreme-shock states produce residuals ≫ typical.
-    """
+    """``0.5 * x²`` for ``|x| <= delta``, else ``delta * (|x| - 0.5 * delta)`` (gradient saturates at ``±delta``)."""
     abs_x = jnp.abs(x)
     return jnp.where(
         abs_x <= delta,
@@ -521,16 +393,7 @@ def huber(x: Array, delta: float) -> Array:
 def _equation_order(
     model: ModelSpec, residuals: Dict[str, Array], weights: Optional[Array]
 ) -> Tuple[str, ...]:
-    """Order in which per-equation losses are weighted, summed and returned.
-
-    ``weights`` (the config's ``loss_weights``, the reweighted
-    ``TrainState.loss_weights``) is positional in ``model.equation_names``.
-    The residual dicts arrive in another order: vmapped dicts come back
-    with sorted keys, a ``combine_fn`` returns its own insertion order. So
-    the terms are lined up by name; a model without ``equation_names`` keeps
-    the residual order. Raises when the residual names and
-    ``equation_names`` differ, or when ``weights`` has the wrong length.
-    """
+    """Align ``residuals`` to ``model.equation_names`` (positional ``weights`` order; vmap sorts dict keys)."""
     declared = tuple(model.equation_names)
     if not declared:
         order = tuple(residuals)
@@ -557,14 +420,7 @@ def _aggregate_equations(
     weights: Optional[Array],
     eq_loss_fn: Callable[[Any], Array],
 ) -> Tuple[Array, Dict[str, Array]]:
-    """Per-equation losses and their weighted mean over equations.
-
-    ``eq_loss_fn`` maps one equation's term to its scalar loss; it runs
-    inside the loop, one equation at a time, so every expectation path
-    traces the same op sequence. Cross-equation aggregation is the mean over
-    equations (DEQN-MAO convention): the loss magnitude is decoupled from
-    equation count so one LR transfers across model sizes.
-    """
+    """Return ``(mean_i w_i * eq_loss_fn(terms[i]), unweighted eq_losses)`` so loss scale is independent of ``n_eq``."""
     order = _equation_order(model, terms, weights)
     eq_losses = {}
     total_loss = 0.0
@@ -594,24 +450,13 @@ def compute_loss(
     loss_choice: str = "mse",
     huber_delta: float | Array = 1.0,
 ) -> Tuple[Array, Dict[str, Array]]:
-    """Compute DEQN loss with MC or quadrature expectations.
+    """DEQN loss ``(total, eq_losses)`` under MC, quadrature, or discrete-chain expectations.
 
-    Aggregation: (E[r])², the squared weighted mean residual per batch
-    element. This is the correct loss for E[r]=0 equilibrium conditions and
-    is robust to outlier residuals (averages first, then squares).
-    ``loss_choice='huber'`` applies the Huber function to the mean residual
-    instead of squaring it; ``loss_choice='aio'`` takes the product of the
-    means of two independent shock groups (single-stage models only; without
-    Gaussian shocks it uses the exact disaster expectation). The total is the
-    weighted sum of the per-equation losses divided by the number of equations,
-    plus the undivided state-barrier and bound penalties; the returned per-equation
-    losses are unweighted and come in ``model.equation_names`` order.
-
-    For MC:        shocks ~ N(0, shock_scale²), uniform weights 1/N
-    For quadrature: shocks = nodes * shock_scale, deterministic rule weights
-
-    Handles both MLP [batch, n_states] and sequence [batch, H, n_states] inputs
-    transparently (dispatched inside compute_residuals via ndim check).
+    Per-equation loss is ``mean(E[r]²)`` (``mse``), ``mean(huber(E[r], δ))``
+    (``huber``), or ``mean(rbar_1 * rbar_2)`` over two independent antithetic MC
+    groups (``aio``, single-stage MC only). Total is the weighted mean across
+    equations plus undivided ``state_barrier_fn`` / ``definition_bounds`` penalties
+    (logged under ``aux_state_barrier`` / ``aux_definition_bounds``).
     """
     batch_size = states.shape[0]
     use_quadrature = quad_nodes is not None and quad_weights is not None
@@ -647,7 +492,7 @@ def compute_loss(
         return jnp.mean(mean_residual**2)
 
     if use_aio and model.n_shocks > 0:
-        # Two INDEPENDENT antithetic groups: E[rbar_1 * rbar_2] = (E[r])^2.
+        # Two independent antithetic groups: E[rbar_1 * rbar_2] = (E[r])².
         key1, key2 = jax.random.split(key)
         n2 = mc_samples // 2
         n1 = mc_samples - n2
@@ -682,8 +527,7 @@ def compute_loss(
             model, group_means, weights, lambda m: jnp.mean(m[0] * m[1])
         )
     else:
-        # No Gaussian shocks: the shared residual exactly enumerates disaster
-        # risk. Do not split its singleton shock axis into empty AiO groups.
+        # Without Gaussian shocks, do not split the singleton axis into empty AiO groups.
         exp_residuals = expected_residuals(
             model,
             policy_fn,
@@ -699,7 +543,6 @@ def compute_loss(
             model, exp_residuals, weights, _residual_loss
         )
 
-    # State barrier: penalize next_states outside plausible bounds
     if barrier_weight > 0 and model.state_barrier_fn is not None:
         current_states = states[:, -1, :] if states.ndim == 3 else states
         policy = policy_fn(states)
@@ -709,9 +552,6 @@ def compute_loss(
         total_loss = total_loss + barrier_weight * barrier
         eq_losses["aux_state_barrier"] = barrier
 
-    # Declarative definition-bound penalties. Matches the DEQN-MAO
-    # ``penalty_bounds_policy`` soft-penalty pattern driven by per-variable
-    # specs on the model rather than hand-written code.
     if model.definition_bounds and model.definitions_fn is not None:
         current_states = states[:, -1, :] if states.ndim == 3 else states
         policy_out = policy_fn(states)
@@ -727,18 +567,7 @@ def _compute_bound_penalty(
     values: Dict[str, Array],
     bounds_spec: Dict[str, Dict[str, float]],
 ) -> Array:
-    """Sum of soft-bound penalties across named variables.
-
-    For each variable with a ``lower`` bound, adds
-    ``penalty_lower * mean(relu(lower - value) ** 2)`` to the total.
-    Analogous for ``upper``. Missing ``penalty_*`` defaults to
-    ``1/bound**2`` (matching DEQN-MAO's policy_bounds_hard convention).
-
-    Values whose names don't appear in ``bounds_spec`` are skipped.
-    Values whose arrays are not scalar-per-batch are handled via
-    ``jnp.mean`` over all axes. The penalty carries the values' precision
-    (default float dtype when no bound names a present variable).
-    """
+    """Sum ``penalty * mean(relu(violation)²)`` over bounded variables; default weight ``1 / (bound² + 1e-30)``."""
     penalty = jnp.asarray(0.0)
     for name, spec in bounds_spec.items():
         if name not in values:
@@ -758,21 +587,10 @@ def _compute_bound_penalty(
     return penalty
 
 
-# ---------------------------------------------------------------------------
-# Utilities
-# ---------------------------------------------------------------------------
-
-
 def eq_losses_to_array(
     eq_losses: Dict[str, Array], equation_names: Tuple[str, ...]
 ) -> Array:
-    """Convert per-equation loss dict to stacked array ``[n_eq]``.
-
-    Selects keys in explicit ``equation_names`` order, ignoring auxiliary
-    entries (anchor, barrier, Jacobian, etc.) without relying on key-name
-    prefixes or dict insertion order (which JAX ``jit`` / ``has_aux`` sorts
-    alphabetically).
-    """
+    """Stack ``eq_losses`` in ``equation_names`` order ``[n_eq]``, ignoring aux keys and JAX dict sorting."""
     if not equation_names:
         raise ValueError("eq_losses_to_array requires non-empty equation_names")
     return jnp.stack([eq_losses[k] for k in equation_names])

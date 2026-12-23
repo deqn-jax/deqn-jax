@@ -22,10 +22,7 @@ class CheckpointMismatchError(ValueError):
     """A checkpoint no longer reconstructs the behavior recorded at save time."""
 
 
-# Incremented when serialized optimizer/reweighting state changes shape or
-# semantics. Checked only on resume and only
-# when the saved run used an affected option (loading the policy alone ignores
-# optimizer and reweighting state).
+# Bump when serialized optimizer/reweighting layout or semantics change (checked on resume only).
 TRAINING_STATE_VERSION = 2
 
 
@@ -93,17 +90,7 @@ _REMOVED_DISASTER_REPARAM_FLAGS = (
 
 
 def migrate_saved_config(cfg):
-    """Migrate legacy saved-run config dicts to the current schema.
-
-    Applied ONLY when reading a saved run's config (sidecar ``record.json``
-    or legacy ``config.yaml``), never as a schema alias on fresh configs:
-
-    - ``network.options.bk_pin`` → ``network.bk_pin`` (moved from
-      ``DisasterNetOptions`` onto ``NetworkConfig`` / ``LinearPlusMLP``).
-    - Inert ``network.options.reparam_*`` flags (when False) are dropped;
-      an enabled ``reparam_*`` flag raises so a checkpoint built with a
-      removed reparametrization is never silently reconstructed wrong.
-    """
+    """Migrate saved-run config dicts only (not fresh configs): move ``options.bk_pin``, drop False ``reparam_*``, raise on True."""
     if not isinstance(cfg, dict):
         return cfg
     net = cfg.get("network")
@@ -174,11 +161,7 @@ def read_checkpoint_config(checkpoint_path, config_path=None, fallback=None):
 
 
 def policy_fields(net):
-    """Numeric static reconstruction fields, including a residual net's MLP.
-
-    Bounds/scales must be checked even when a zero correction makes them
-    invisible in a finite behavioral probe.
-    """
+    """Static numeric bounds/scales (recursing into ``.mlp``) that a finite probe might miss."""
     fields = {}
     for name in (
         "input_shift",
@@ -197,12 +180,7 @@ def policy_fields(net):
 
 
 def evaluate_probe(net, model, states):
-    """Policy, zero-shock transition, and named one-step equation residuals.
-
-    Sequence policies see a constant history at each current/next state.
-    For two-stage equations a single zero-shock draw is passed through both
-    stages (not a stochastic expectation or a training loss).
-    """
+    """Deterministic zero-shock witness: policy, transition, and one-step residuals (constant history for sequences)."""
     history_len = get_history_len(net)
 
     def policy(s):
@@ -228,11 +206,7 @@ def evaluate_probe(net, model, states):
 
 
 def probe_states(model, dtype):
-    """Sixteen interior states from the model's initialization region.
-
-    Contract its initializer toward the steady state to avoid domain edges;
-    keep variation in zero-SS coordinates (multiplicative SS noise cannot).
-    """
+    """16 interior states contracted 0.25x toward SS to stay off domain edges while keeping variation at zero-SS coords."""
     from deqn_jax.training.episode import sample_initial_states
 
     states = sample_initial_states(model, jax.random.PRNGKey(1729), 16)
@@ -249,8 +223,7 @@ def make_record(state, config, model, episode):
     dtype = np.result_type(*[x.dtype for x in leaves])
     states = probe_states(model, dtype)
     probe = evaluate_probe(state.params, model, states)
-    # A diverged run must still be saved: its checkpoints are what a diagnosis
-    # reads. Without a finite probe only constants and static fields are checked.
+    # Diverged runs must still save; non-finite probes fall back to constants/static-field checks.
     values = (states, probe["policy"], probe["transition"])
     if all(
         np.isfinite(np.asarray(v)).all()
