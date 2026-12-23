@@ -1,13 +1,4 @@
-"""Is a trained policy a solution of its model? One fixed set of gates.
-
-Equation errors are taken at the states of a long simulation, with next
-period's expectation computed by quadrature
-(``euler_equation_errors(conditional_expectation=True)``), so an exact
-solution scores rounding error only. For residuals in ratio form (the
-``residuals_from_lagrangian`` default) an error of 1e-3 is 0.1% of marginal
-utility. The thresholds are fixed so that whoever trains the model cannot
-loosen them.
-"""
+"""Fixed accuracy gates for certifying a trained policy (quadrature expectations over a 10,000-period simulation)."""
 
 from __future__ import annotations
 

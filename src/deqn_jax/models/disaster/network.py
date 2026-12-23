@@ -1,23 +1,9 @@
-"""Disaster-specific policy network: shape priors layered on ``LinearPlusMLP``.
+"""``LinearPlusMLP`` subclass adding two ``disaster`` shape priors via ``_delta_of_state``.
 
-The generic ``LinearPlusMLP`` in ``networks/linear_plus_mlp.py`` provides
-``π = clip(π_BK + δ_θ, lower, upper)``, per-policy ``output_links``, and
-``bk_pin`` (selection by construction). ``DisasterPolicyNet`` subclasses it
-and overrides only ``_delta_of_state`` to add two disaster-specific priors,
-controlled via ``network.options`` (``net_options.DisasterNetOptions``):
-
-1. **K/F restriction** (``kf_names``, ON by default in ``DisasterNetOptions``).
-   Zeros the MLP delta at the named policy positions so those outputs stay
-   exactly equal to the BK linear policy: the four Calvo recursive aggregates
-   ``F_p, K_p, F_w, K_w`` stay linear. This is a restriction that selects a
-   basin, not a gauge fix (measured 2026-09-10; graph @aleph/deqn, node #34).
-
-2. **ELB feature augmentation** (``use_zlb_feature`` + ``zlb_feature_kind``).
-   Appends ``R_lag - R_lb`` (raw) or ``max(R_lag - R_lb, 0)`` (kink) to
-   the MLP's input so the network has explicit access to ELB-regime
-   information without needing tanh layers to learn the kink shape.
-
-With both priors off, the forward pass is identical to ``LinearPlusMLP``.
+1. K/F restriction (``kf_names``): masks MLP delta to 0 on named policies (basin
+   restriction, not a gauge fix — graph @aleph/deqn, node #34).
+2. ELB feature (``use_zlb_feature``): appends ``R_lag - R_lb`` (``raw``) or
+   ``max(R_lag - R_lb, 0)`` (``kink``) to the MLP input.
 """
 
 from __future__ import annotations
@@ -164,12 +150,7 @@ def create_disaster_policy_net(
     *,
     key: Array,
 ) -> DisasterPolicyNet:
-    """Factory: build DisasterPolicyNet for the disaster model.
-
-    Resolves ``kf_names`` from ``model.policy_names`` and (when
-    ``use_zlb_feature=True``) ``R_lag`` from ``model.state_names`` and
-    ``R_lb`` from ``model.constants``, raising if any is missing.
-    """
+    """Build ``DisasterPolicyNet``, resolving ``kf_names``, ``R_lag``, and ``R_lb`` from ``model``."""
     policy_names = list(model.policy_names)
     state_names = list(model.state_names) if model.state_names is not None else []
 

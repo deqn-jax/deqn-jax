@@ -1,18 +1,8 @@
-"""Deterministic Brock-Mirman optimal growth model.
+"""Deterministic Brock-Mirman (1972): 1 state ``k``, 1 policy ``sav_rate``, 0 shocks.
 
-The simplest possible DEQN setup: 1 state (K), 1 policy (sav_rate), 1
-Euler equation, no shocks. With the default calibration (alpha=0.36,
-beta=0.99, delta=1, gamma=1) the optimal policy is the constant
-sav_rate* = alpha * beta (Brock & Mirman 1972); used as oracle.
-
-Training recipe: sample K uniformly on [0.10, 1.00] every cycle (set
-``initialize_each_episode: True`` and ``episode_length: 1`` in the run
-config, as ``configs/bm_deterministic.yaml`` does). The batch is then the
-fresh draw, never a rollout; the deterministic attractor would otherwise
-collapse the training distribution onto K_ss.
-
-References: Brock & Mirman (1972), J. Econ. Theory 4(3), 479-513.
-Azinovic, Gaegauf & Scheidegger (2022), IER 63(4), 1471-1525.
+At ``delta=1, gamma=1``, exact policy is ``sav_rate* = alpha * beta``. Train with
+``initialize_each_episode=True, episode_length=1`` so the attractor does not
+collapse the state grid. Refs: Brock & Mirman (1972); Azinovic et al. (2022).
 """
 
 from deqn_jax.models.bm_deterministic.dynamics import step

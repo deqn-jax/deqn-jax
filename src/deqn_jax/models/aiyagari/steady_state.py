@@ -8,16 +8,7 @@ from jax import Array
 
 
 def steady_state(constants: Dict) -> Tuple[Array, Array]:
-    """Return a reference point, not a solved steady state.
-
-    With beta*(1+r) < 1, the deterministic agent converges to the
-    borrowing constraint. But with idiosyncratic risk, precautionary
-    savings keep the mean capital positive. We use the aggregate K
-    (implied by prices) as the reference capital level, a = 0, and the
-    capital-stabilizing consumption share at that point:
-
-      coh = (1+r)*K + w,   c_share = (r*K + w) / coh   (so k' = k)
-    """
+    """Reference point ``(K_agg, a=0)`` with capital-stabilizing ``c_share = (r*K + w) / ((1+r)*K + w)`` (not a solved SS, since ``beta*(1+r) < 1``)."""
     r = constants["r_ss"]
     w = constants["w_ss"]
     K = constants["K_agg"]
@@ -25,9 +16,6 @@ def steady_state(constants: Dict) -> Tuple[Array, Array]:
     k_ss = K
     a_ss = 0.0
 
-    # Capital-stabilizing c_share: k' = k when c_share = (r*k + w) / coh
-    # Not the true optimum (Euler doesn't hold exactly here since
-    # beta*(1+r) < 1), but a good reference for normalization.
     coh_ss = (1 + r) * K + w
     c_share_ss = (r * K + w) / coh_ss
 

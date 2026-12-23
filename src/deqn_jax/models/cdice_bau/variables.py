@@ -1,25 +1,8 @@
-"""Variables and calibration for the CDICE business-as-usual model.
+"""CDICE BAU variables and ``mmm_mmm`` annual calibration (Folini et al. 2024).
 
-Calibration: the multi-model-mean ("mmm_mmm") CDICE parameterization of
-Folini, Friedl, Kübler and Scheidegger (2024), annual time step. Values are
-those of the public replication package's ``gdice_baseline_mmm_mmm`` constants
-(https://github.com/ClimateChangeEcon/Climate_in_Climate_Economics).
-
-Normalizations (kept from the reference so that solutions compare one to one):
-
-- ``k`` is capital per effective worker, K / (A_t L_t); gross output per
-  effective worker is ``k ** alpha``. Levels in trillions of 2010 USD are
-  recovered by multiplying with ``A_t L_t`` (``exogenous.tfp * exogenous.lab``).
-- Carbon masses are in 1000 GtC; temperatures are in degrees C above
-  pre-industrial.
-- ``tau = 1 - exp(-vartheta * t)`` is the computational time in [0, 1); t is
-  real years since 2015.
-
-The seven policy outputs are next-period capital and the six normalized
-shadow prices of the planner's problem (consumption, the three carbon
-reservoirs, the two temperatures). ``nu_at`` enters every equation with a
-minus sign (the shadow value of atmospheric carbon is negative), so the
-network carries it as a positive number, as in the reference.
+Units: ``k = K/(A_t L_t)`` (multiply by ``A_t L_t`` for trillion 2010 USD), carbon
+in 1000 GtC, temperatures in °C above pre-industrial, ``tau = 1 - exp(-vartheta*t)``
+(``t`` = years since 2015). ``nu_at > 0`` is the sign-flipped atmospheric-carbon shadow price.
 """
 
 import math
@@ -92,18 +75,13 @@ CONSTANTS = {
     "TOC0": 0.27,
 }
 
-# The reference runs: softplus on next capital, consumption marginal utility
-# and the (sign-flipped) atmospheric-carbon price; the other four shadow prices
-# are unbounded. A lower bound of -inf marks an unbounded (linear) output
-# (networks/common._apply_bounds).
+# Softplus on (k_next, lam, nu_at); unbounded (-inf) on the other four shadow prices.
 _NEG_INF = -math.inf
 POLICY_LOWER = np.array(
     [0.0, 0.0, 0.0, _NEG_INF, _NEG_INF, _NEG_INF, _NEG_INF], dtype=np.float64
 )
 POLICY_UPPER = None
 
-# Deterministic: no shocks. The framework's expectation collapses to the single
-# zero-width draw (as for bm_deterministic).
 N_SHOCKS = 0
 
 DESCRIPTION = (

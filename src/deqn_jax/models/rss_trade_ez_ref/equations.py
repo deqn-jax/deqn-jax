@@ -1,18 +1,8 @@
-"""Equilibrium conditions of the RSS trade DSGE (Epstein–Zin), reference layout.
+"""82 equilibrium residuals for RSS trade DSGE (writeup (1)–(29) + scaffolding ``SDF``, ``Transversality``, ``Wealth``).
 
-82 residuals in the reference solution's order and naming, so that the
-checkpoint-parity protocol can compare them one by one. Writeup equation
-numbers are cited per block; the last two blocks (``SDF``, ``Transversality``,
-``Wealth``) are the reference's training scaffolding — they are not in the
-economics writeup and exist only because the checkpoint was trained against
-them.
-
-Expectations: the certainty equivalent (29), the bond Euler (26) and the
-capital Euler (27) are linear in one next-period expectation each, so the
-two-stage hooks factor them as ``E[inside]`` (``inside_fn``, 3n columns in the
-order CE / EB / EC) and current-period factors (``combine_fn``). The
-single-stage ``equations_fn`` composes the two on a single draw and is what
-the standard loss path integrates.
+Two-stage hooks factor CE (29), bond Euler (26), and capital Euler (27) into
+``inside_fn`` (``3n`` columns: CE / EB / EC) and ``combine_fn`` for
+``training.loss.expected_residuals``; ``equations_fn`` composes both on one draw.
 """
 
 from __future__ import annotations
@@ -233,9 +223,10 @@ def make_equations(layout: Layout):
     def equations(
         state, policy, next_state, next_policy, constants
     ) -> Dict[str, Array]:
-        """Single-draw residuals (the standard loss path averages them over
-        shocks; every expectation-bearing block is linear in E[inside], so the
-        average of these equals combine_fn(E[inside]))."""
+        """Single-draw residuals composing ``inside_fn`` and ``combine_fn``
+        (used by one-step callers; training and evaluation dispatch to the
+        two-stage hooks because ``combine_fn`` is set, and linear shock
+        averaging of these agrees with ``combine_fn(E[inside])``)."""
         inside = inside_fn(state, policy, next_state, next_policy, constants)
         return combine_fn(state, policy, inside, constants)
 

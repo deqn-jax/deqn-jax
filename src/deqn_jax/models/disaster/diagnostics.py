@@ -1,17 +1,4 @@
-"""Disaster-model diagnostic decompositions, exposed via ModelSpec.scalar_diagnostics_fn.
-
-These helpers decompose the residual equations (eq1 through eq9) into
-their constituent terms so we can watch the ratio bases, log-residuals,
-and soft-floor saturation fractions on TensorBoard / console during a
-disaster-model training run. They live here, not in trainer.py, because
-they read disaster-specific definition keys (``K_p``, ``K_w``,
-``pi_tilda``, ``pi_w_tilda``, ``pi_w``, ``y_z``, ``s``) and disaster-
-specific calibration constants (``xi_p``, ``xi_w``, ``lambda_f``,
-``lambda_w``, ``sigma_L``, ``mu_z_ss``).
-
-Wired into the model via ``ModelSpec.scalar_diagnostics_fn`` in
-``disaster/__init__.py``.
-"""
+"""Per-equation term decompositions for ``disaster`` (wired via ``ModelSpec.scalar_diagnostics_fn``)."""
 
 from typing import Callable, Dict
 
@@ -38,12 +25,7 @@ def _eq1_diagnostics(
     policy_out: Array,
     defs: Dict[str, Array],
 ) -> Dict[str, float]:
-    """Compute eq1 (price_phillips_F) decomposition at training states.
-
-    Mirrors ``_eq2_diagnostics`` for the F_p side of the price-Phillips
-    recursion. Residual structure:
-        F_p = lambda_z * y_z + beta * xi_p * (pi_tilda_n/pi_n)^(1/(1-lambda_f)) * F_p_n
-    """
+    """Decompose eq1 (``F_p = lambda_z*y_z + beta*xi_p*(pi_tilda_n/pi_n)^(1/(1-lambda_f))*F_p_n``)."""
     c = model.constants
     batch_size = states.shape[0]
 
@@ -97,13 +79,7 @@ def _eq4a_diagnostics(
     policy_out: Array,
     defs: Dict[str, Array],
 ) -> Dict[str, float]:
-    """Compute eq4a (K_w definition) decomposition at training states.
-
-    Algebraic identity in log-space:
-        log(K_w) - log((1/psi_L) * K_w_inner^(1-lambda_w*(1+sigma_L))
-                       * w_tilda * F_w)
-    Uses only current-period defs — no rollout needed.
-    """
+    """Decompose eq4a (``log(K_w) - log((1/psi_L)*K_w_inner^(1-lambda_w*(1+sigma_L))*w_tilda*F_w)``)."""
     c = model.constants
     F_w_idx = list(model.policy_names).index("F_w")
     w_tilda_idx = list(model.policy_names).index("w_tilda")
@@ -137,13 +113,7 @@ def _eq4_diagnostics(
     policy_out: Array,
     defs: Dict[str, Array],
 ) -> Dict[str, float]:
-    """Compute eq4b (K_w recursion) decomposition at training states.
-
-    Runs a zero-shock forward step to get next-period definitions, then
-    decomposes the eq4 residual into its constituent terms. Returns
-    scalar statistics (mean/std/min/max/saturation-fraction) ready for
-    TensorBoard / console logging.
-    """
+    """Decompose eq4b (``K_w = h^(1+sigma_L) + beta*xi_w*wage_index_ratio^(...)*K_w_n``) under zero shock."""
     c = model.constants
     batch_size = states.shape[0]
 
@@ -203,15 +173,7 @@ def _eq3_diagnostics(
     policy_out: Array,
     defs: Dict[str, Array],
 ) -> Dict[str, float]:
-    """Compute eq3 (wage_phillips_F) decomposition at training states.
-
-    Mirrors ``_eq1_diagnostics`` for the F_w side of the wage-Phillips
-    recursion. The expectation has more multiplicative factors than the
-    price side, so each factor is logged separately:
-        eq3_expect = mu_z_factor * pi_w_tilda_factor * pi_w_inv_factor
-                     * (1/pi_n) * F_w_n
-        F_w = h*(1-tau_l)/lambda_w * lambda_z + beta*xi_w * eq3_expect
-    """
+    """Decompose eq3 (``F_w = h*(1-tau_l)/lambda_w * lambda_z + beta*xi_w * eq3_expect``) under zero shock."""
     c = model.constants
     batch_size = states.shape[0]
 
@@ -278,12 +240,7 @@ def _eq2a_diagnostics(
     policy_out: Array,
     defs: Dict[str, Array],
 ) -> Dict[str, float]:
-    """Compute eq2a (K_p definition) decomposition at training states.
-
-    Algebraic identity in log-space: ``log(K_p) - log(F_p * K_p_inner^(1-lambda_f))``.
-    Uses only current-period defs — no rollout needed (cheaper than the
-    recursion helpers).
-    """
+    """Decompose eq2a (``log(K_p) - log(F_p * K_p_inner^(1-lambda_f))``)."""
     c = model.constants
     F_p_idx = list(model.policy_names).index("F_p")
     F_p = policy_out[:, F_p_idx]
@@ -313,10 +270,7 @@ def _eq2_diagnostics(
     policy_out: Array,
     defs: Dict[str, Array],
 ) -> Dict[str, float]:
-    """Compute eq2b (K_p recursion) decomposition at training states.
-
-    Mirrors ``_eq4_diagnostics`` for the price-Phillips side.
-    """
+    """Decompose eq2b (``K_p = lambda_z*lambda_f*y_z*s + beta*xi_p*(pi_tilda_n/pi_n)^(...)*K_p_n``) under zero shock."""
     c = model.constants
     batch_size = states.shape[0]
 
@@ -372,17 +326,7 @@ def _eq5_diagnostics(
     policy_out: Array,
     defs: Dict[str, Array],
 ) -> Dict[str, float]:
-    """Compute eq5 (consumption_euler) decomposition at training states.
-
-    Residual structure:
-        habit_now  = soft_floor(c * mu_z - b * c_lag, 1e-2)
-        habit_next = soft_floor(c_n * mu_z_n - b * c, 1e-2)
-        eq5 = ((1 + tau_c) * lambda_z * habit_now
-               + beta * b * habit_now / habit_next) / mu_z - 1
-    Logs the two summands, habit means (raw + floored), the
-    habit_now/habit_next ratio, and saturation fractions for each
-    soft-floored habit term.
-    """
+    """Decompose eq5 (``((1+tau_c)*lambda_z*habit_now + beta*b*habit_now/habit_next)/mu_z - 1``) under zero shock."""
     c_const = model.constants
     batch_size = states.shape[0]
 
@@ -404,9 +348,7 @@ def _eq5_diagnostics(
 
     habit_now_raw = c_now * mu_z - c_const["b"] * c_lag
     habit_next_raw = c_n * mu_z_n - c_const["b"] * c_now
-    # sharpness must match the trained eq5 residual (equations.py uses
-    # sharpness=100.0); the default 10.0 made this TensorBoard decomposition
-    # disagree with the actual residual near the habit floor.
+    # Match sharpness=100.0 in equations.py.
     habit_now = _soft_floor(habit_now_raw, 1e-2, sharpness=100.0)
     habit_next = _soft_floor(habit_next_raw, 1e-2, sharpness=100.0)
 
@@ -447,19 +389,7 @@ def _eq7_diagnostics(
     policy_out: Array,
     defs: Dict[str, Array],
 ) -> Dict[str, float]:
-    """Compute eq7 (investment_euler) decomposition at training states.
-
-    Residual structure:
-        now_term  = mu_ups * q * (1 - S_val - i_ratio*S_prime_val)
-        i_ratio_n = mu_z_n * i_n / i
-        S_prime_n = S_adj_prime(i_ratio_n, mu_z_ss, kappa)
-        expect    = lambda_z_n * q_n * mu_z_n * (i_n/i)^2 * S_prime_n
-        eq7       = (now_term + beta*mu_ups*expect/lambda_z) - 1
-
-    The (i_n/i)^2 factor is the dominant nonlinearity. Logs both
-    summands, the i_ratio_next mean/std/min/max + its square, and the
-    S_val / S_prime_val / S_prime_next means.
-    """
+    """Decompose eq7 (``mu_ups*q*(1-S-i_ratio*S') + beta*mu_ups*expect/lambda_z - 1``) under zero shock."""
     c = model.constants
     batch_size = states.shape[0]
 
@@ -525,22 +455,7 @@ def _eq8_diagnostics(
     policy_out: Array,
     defs: Dict[str, Array],
 ) -> Dict[str, float]:
-    """Compute eq8 (entrepreneur_contract) decomposition.
-
-    The financial-friction equation. Residual is a DIFFERENCE (not a
-    ratio), so log_residual is replaced with signed-residual mean/std.
-    Structure:
-        Rk_over_R    = R_k_n / R
-        ratio_term   = Gamma'_n / (Gamma'_n - mu_mon * G'_n)
-        bracket_term = 1 - Rk_over_R * (Gamma_n - mu_mon * G_n)
-        residual     = Rk_over_R * (1 - Gamma_n) - ratio_term * bracket_term
-
-    The Gamma / G family is computed at omega_bar_next, the Newton-
-    solved default-threshold. Logs Rk_over_R nonlinearity, financial-
-    friction depths (Gamma_n, G_n, derivatives), omega_bar_next stats,
-    Newton residual at next state, ratio_term, bracket_term, the two
-    summands (term_a, term_b), and signed residual.
-    """
+    """Decompose eq8 (``(R_k_n/R)*(1-Gamma_n) - [Gamma'_n/(Gamma'_n - mu_mon*G'_n)]*[1 - (R_k_n/R)*(Gamma_n - mu_mon*G_n)]``)."""
     c = model.constants
     batch_size = states.shape[0]
 
@@ -599,14 +514,7 @@ def _eq9_diagnostics(
     policy_out: Array,
     defs: Dict[str, Array],
 ) -> Dict[str, float]:
-    """Compute eq9 (resource_constraint) decomposition.
-
-    Additive accounting identity:
-        y_z = g + c + i/mu_ups + Theta*(1-gamma_e)/gamma_e*(n-w_e)
-              + mu_mon*G*R_k*q_lag*k_lag/(mu_z*pi)
-    Each summand is logged as a share of y_z; total_share should be
-    ≈ 1 + residual.
-    """
+    """Decompose eq9 (``g + c + i/mu_ups + entrepreneur_cons + monitoring = y_z``) as shares of ``y_z``."""
     c_const = model.constants
     i_idx = list(model.policy_names).index("i")
     pi_idx = list(model.policy_names).index("pi")
@@ -665,15 +573,7 @@ def scalar_diagnostics(
     policy_out: Array,
     defs: Dict[str, Array],
 ) -> Dict[str, float]:
-    """Top-level disaster diagnostics dispatcher.
-
-    Returns a dict of scalars to log, namespaced per equation as
-    ``eq1_diag/<name>``, ``eq2a_diag/``, ``eq2_diag/``, ``eq3_diag/``,
-    ``eq4a_diag/``, ``eq4_diag/``, ``eq5_diag/``, ``eq7_diag/``,
-    ``eq8_diag/`` and ``eq9_diag/``. Each decomposition is guarded on some
-    of the keys it reads (from ``defs`` or the model's names), so it is
-    skipped for ablations that drop those definitions.
-    """
+    """Return namespaced ``eq*_diag/<metric>`` scalars for eq1..eq9 (skipping blocks whose ``defs`` keys are absent)."""
     out: Dict[str, float] = {}
 
     if "pi_tilda" in defs and "y_z" in defs:

@@ -1,10 +1,4 @@
-"""Evaluation suite for trained DEQN models.
-
-Standard accuracy metrics (Azinovic et al. 2022, Den Haan & Marcet 1994): Euler
-equation errors, market clearing, simulated moments, stability, and Dynare
-cross-checks. This module re-exports the public surface of the ``evaluate``
-package, so ``from deqn_jax.evaluate import ...`` works.
-"""
+"""Evaluation suite (Azinovic et al. 2022, Den Haan & Marcet 1994): Euler errors, moments, stability, and Dynare checks."""
 
 from deqn_jax.evaluate.cli import run_evaluate_cli
 from deqn_jax.evaluate.diagnostics import (

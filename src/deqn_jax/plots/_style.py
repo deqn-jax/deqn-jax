@@ -1,9 +1,4 @@
-"""Internal styling helpers for DEQN-JAX plots.
-
-Centralises rcParams tweaks and colour choices so every plot function
-gets the same visual language. Callers can pass their own ``ax`` to
-escape the context; otherwise each function applies these defaults.
-"""
+"""Shared matplotlib rcParams context, axis helper, and colour palette."""
 
 from __future__ import annotations
 
@@ -12,8 +7,6 @@ from typing import Iterator, Optional
 
 import matplotlib.pyplot as plt
 
-# Compact sans-serif, thin grid, small marks. Roughly matches matplotlib's
-# "seaborn-v0_8-whitegrid" but without importing seaborn.
 _RC_DEFAULTS = {
     "axes.grid": True,
     "axes.spines.top": False,
@@ -47,13 +40,9 @@ def get_ax(ax: Optional["plt.Axes"] = None, figsize=(6, 4)) -> "plt.Axes":
     return ax_new
 
 
-# Colour palettes -----------------------------------------------------------
-
-
 def p_disaster_palette(p_values):
-    """Ordered colours for a p_disaster sweep (increasing p → darker)."""
+    """Ordered viridis colours for a p_disaster sweep (increasing p → lighter)."""
     import numpy as np
 
     n = len(p_values)
-    # Avoid the very light end of viridis so the lowest p is still visible.
     return plt.cm.viridis(np.linspace(0.15, 0.9, max(n, 2)))[:n]

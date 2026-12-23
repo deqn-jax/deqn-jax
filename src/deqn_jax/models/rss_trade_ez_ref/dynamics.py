@@ -1,18 +1,8 @@
-"""State transition of the RSS trade DSGE (writeup §3 plus the endogenous states).
+"""State transition for RSS trade DSGE (writeup §3, eqs. (34)–(35)).
 
-One measure for simulation and quadrature: the shock vector is ``2 n²``
-standard normals (log-volatility innovations first, then tariff innovations,
-importer-major), and the tariff step maps its innovation through the
-truncated-normal transport ``T(z; mu, sigma) = mu + sigma Phi^-1(Phi(a) +
-(1 - Phi(a)) Phi(z))``, ``a = (0 - mu)/sigma`` — CDF matching of the standard
-normal onto ``N(mu, sigma^2)`` truncated to ``[0, inf)`` — so tariffs never
-go negative and the expectation operator integrates the same law the
-simulator draws from.
-
-Endogenous states advance from the policy (``K``, ``A``, ``U_store``), as
-in the reference (the law-of-motion residual enforces the accumulation
-identity). The scaffolding columns (``homo``, ``homo_1``, ``A_min``,
-``a_mask``) are constants of the replica and pass through unchanged.
+Shocks: ``2 n^2`` standard normals (log-vol, then tariff). Tariffs use
+truncated-normal CDF transport onto ``[0, inf)`` so simulation and quadrature
+share one law. ``K, A, U_store`` advance from policy; scaffolding passes through.
 """
 
 from __future__ import annotations
@@ -38,11 +28,7 @@ def normal_ppf(u: Array) -> Array:
 def transport_truncated_normal(
     z: Array, mu: Array, sigma: Array, low: float = 0.0
 ) -> Array:
-    """Map a standard-normal draw/node ``z`` to ``N(mu, sigma^2)`` truncated to
-    ``[low, inf)`` by CDF matching. Monotone in ``z`` and differentiable; the
-    truncated law when ``z ~ N(0, 1)`` up to the 1e-7 probability clips, which
-    put a tiny atom at each tail (outside the monomial nodes at |z| = sqrt(18)
-    for the calibrated means)."""
+    """CDF-match ``z ~ N(0, 1)`` onto ``N(mu, sigma^2)`` truncated to ``[low, inf)``."""
     a = (low - mu) / (sigma + 1e-10)
     phi_a = normal_cdf(a)
     u = phi_a + (1.0 - phi_a) * normal_cdf(z)

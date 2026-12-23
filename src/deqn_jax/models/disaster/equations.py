@@ -1,15 +1,9 @@
-"""Equilibrium equations for Disaster (NK-DSGE) model.
+"""Equilibrium equations for the CMR-style NK-DSGE disaster model (11 policies, 11 equations).
 
-11 policies, 11 equations. Analytical eliminations (12 original → 11 policies):
-  1. s (marginal cost) — from cost minimization FOC
-  2. L (leverage) — from balance sheet identity: L = q*k / n
-  3. omega_bar (default threshold) — from bank participation constraint via Newton solver
-
-K_p/K_w are direct network outputs. Their definition equations (eq2a, eq4a) link them
-to pi/w_tilda, and recursion equations (eq2b, eq4b) enforce forward-looking consistency.
-The definition equations use log-space residuals; the recursion equations use the
-ratio form RHS/K - 1, which is linear in the next-period terms.
-c is a network output; eq9 (resource constraint) enforces consistency.
+Eliminated in ``definitions()``: ``s`` (cost minimization), ``L = q*k/n`` (balance
+sheet), and ``omega_bar`` (bank participation via projected Newton). Definition
+equations (eq2a, eq4a) use log-space; forward recursions use ``RHS/LHS - 1``
+(linear in next-period terms).
 """
 
 from typing import Dict
@@ -81,29 +75,11 @@ def S_adj_prime(ratio: Array, mu_z_ss: float, kappa: float) -> Array:
 def solve_omega_bar(
     target: Array, sigma: float, mu_mon: float, n_iter: int = 10, init: float = 0.488
 ) -> Array:
-    """Solve bank participation constraint for omega_bar via Newton's method.
+    """Solve bank participation ``h(w) = Gamma(w) - mu_mon*G(w) = target`` via projected Newton.
 
-    Eq8 rearranged: h(omega_bar) = target, where
-        h(w) = w*(1 - F(w)) + (1 - mu_mon)*G(w)   [= Gamma(w) - mu_mon*G(w)]
-        h'(w) = (1 - F(w)) - mu_mon * G'(w)        [= Gamma'(w) - mu_mon*G'(w)]
-        target = (L_lag - 1) / (L_lag * R_k / R_lag)
-
-    Properties:
-    - h is smooth, monotonically increasing for omega < ~1.1
-    - h'(omega_ss=0.488) ≈ 0.98 — well-conditioned
-    - Newton converges in ~2 iterations from init to omega_ss (< 1e-8 error)
-    - 10 fixed iterations for safety; clip [0.01, 3.0] for robustness
-
-    Implementation note: this is a *projected* Newton (clip in [0.01, 3.0]
-    each iteration so ``log(omega)`` inside ``F_omega``/``G_omega`` stays
-    defined). We tried swapping to ``optimistix.Newton`` (2026-05-08) but
-    its pure-Newton steps diverge into the infeasible region during early
-    training, where ``log(omega ≤ 0)`` blows up and lineax sees NaN.
-    The hand-rolled fixed-iter projected-Newton below is the appropriate
-    primitive for this constrained sub-problem.
-
-    JAX compatible: a fixed iteration count run with ``lax.scan``; autodiff
-    works via the chain rule through the Newton steps.
+    ``target = (L_lag - 1) / (L_lag * R_k / R_lag)``. Clips ``w`` to
+    ``[0.01, 3.0]`` each iteration (keeping ``log(w)`` defined) in a fixed-count
+    ``lax.scan`` so autodiff differentiates through the steps.
     """
     omega = jnp.full_like(target, init)
 
@@ -120,21 +96,12 @@ def solve_omega_bar(
 
 
 def _soft_floor(x: Array, eps: float, sharpness: float = 10.0) -> Array:
-    """Smooth approximation of max(x, eps) with non-vanishing gradients.
-
-    Uses scaled softplus: eps + softplus(sharpness*(x - eps)) / sharpness
-    """
+    """Smooth ``max(x, eps) = eps + softplus(sharpness * (x - eps)) / sharpness``."""
     return eps + jax.nn.softplus(sharpness * (x - eps)) / sharpness
 
 
 def definitions(state: Array, policy: Array, constants: Dict) -> Dict[str, Array]:
-    """Compute derived quantities.
-
-    Dependency order: R_k → target → omega_bar (Newton) → F,G,Gamma → n,L.
-    R_k depends on (h, w_tilda, q, pi, states) but NOT on omega_bar,
-    so there is no circular dependency.
-    c comes from network output (p.c), not computed analytically.
-    """
+    """Derived quantities in acyclic order: ``R_k -> target -> omega_bar -> F,G,Gamma -> n,L``."""
     st = SPEC.unpack_state(state)
     p = SPEC.unpack_policy(policy)
     c = constants  # shorthand
@@ -142,12 +109,7 @@ def definitions(state: Array, policy: Array, constants: Dict) -> Dict[str, Array
     # Inflation indexation
     pi_tilda = c["pi_ss"] ** c["iota"] * st.pi_lag ** (1 - c["iota"])
     pi_w_tilda = c["pi_ss"] ** c["iota_w"] * st.pi_lag ** (1 - c["iota_w"])
-    # Nominal wage inflation. w_tilda is the wage divided by price AND trend
-    # (z*), so the growth factor belongs here: W_t/W_{t-1} = pi * mu_z *
-    # w_tilda/w_tilda_lag. Wages that are not reoptimised are indexed to
-    # growth too, with weight iota_mu on current growth. At the steady
-    # state the ratio of the index to wage inflation is then pi_w_tilda/pi,
-    # the same form as the price block.
+    # Nominal wage inflation: W_t/W_{t-1} = pi * mu_z * w_tilda / w_tilda_lag (w_tilda detrended by P*z*).
     pi_w = p.pi * st.mu_z * p.w_tilda / st.w_tilda_lag
     mu_w_tilda = st.mu_z ** c["iota_mu"] * c["mu_z_ss"] ** (1 - c["iota_mu"])
     wage_index_ratio = pi_w_tilda * mu_w_tilda / pi_w
@@ -157,9 +119,8 @@ def definitions(state: Array, policy: Array, constants: Dict) -> Dict[str, Array
     S_val = S_adj(i_ratio, c["mu_z_ss"], c["kappa"])
     S_prime_val = S_adj_prime(i_ratio, c["mu_z_ss"], c["kappa"])
 
-    # Capital and returns (NO dependency on omega_bar)
     k = (1 - c["delta"]) * st.k_lag / st.mu_z + (1 - S_val) * p.i
-    # Marginal cost — solved analytically from cost minimization (eliminates eq10)
+    # Marginal cost from cost minimization (eliminates s).
     s = (
         (1.0 / st.eps)
         * (st.mu_z * p.h / st.k_lag) ** c["alpha"]
@@ -171,52 +132,31 @@ def definitions(state: Array, policy: Array, constants: Dict) -> Dict[str, Array
         "tau_k"
     ] * c["delta"]
 
-    # omega_bar — solved analytically from the bank participation constraint.
-    # This eliminates eq8 of the ORIGINAL 12-equation system; the shipped
-    # residual set keeps its own "eq8_entrepreneur_contract" (a different
-    # equation, renumbered after the eliminations).
-    # h(omega) = target where h(omega) = omega*(1-F) + (1-mu_mon)*G = Gamma - mu_mon*G
+    # Default threshold omega_bar from bank participation: h(omega) = target.
     target = (st.L_lag - 1.0) / (st.L_lag * R_k / st.R_lag + 1e-10)
     omega_bar = solve_omega_bar(target, c["sigma_omega"], c["mu_mon"])
 
-    # Financial frictions (using solved omega_bar)
     F_val = F_omega(omega_bar, c["sigma_omega"])
     G_val = G_omega(omega_bar, c["sigma_omega"])
     Gamma_val = Gamma(omega_bar, c["sigma_omega"])
 
-    # Newton solver diagnostics
     G_prime_val = G_omega_prime(omega_bar, c["sigma_omega"])
     newton_h_prime = (1.0 - F_val) - c["mu_mon"] * G_prime_val
     newton_h_val = omega_bar * (1.0 - F_val) + (1.0 - c["mu_mon"]) * G_val
     newton_residual = jnp.abs(newton_h_val - target)
 
-    # Net worth: entrepreneur keeps (1-Gamma) share of gross return on capital
+    # Net worth and balance-sheet leverage L = q*k / n.
     n = (c["gamma_e"] / (p.pi * st.mu_z)) * (
         1.0 - Gamma_val
     ) * R_k * st.q_lag * st.k_lag + c["w_e"]
-
-    # Leverage — balance sheet identity (eliminates eq12)
     L = p.q * k / (n + 1e-8)
 
-    # Output
     y_z = (
         st.eps * (st.k_lag / st.mu_z) ** c["alpha"] * p.h ** (1 - c["alpha"]) - c["Phi"]
     )
-
     y_gdp = st.g + p.c + p.i / st.mu_ups
 
-    # Interest rate (Taylor rule) with effective lower bound.
-    # The raw Taylor prescription can go deeply below 1 in disaster or
-    # recession states. Central banks face an empirical lower bound —
-    # historically slightly below 0% (SNB held -0.75% annual for seven
-    # years, ECB and BoJ similar), with the floor set by cash-storage
-    # costs and preferences for deposit holdings. Apply a soft floor at
-    # R_lb (configurable, default 1.0) so R stays ≥ R_lb in expectation.
-    # Sharpness=500: the softplus wedge on R itself is ~2.5e-7 at SS, but
-    # its EQUILIBRIUM effect on the solved pi_ss is -8e-5 in logs
-    # (amplified x6.67 by interest smoothing and x2 by 1/(alpha_pi - 1);
-    # counterfactual re-solve, 2026-07 audit — docs/dev/disaster/disaster_corrected.tex
-    # errata item 12).
+    # Taylor rule with soft ELB at R_lb (steady_state.consistent_targets inverts the floor for R_ss).
     R_taylor = (
         c["R_ss"]
         * (st.R_lag / c["R_ss"]) ** c["rho_p"]
@@ -228,10 +168,7 @@ def definitions(state: Array, policy: Array, constants: Dict) -> Dict[str, Array
     R_lb_sharpness = c.get("R_lb_sharpness", 100.0)
     R = _soft_floor(R_taylor, R_lb, sharpness=R_lb_sharpness)
 
-    # Calvo inner terms — used by eq2a and eq4a.
-    # K_p_inner = (1 - xi*(pi_tilda/pi)^-5) / (1-xi). Passed through
-    # _soft_floor because the subtraction can go negative past the
-    # Calvo validity edge (pi > ~1.1*pi_tilda).
+    # Calvo inner terms; soft-floored at 0.01 against crossing the validity edge.
     K_p_inner = (1 - c["xi_p"] * (pi_tilda / p.pi) ** (1 / (1 - c["lambda_f"]))) / (
         1 - c["xi_p"]
     )
@@ -280,22 +217,10 @@ def anchor_gate(
     anchor_lin_policy: Array,
     constants: Dict,
 ) -> Array:
-    """Kink-aware anchor gate (composite_loss.anchor_gate=true).
+    """ELB anchor gate: ``sigmoid(400 * (R_taylor - R_lb - 0.005))``, 0 where non-finite.
 
-    Down-weights anchor points where the BK linearization is the WRONG local
-    model: wherever the linearized policy puts the Taylor prescription at or
-    below the rate floor, the true policy obeys floor dynamics the linear
-    anchor cannot represent (the floor kink has slope ~1 above, ~0 below;
-    the linearization is blind to it — 2026-07 audit: the economy visits
-    that region ~12% of quarters). Teaching the no-floor linearization there
-    is teaching lies; this gate stops it.
-
-    weight = sigmoid(k * (R_taylor - R_lb - margin)), evaluated ONCE on the
-    fixed anchor cloud at trainer setup (pre-JIT, zero runtime cost).
-    margin=0.005 and k=400 are fixed a priori (EWM protocol style, never
-    tuned on reported metrics): at the SS gap (~0.0116) weight ≈ 0.93; at
-    the floor ≈ 0.12; below → 0. Non-finite R_taylor (linear policy
-    extrapolated into infeasibility) → weight 0.
+    Down-weights BK anchor points near/below the rate floor where the linear
+    rule misses the ELB kink; evaluated once at trainer setup.
     """
     defs = definitions(anchor_points, anchor_lin_policy, constants)
     r_gap = defs["R_taylor"] - constants.get("R_lb", 1.0) - 0.005
@@ -322,31 +247,19 @@ def equations(
 
     residuals = {}
 
-    # Residuals are unit-free: LHS/RHS - 1 = 0 for most equations, log
-    # differences for eq2a/eq4a, a difference for eq8. This keeps the
-    # equations O(1) and improves gradient balance.
-
-    # Eq 1: Price Phillips (F_p recursion) — divide by F_p
+    # Eq 1: Price Phillips F_p recursion (RHS/F_p - 1)
     eq1_expect = (defs_n["pi_tilda"] / p_n.pi) ** (1 / (1 - c["lambda_f"])) * p_n.F_p
     residuals["eq1_price_phillips_F"] = (
         p.lambda_z * defs["y_z"] + c["beta"] * c["xi_p"] * eq1_expect
     ) / (p.F_p + 1e-8) - 1.0
 
-    # Eq 2a: K_p definition — log-space (K_p = F_p * K_p_inner^(1-lambda_f))
-    # Uses _soft_floor'd K_p_inner from definitions(). A pure log-space
-    # reformulation (log1mexp) was attempted and reverted — see commit
-    # history; the diagnostics it left behind were removed 2026-09.
+    # Eq 2a: K_p = F_p * K_p_inner^(1 - lambda_f) (log-space)
     K_p_analytical = p.F_p * defs["K_p_inner"] ** (1 - c["lambda_f"])
     residuals["eq2a_Kp_definition"] = jnp.log(p.K_p + 1e-8) - jnp.log(
         K_p_analytical + 1e-8
     )
 
-    # Eq 2b: K_p recursion — ratio form K_p = E[RHS] → RHS/K_p - 1 = 0.
-    # Ratio form is LINEAR in next-period terms (after dividing by K_p which
-    # is current-period, hence outside the expectation). Linear averaging
-    # across shock samples therefore correctly computes E[RHS]/K_p - 1.
-    # The previous log-space form enforced E[log(RHS)] = log(K_p), which
-    # by Jensen's inequality is a different (geometric-mean) fixed point.
+    # Eq 2b: K_p recursion (RHS/K_p - 1, linear in next-period terms)
     eq2_ratio_next = (defs_n["pi_tilda"] / p_n.pi) ** (
         c["lambda_f"] / (1 - c["lambda_f"])
     )
@@ -383,8 +296,7 @@ def equations(
         K_w_analytical + 1e-8
     )
 
-    # Eq 4b: K_w recursion — ratio form K_w = E[RHS] → RHS/K_w - 1 = 0.
-    # Same Jensen-correctness argument as Eq 2b.
+    # Eq 4b: K_w recursion (RHS/K_w - 1)
     eq4_ratio_next = defs_n["wage_index_ratio"] ** (
         c["lambda_w"] / (1 - c["lambda_w"]) * (1 + c["sigma_L"])
     )
@@ -393,12 +305,7 @@ def equations(
     )
     residuals["eq4b_Kw_recursion"] = eq4_rhs / (p.K_w + 1e-8) - 1.0
 
-    # Eq 5: Consumption Euler — multiply by habit_now, divide by mu_z
-    # Sharpness=100: at SS habit≈0.42, eps=0.01 → wedge ~1e-20 (vs ~1.6e-3
-    # at default sharpness=10). Default sharpness was chosen for K_inner
-    # floors where x≈1, eps=0.01 keeps the wedge negligible; for habit
-    # the (x-eps)/eps ratio is ~40 not ~99 and the wedge propagates into
-    # eq5 → λ_z → eq2b → π, shifting SS by ~0.17%.
+    # Eq 5: Consumption Euler (sharpness=100 keeps the habit floor wedge ~1e-20 at SS)
     habit_now = _soft_floor(p.c * st.mu_z - c["b"] * st.c_lag, 1e-2, sharpness=100.0)
     habit_next = _soft_floor(p_n.c * st_n.mu_z - c["b"] * p.c, 1e-2, sharpness=100.0)
     residuals["eq5_consumption_euler"] = (

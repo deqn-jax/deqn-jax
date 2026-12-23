@@ -1,17 +1,4 @@
-"""Equilibrium equations for Brock-Mirman with endogenous labor.
-
-Two residuals:
-
-    euler     = u'(c) - beta * u'(c') * (1 + mpk' - delta)
-    labor_foc = psi * L^theta - w * u'(c)
-
-Both in raw residual form. MC-safe (residuals are linear in shock-
-dependent quantities), and free of the u_c-division trap that the
-LHS-normalized dimensionless form introduces for Euler. The labor
-FOC is intratemporal, so shock structure is irrelevant -- any
-consistent form is fine; raw keeps magnitudes commensurable with the
-Euler residual for shared optimizer dynamics.
-"""
+"""Raw MC-safe FOCs for ``bm_labor``: ``euler = u'(c) - beta*u'(c')*(1+mpk'-delta)`` and ``labor_foc = psi*L^theta - w*u'(c)``."""
 
 from typing import Dict
 

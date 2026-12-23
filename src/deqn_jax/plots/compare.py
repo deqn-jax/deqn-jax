@@ -1,13 +1,4 @@
-"""Multi-run comparison plots + training-log parsing.
-
-``parse_log`` turns a deqn-jax training log file into one or more
-``history`` dicts keyed by run name. Supports the standard marker
-convention ("==== name starting ...") that our sweep scripts use, and a
-simpler single-run helper.
-
-The plot functions here take dicts of histories and overlay them — the
-high-level view for ablation studies.
-"""
+"""Training-log parsing and multi-run loss comparison plots."""
 
 from __future__ import annotations
 
@@ -19,10 +10,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from deqn_jax.plots._style import deqn_style, get_ax
-
-# ---------------------------------------------------------------------------
-# Log parsing
-# ---------------------------------------------------------------------------
 
 _RUN_RE = re.compile(r"==== (\S+) (starting|finished).*$", re.M)
 _STEP_RE = re.compile(r"\[(\d+)/(\d+)\] loss=([\d.eE+-]+) \| grad=([\d.eE+-]+)")
@@ -48,16 +35,9 @@ def _extract_history_from_block(block: str) -> Dict:
 
 
 def parse_log(path) -> Dict[str, Dict]:
-    """Parse a training log that may contain multiple runs.
+    """Parse a multi-run log delimited by ``==== <name> starting/finished`` lines.
 
-    Run boundaries are detected by lines matching:
-
-        ==== <run_name> starting ... ====
-        ...
-        ==== <run_name> finished ... ====
-
-    Returns ``{run_name: history_dict}``. History dicts have keys
-    ``episodes``, ``loss``, ``grad_norm``, ``best`` (None if absent).
+    Returns ``{run_name: {episodes, loss, grad_norm, best}}``.
     """
     text = Path(path).read_text()
     runs: Dict[str, Dict] = {}
@@ -71,18 +51,9 @@ def parse_log(path) -> Dict[str, Dict]:
 
 
 def parse_log_single(path, run_name: str) -> Dict[str, Dict]:
-    """Parse a log file containing a single run; assign it ``run_name``.
-
-    Convenience for logs that don't use the ``==== starting ====`` markers
-    or whose marker wording the outer runner mangled.
-    """
+    """Parse a single-run log without ``====`` delimiters under ``run_name``."""
     text = Path(path).read_text()
     return {run_name: _extract_history_from_block(text)}
-
-
-# ---------------------------------------------------------------------------
-# Plots
-# ---------------------------------------------------------------------------
 
 
 def plot_multi_run_loss(
@@ -93,15 +64,7 @@ def plot_multi_run_loss(
     best_marker: bool = True,
     palette=None,
 ) -> plt.Axes:
-    """Overlay loss curves for multiple runs, one line per run.
-
-    Args:
-        runs: ``{run_label: history_dict}``. Key is used as the legend label.
-        ax: existing Axes.
-        log_y: log-scale y-axis.
-        best_marker: show ``history['best']`` as a point per run.
-        palette: iterable of colours. If None, uses matplotlib defaults.
-    """
+    """Overlay loss curves for ``{label: history_dict}``, optionally marking ``history['best']``."""
     with deqn_style():
         ax = get_ax(ax, figsize=(8, 5))
         items = list(runs.items())
@@ -130,15 +93,7 @@ def plot_schedule_alignment(
     log_x: bool = True,
     log_y: bool = True,
 ) -> plt.Axes:
-    """Loss vs **total gradient updates** (not cycles).
-
-    Exposes same-compute comparisons across runs that use different
-    schedules (single-update vs sweep-based, etc.). X-axis is
-    ``cycle × updates_per_cycle``.
-
-    Args:
-        runs_with_updates: ``{label: (history_dict, updates_per_cycle)}``.
-    """
+    """Overlay loss vs total gradient updates (``cycle * updates_per_cycle``) for ``{label: (history, updates_per_cycle)}``."""
     with deqn_style():
         ax = get_ax(ax, figsize=(8, 5))
         for label, (history, updates_per_cycle) in runs_with_updates.items():

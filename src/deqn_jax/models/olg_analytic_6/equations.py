@@ -1,24 +1,6 @@
-"""Equilibrium equations for 6-agent OLG.
+"""Five LHS-normalized Euler equations for 6-agent OLG (``h = 1..5``): ``1 - beta * r' * u'(c'^{h+1}) / u'(c^h) = 0``.
 
-Five Euler equations, one per savings-choosing agent (h = 1..A-1):
-
-    u'(c_t^h) = beta * E[r_{t+1} * u'(c_{t+1}^{h+1})]
-
-Normalized residual form: 1 - beta * r' * u'(c'^{h+1}) / u'(c^h). The
-division is by the CURRENT-period marginal utility u'(c^h), which is
-deterministic given (state, policy) — so under per-shock averaging
-E_shock[resid] = 1 - beta * E[r' u_c']/u_c, zero at equilibrium and free
-of the Jensen-under-reciprocal trap that dividing by a SHOCK-DEPENDENT
-quantity would introduce. (See the equations() docstring for the full
-rationale.)
-
-The 5x per-agent dimension of the residual comes out as 5 separate
-named equations (euler_h1..euler_h5) so the reweighting machinery can
-balance them independently.
-
-Timing detail: agent h at time t, who saves k^{h+1}, gets consumption
-c'^{h+1} at time t+1 when they age into cohort h+1. So the Euler for
-savings-choosing agent h involves c_{t+1}^{h+1}, NOT c_{t+1}^{h}.
+Dividing by current-period ``u'(c^h)`` is MC-safe and equalizes the ~40x scale gap across cohorts.
 """
 
 from typing import Dict
@@ -32,11 +14,7 @@ EQUATION_NAMES = tuple(f"euler_h{h + 1}" for h in range(A - 1))
 
 
 def definitions(state: Array, policy: Array, constants: Dict) -> Dict[str, Array]:
-    """Shape-agnostic: works on either 1-D unbatched state (shape [n_states])
-    or 2-D batched state (shape [batch, n_states]), because unpack_state
-    returns named fields with matching leading dims and we never reference
-    a batch axis explicitly.
-    """
+    """Derived aggregates ``K, L, r, w, Y`` and per-cohort ``inc_h, c_h, u_c_h`` (1-D or 2-D batch)."""
     s = SPEC.unpack_state(state)
     p = SPEC.unpack_policy(policy)
     alpha = constants["alpha"]
@@ -68,19 +46,10 @@ def definitions(state: Array, policy: Array, constants: Dict) -> Dict[str, Array
 
     s_full = jnp.stack([p.s1, p.s2, p.s3, p.s4, p.s5, zero], axis=-1)
     c = inc - s_full
-    # Clamp c before computing u'(c). Floor at 1e-3 caps u_c at 1000 for
-    # log utility -- enough to leave meaningful gradient space to the
-    # Euler, while preventing the explosion that a 1e-12 floor would give
-    # on untrained states. Infeasibility is handled by the definition_bounds
-    # penalty on c (in __init__.py), which drives the policy out of the
-    # negative-c region; the clamp here just keeps the Euler from turning
-    # infeasible states into gradient noise. The true c (pre-clamp) is
-    # what goes into the penalty and is reported in diagnostics.
+    # Clamp c at 1e-3 for u'(c) only; raw c enters definition_bounds penalties.
     u_c = jnp.power(jnp.maximum(c, 1e-3), -gamma)
 
-    # Per-agent capital (k^h) is NOT added to defs to avoid name collisions
-    # with state_names = ("k2", ..., "k6") in IRF recording. Read k^h from
-    # the state directly where needed; k^1 is always 0 (newborn).
+    # Omit k2..k6 from defs to avoid colliding with state_names in IRF dicts.
     defs = {"K": K, "L": L, "r": r, "w": w, "Y": Y}
     for h in range(A):
         defs[f"inc{h + 1}"] = inc[..., h]
@@ -97,19 +66,7 @@ def equations(
     next_policy: Array,
     constants: Dict,
 ) -> Dict[str, Array]:
-    """Five Euler equations, each normalized by its own (shock-independent) LHS.
-
-    Per-agent u'(c^h) varies by ~40x between young and old agents because
-    consumption varies by ~40x at SS. Raw residuals u'(c^h) - beta E[r' u'(c'^{h+1})]
-    inherit that per-agent scale, so the loss is dominated by old-agent
-    equations and the optimizer starves the young-agent ones. Dividing
-    each residual by its own LHS (u'(c^h)) gives a dimensionless equation:
-
-        resid_h = 1 - beta * r_{t+1} * u'(c_{t+1}^{h+1}) / u'(c_t^h)
-
-    MC-safe: u'(c^h) is shock-independent (current-state quantity), so
-    it's a pass-through scalar -- no Jensen issue from the normalization.
-    """
+    """Compute ``euler_h1..euler_h5``: ``1 - beta * r_{t+1} * u'(c_{t+1}^{h+1}) / u'(c_t^h)``."""
     beta = constants["beta"]
 
     defs = definitions(state, policy, constants)

@@ -18,7 +18,7 @@ def step(state: Array, policy: Array, shock: Array, constants: Dict) -> Array:
     """Next state.
 
         k_j'    = policy.k_j_next
-        ln z_j' = rho_z ln z_j + sigma_eps (eps_j + eps_agg)
+        z_j'    = rho_z z_j + sigma_eps (eps_j + eps_agg)   (z_j = ln Z_j)
 
     Shock convention: shock[:, 0..N-1] are the country-specific innovations;
     shock[:, N] is the aggregate innovation hitting all countries.

@@ -1,14 +1,7 @@
-"""Deterministic exogenous paths of the CDICE economy, as functions of time.
+"""Deterministic annual exogenous paths of CDICE as functions of ``t`` (years since 2015).
 
-Time enters the model as the state ``tau = 1 - exp(-vartheta * t)`` (t in
-years since 2015), which maps the infinite horizon onto [0, 1) so the network
-sees a bounded input. Every path below takes real time ``t``; ``real_time``
-and ``next_tau`` convert between the two clocks. Annual time step throughout.
-
-Growth rates (``gr_tfp``, ``gr_lab``) are the instantaneous rates d log X / dt
-at t; the model uses them, not the discrete ratios X_{t+1}/X_t, in the growth
-correction of the budget constraint and in the effective discount factor, as
-the reference does.
+Clock: ``tau = 1 - exp(-vartheta * t)`` in ``[0, 1)``. ``gr_tfp`` and ``gr_lab``
+are instantaneous rates ``d log X / dt``.
 """
 
 from typing import Dict

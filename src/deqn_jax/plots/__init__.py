@@ -1,36 +1,8 @@
-"""Plotting utilities for DEQN-JAX.
+"""Plotting helpers for training histories, IRFs, and solution checks.
 
-Each ``plot_*`` function is a pure function of its data plus optional
-styling arguments. All return a ``matplotlib.axes.Axes`` (or a ``Figure``
-for multi-panel plots) so callers can compose them into their own
-layouts. ``matplotlib`` is a core dependency of the package.
-
-Design principles
------------------
-- **Data, not I/O**: functions take pre-parsed history dicts, trained
-  policy networks, or simulated trajectories — never file paths.
-- **Ax-composable**: pass ``ax=None`` to create a standalone figure,
-  or ``ax=your_axes`` to draw into a subplot you already have.
-- **Log-parsing lives in** ``deqn_jax.plots.compare`` for multi-run
-  use; not baked into individual plot functions.
-
-Public entry points
--------------------
-Training diagnostics from a ``history`` dict returned by
-``train_from_config``::
-
-    from deqn_jax.plots import plot_loss_curve, plot_grad_norm
-
-IRF / GIRF from an ``irf_results`` dict returned by
-``deqn_jax.evaluate.irf.run_irf`` / ``run_girf``::
-
-    from deqn_jax.plots import plot_irf_grid
-
-Multi-run comparison from parsed log files::
-
-    from deqn_jax.plots.compare import parse_log, plot_multi_run_loss
-
-See individual module docstrings for the exact data contracts.
+``plot_*`` functions take in-memory dicts or ``SolutionCheck`` objects and
+return a ``matplotlib`` ``Axes`` (single-panel, accepting ``ax``) or ``Figure``
+(multi-panel). Log-file parsing lives in ``deqn_jax.plots.compare``.
 """
 
 from deqn_jax.plots.compare import (

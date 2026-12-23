@@ -1,25 +1,7 @@
-"""Steady state and init sampler for 6-agent OLG.
+"""Zero-shock steady state, init sampler, and Krueger-Kubler (2004) analytic policy for 6-agent OLG.
 
-The model has i.i.d. shocks, so there is no deterministic stationary
-distribution -- but there IS a zero-shock steady state: apply the
-analytic policy at shock realisation (eta_mid, delta_mid) and find the
-fixed point in capital holdings. That's the reference point for warm
-start and IRFs.
-
-Derivation of the zero-shock SS:
-
-    k^{h+1} = beta_h * inc^h,         inc^h = r * k^h + w * labor^h,
-    K = sum_h k^h,
-    r = alpha * eta_mid * K^(alpha-1) + (1 - delta_mid),
-    w = (1 - alpha) * eta_mid * K^alpha.
-
-Labor is 1 for agent 1, 0 otherwise, so agent 1's income is wage only;
-agent 2 onward carry financial income r * k^h. Substituting the aging
-rule k^{h+1} = beta_h inc^h iteratively gives a 1-D fixed-point equation
-in K alone, solved here by damped iteration.
-
-Init sampler: uniform rect around the zero-shock SS, plus binary eta /
-delta drawn uniformly from the four shock states.
+At ``(eta_mid, delta_mid)``, ``k^{h+1} = beta_h * inc^h`` reduces to a 1-D fixed
+point in ``K = sum_h k^h`` solved by damped iteration.
 """
 
 from typing import Dict, Tuple

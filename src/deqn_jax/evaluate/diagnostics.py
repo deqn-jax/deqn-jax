@@ -22,14 +22,7 @@ def _eval_policy(policy_net, state):
 
 
 def _sim_seed_state(model, key):
-    """Simulation seed for the ergodic diagnostics.
-
-    Models with a closed-form steady state start there (the historical
-    behavior). Models with ``steady_state_fn=None`` (olg_lifecycle family)
-    start from one ``init_state_fn`` draw — the burn-in then carries the
-    trajectory to the ergodic set. Returns ``(state0 [1, n_states],
-    ss_state | None, ss_policy | None)``.
-    """
+    """Return ``(state0 [1, n_states], ss_state | None, ss_policy | None)`` (SS if available, else one ``init_state_fn`` draw)."""
     if model.steady_state_fn is not None:
         ss_state, ss_policy = model.steady_state_fn(model.constants)
         return ss_state[None, :], ss_state, ss_policy
@@ -38,29 +31,14 @@ def _sim_seed_state(model, key):
 
 
 def _evaluator_quadrature(expectation_type, n_shocks, nodes_per_dim):
-    """Deterministic shock rule for the evaluator's expectations.
-
-    Deterministic rules (`gauss_hermite`/`quadrature`/`gh`, `monomial`) are
-    honored; anything else (`mc`, the training default) gets Gauss-Hermite.
-    Returns ``(nodes [n_nodes, n_shocks], weights [n_nodes])`` as jnp arrays.
-    """
+    """Deterministic ``(nodes, weights)`` for evaluation; non-quadrature types default to Gauss-Hermite, falling back to monomial if the GH grid cap trips."""
     if expectation_type not in QUADRATURE_EXPECTATION_TYPES:
-        # 'mc' and anything else non-deterministic: keep the evaluator's
-        # own deterministic operator (see euler_equation_errors).
         expectation_type = "gauss_hermite"
     quadrature = build_quadrature(expectation_type, n_shocks, nodes_per_dim)
     if quadrature is None:
-        # The Gauss-Hermite grid exceeds its safety cap; the linear-cost
-        # degree-3 monomial rule is the deterministic fallback here (the
-        # trainer falls back to Monte Carlo instead).
         quadrature = build_quadrature("monomial", n_shocks, nodes_per_dim)
     qn, qw = quadrature
     return jnp.asarray(qn), jnp.asarray(qw)
-
-
-# ---------------------------------------------------------------------------
-# 1. Euler Equation Errors
-# ---------------------------------------------------------------------------
 
 
 def euler_equation_errors(
@@ -73,53 +51,15 @@ def euler_equation_errors(
     n_quadrature_points: Optional[int] = None,
     conditional_expectation: bool = False,
 ) -> Dict[str, Any]:
-    """Simulate a long stochastic path and compute Euler residuals everywhere.
+    """Simulate a path and score Euler residuals (Azinovic et al. 2022).
 
-    This is the gold standard for DEQN accuracy (Azinovic et al. 2022);
-    ``print_euler_errors`` reports the log10(|residual|) distribution.
-    Each row is the residual at the shock drawn that period, except for
-    discrete-chain models (exact expectation over the chain), two-stage
-    models (expectation by the deterministic rule below) and, with
-    ``conditional_expectation=True``, stochastic single-stage models
-    (including disaster mixtures). All expectation modes delegate to
-    ``training.loss.expected_residuals`` so training and evaluation evaluate
-    the exact same expectation operator.
+    Discrete-chain, two-stage, and ``conditional_expectation=True`` stochastic
+    models delegate to ``training.loss.expected_residuals`` using
+    ``expectation_type`` (``mc`` maps to Gauss-Hermite; default nodes per dim:
+    16 for 1D, else 3 for two-stage and 5 for conditional expectation).
+    Sequence networks raise. ``burn_in=None`` defaults to ``min(500, n_periods // 5)``.
 
-    Args:
-        policy_net: Trained memoryless policy network (sequence networks raise)
-        model: ModelSpec
-        n_periods: Length of simulation (default: 10,000)
-        seed: Random seed for shock draws
-        burn_in: Discard first N periods (reach ergodic distribution). If
-            None, uses min(500, n_periods // 5) so short simulations still
-            produce some output.
-        expectation_type: Expectation rule for two-stage models and for
-            ``conditional_expectation``. Deterministic rules
-            (`gauss_hermite`/`quadrature`/`gh`, `monomial`) are honored so
-            a monomial-trained checkpoint is evaluated under its own operator;
-            `mc` (the training default) keeps the evaluator's deterministic
-            Gauss-Hermite default — replicating training-time Monte Carlo noise
-            is a worse estimate of the same expectation, not parity.
-        n_quadrature_points: Points per shock dimension for Gauss-Hermite. If
-            omitted: two-stage keeps the historical evaluator default (16 in
-            one dimension, otherwise 3); ``conditional_expectation`` uses 16
-            in one dimension, otherwise 5. Ignored by monomial.
-        conditional_expectation: For stochastic single-stage models (with or
-            without disaster branches), report at each visited state
-            ``E[residual | state]`` via ``expected_residuals`` instead of the
-            residual at the drawn shock; the simulated path still advances on
-            the drawn shock (and disaster draw). Removes the forecast noise
-            that otherwise floors the reported error. Default False keeps the
-            historical single-draw rows.
-
-    Returns:
-        Dict with:
-            "residuals": [n_periods - burn_in, n_equations] array of residuals
-            "equation_names": list of equation names
-            "states": [n_periods - burn_in, n_states] simulated states
-            "measure": plain-language name of what each row is (single draw,
-                conditional expectation, chain expectation, ...), printed by
-                ``print_euler_errors`` as the basis of its grade
+    Returns ``{"residuals": [T, n_eq], "equation_names": [...], "states": [T, n_states], "measure": str}``.
     """
     reject_sequence_policy(policy_net, "euler_equation_errors")
 
@@ -132,7 +72,7 @@ def euler_equation_errors(
 
     key = jax.random.PRNGKey(seed)
     key, seed_key = jax.random.split(key)
-    state, _ss_state, _ss_policy = _sim_seed_state(model, seed_key)  # [1, n_states]
+    state, _ss_state, _ss_policy = _sim_seed_state(model, seed_key)
 
     eq_names = list(model.equation_names) if model.equation_names else []
     has_disaster = len(disaster_branches(model)) > 1
@@ -233,23 +173,18 @@ def euler_equation_errors(
     eval_rollout(model, state, key, n_periods, step, record)
 
     return {
-        "residuals": jnp.stack(all_residuals),  # [T, n_eq]
+        "residuals": jnp.stack(all_residuals),
         "equation_names": eq_names,
-        "states": jnp.stack(all_states),  # [T, n_states]
+        "states": jnp.stack(all_states),
         "measure": measure,
     }
 
 
 def print_euler_errors(result: Dict, label: str = ""):
-    """Print Euler equation error table in the standard format.
-
-    The grade rests on the rows of ``result``; the line under the header names
-    their measure (``result["measure"]``).
-    """
-    residuals = result["residuals"]  # [T, n_eq]
+    """Print log10(|residual|) quantiles and grades for ``euler_equation_errors`` output."""
+    residuals = result["residuals"]
     eq_names = result["equation_names"]
 
-    # log10(|residual|), clamp to avoid log(0)
     log_errors = jnp.log10(jnp.maximum(jnp.abs(residuals), 1e-20))
 
     header = "Euler Equation Errors (log10)"
@@ -272,7 +207,6 @@ def print_euler_errors(result: Dict, label: str = ""):
         p999 = float(jnp.percentile(col, 99.9))
         max_val = float(jnp.max(col))
 
-        # Grade based on mean
         if mean_val < -4:
             grade = "Very good"
         elif mean_val < -3:
@@ -287,7 +221,6 @@ def print_euler_errors(result: Dict, label: str = ""):
             f"{p99:>7.2f}  {p999:>7.2f}  {max_val:>7.2f}  {grade:>12s}"
         )
 
-    # Overall summary
     all_log = log_errors.flatten()
     print("-" * 100)
     print(
@@ -300,7 +233,6 @@ def print_euler_errors(result: Dict, label: str = ""):
     )
     print()
 
-    # Interpretation
     overall_mean = float(jnp.mean(all_log))
     overall_max = float(jnp.max(all_log))
     print(
@@ -313,11 +245,6 @@ def print_euler_errors(result: Dict, label: str = ""):
     )
 
 
-# ---------------------------------------------------------------------------
-# 2. Market Clearing (resource constraint)
-# ---------------------------------------------------------------------------
-
-
 def market_clearing_errors(
     policy_net: eqx.Module,
     model,
@@ -327,15 +254,7 @@ def market_clearing_errors(
     expectation_type: str = "gauss_hermite",
     n_quadrature_points: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Check resource constraint satisfaction along simulated path.
-
-    The resource equation is found by name (``"resource"`` in the equation
-    name); e.g. the disaster model's ``eq9_resource_constraint``
-    (Y = C + I + G + monitoring costs).
-
-    Returns dict with ``equation``, ``mean_abs``, ``max_abs``, ``mean_log10``,
-    ``max_log10`` — or ``{"error": ...}`` when no resource equation exists.
-    """
+    """Summarize the first equation whose name contains ``"resource"`` along a simulated path (or ``{"error": ...}``)."""
     result = euler_equation_errors(
         policy_net,
         model,
@@ -348,7 +267,6 @@ def market_clearing_errors(
     residuals = result["residuals"]
     eq_names = result["equation_names"]
 
-    # Find resource constraint equation
     rc_idx = None
     for i, name in enumerate(eq_names):
         if "resource" in name.lower():
@@ -372,11 +290,6 @@ def market_clearing_errors(
     }
 
 
-# ---------------------------------------------------------------------------
-# 3. Simulated Moments
-# ---------------------------------------------------------------------------
-
-
 def simulated_moments(
     policy_net: eqx.Module,
     model,
@@ -384,16 +297,7 @@ def simulated_moments(
     seed: int = 123,
     burn_in: Optional[int] = None,
 ) -> Dict[str, Dict[str, float]]:
-    """Compute ergodic moments from long simulation.
-
-    Returns moments for each state and policy variable:
-    mean, std, min, max, and deviation from steady state.
-
-    Args:
-        burn_in: Discard first N periods. If None, auto-clamps to
-            ``min(500, n_periods // 5)`` so short simulations still produce
-            non-empty results.
-    """
+    """Return ergodic ``{var: {mean, std, min, max, ss, mean_dev_pct}}`` over a simulated path."""
     reject_sequence_policy(policy_net, "simulated_moments")
 
     if burn_in is None:
@@ -428,8 +332,8 @@ def simulated_moments(
 
     eval_rollout(model, state, key, n_periods, step, record)
 
-    states = jnp.stack(all_states)  # [T, n_states]
-    policies = jnp.stack(all_policies)  # [T, n_policies]
+    states = jnp.stack(all_states)
+    policies = jnp.stack(all_policies)
 
     moments = {}
     for i, name in enumerate(state_names):
@@ -490,27 +394,13 @@ def print_moments(
         )
 
 
-# ---------------------------------------------------------------------------
-# 4. Stability check — does the economy survive?
-# ---------------------------------------------------------------------------
-
-
 def stability_check(
     policy_net: eqx.Module,
     model,
     n_periods: int = 10_000,
     seed: int = 123,
 ) -> Dict[str, bool]:
-    """Check if the simulated economy remains stable.
-
-    Returns:
-        ``nan_free`` (bool), ``bound_hit_pct`` (% of outputs of policies with
-        both bounds finite that lie within 1% of the bound span of a bound),
-        ``max_ss_deviation_pct`` (largest relative deviation of the final
-        state from the reference, which is the SS, or the mid-trajectory
-        state for models without one; normalization floored at 0.1),
-        ``stable`` (nan_free, bound_hit_pct < 20 and deviation < 500%).
-    """
+    """Return ``nan_free``, ``bound_hit_pct`` (within 1% of finite bound span), ``max_ss_deviation_pct`` (vs SS or mid-path), and ``stable`` (nan-free, <20% hits, <500% dev)."""
     reject_sequence_policy(policy_net, "stability_check")
 
     constants = model.constants
@@ -563,7 +453,7 @@ def stability_check(
     def after_step(t, state):
         nonlocal ref_state
         if ref_state is None and t == mid_t:
-            ref_state = state[0]  # ergodic-only models: mid-trajectory reference
+            ref_state = state[0]
 
     state = eval_rollout(
         model,
@@ -575,7 +465,7 @@ def stability_check(
         after_step=after_step,
     )
 
-    if ref_state is None:  # early NaN break before mid_t
+    if ref_state is None:
         ref_state = state[0] if state.ndim == 2 else state
 
     final_state = state[0] if state.ndim == 2 else state

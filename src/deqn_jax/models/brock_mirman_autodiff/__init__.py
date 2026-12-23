@@ -1,24 +1,4 @@
-"""Autodiff POC: stochastic Brock-Mirman with Euler synthesized from primitives.
-
-Same economics as ``brock_mirman``, but equations.py *does not hand-derive*
-the Euler FOC. Instead it defines the per-period return
-
-    Pi(K_t, K_{t+1}, z_t, policy_t, constants) = u(C_t)
-
-and uses ``jax.grad`` to produce the residual
-
-    -(dPi/dK' + beta * dPi/dK_at_next).
-
-This is the smallest possible demonstration of Simon's "researcher supplies
-a Lagrangian, framework does the DEQN mechanics" vision. At steady state
-the synthesized residual matches the hand-derived one to floating-point
-noise (see ``tests/test_autodiff_equations.py``).
-
-The synthesis is the framework helper
-``deqn_jax.training.autodiff.euler_from_period_return``, which any model can
-use to build its ``equations_fn`` from a period-return function. See
-``docs/site/autodiff.md`` for the design note.
-"""
+"""Stochastic Brock-Mirman with Euler ``-(dPi/dK' + beta * dPi/dK_next)`` synthesized from ``Pi = u(C_t)`` via ``euler_from_period_return``."""
 
 from deqn_jax.models.brock_mirman_autodiff.dynamics import step
 from deqn_jax.models.brock_mirman_autodiff.equations import (
