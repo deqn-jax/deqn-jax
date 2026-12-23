@@ -109,7 +109,10 @@ from deqn_jax.optimizers.registry import list_optimizers
 from deqn_jax.training.autodiff import euler_from_period_return
 
 # --- Impulse response functions ---------------------------------------
-from deqn_jax.training.checkpointing import load_policy_from_checkpoint
+from deqn_jax.training.checkpointing import (
+    CheckpointMismatchError,
+    load_policy_from_checkpoint,
+)
 
 # --- Lagrangian residuals (model-writing backbone) ---------------------
 # Builds equations_fn (Euler/FOC/complementarity residuals) from a period
@@ -199,6 +202,7 @@ __all__ = [
     "run_irf",
     "run_girf",
     "load_policy_from_checkpoint",
+    "CheckpointMismatchError",
     "save_irf_csv",
     "print_irf_summary",
     # Networks (advanced)

@@ -149,7 +149,7 @@ class TrainConfig(_ConfigBase):
     )
     checkpoint_dir: Optional[str] = Field(
         default=None,
-        description="Directory to save checkpoints (`checkpoint_<episode>.eqx` + `checkpoint_best.eqx` + `config.yaml`). None disables.",
+        description="Directory to save checkpoints (`checkpoint_<episode>.eqx` + `checkpoint_best.eqx`, each with a `.eqx.json` config/probe sidecar; `config.yaml` is a legacy fallback). None disables.",
     )
     checkpoint_every: Optional[int] = Field(
         default=None,
@@ -166,7 +166,7 @@ class TrainConfig(_ConfigBase):
     )
     resume: Optional[str] = Field(
         default=None,
-        description="Path to a `.eqx` checkpoint to resume from. Reads the sibling `config.yaml` to rebuild the correct pytree template.",
+        description="Path to a `.eqx` checkpoint to resume from. Rebuilds and verifies from its `.eqx.json` sidecar (legacy fallback: `config.yaml` with a warning). Network/constants changes are refused; episodes, optimizer settings and output directories may change.",
     )
     switch_optimizer: Optional[str] = Field(
         default=None,

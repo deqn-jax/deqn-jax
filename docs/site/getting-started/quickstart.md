@@ -173,8 +173,11 @@ evidence, not a promise.
     ```
 
     The trainer detects the optimizer change, re-initializes optimizer state for
-    the new method, and keeps the network weights; the original config is read
-    from `<checkpoint_dir>/config.yaml` to reconstruct the pytree template.
+    the new method, and keeps the network weights. The checkpoint's `.eqx.json`
+    supplies its config and a probe verified on load/resume; keep it beside the
+    `.eqx`. Legacy files fall back to `config.yaml` with a warning. Changed
+    network options/constants are refused; episodes, optimizer settings and
+    output directories may change. See [resume rules](../running_experiments.md#what-resume-preserves-and-what-it-doesnt).
     `gn` / `lm` (Gauss-Newton, Levenberg-Marquardt) are the other Newton-style
     members. These are experimental polish steps — `adam` remains the validated
     workhorse, and a stall is more often a *network* fix (`linear_plus_mlp`, the
