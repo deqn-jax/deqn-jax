@@ -50,7 +50,7 @@ class OptimizerConfig(_ConfigBase):
     decay: float = Field(default=0.999, description="NGD preconditioner EMA decay.")
     precond_update_freq: int = Field(
         default=10,
-        description="Shampoo: steps between updates of the L/R statistics (gradients in between do not enter them).",
+        description="Shampoo: inverse-root refresh interval (step 1 and multiples of this value). L/R statistics accumulate every gradient; cached roots are reused between refreshes.",
     )
     memory_size: int = Field(default=10, description="L-BFGS history size.")
     ns_steps: int = Field(default=5, description="Muon Newton-Schulz iteration count.")

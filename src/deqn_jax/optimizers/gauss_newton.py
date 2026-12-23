@@ -43,10 +43,10 @@ class GaussNewtonState(NamedTuple):
     """State for the Gauss-Newton and Levenberg-Marquardt optimizers.
 
     ``last_loss`` is a JAX scalar Array at runtime (sum of squared
-    residuals from inside the JIT'd update step). ``damping`` starts as the
-    configured Python float; ``GaussNewton`` carries it unchanged, while
-    ``LevenbergMarquardt`` replaces it with an adapted JAX scalar on every
-    update.
+    residuals from inside the JIT'd update step). ``GaussNewton`` carries its
+    configured damping unchanged. ``LevenbergMarquardt`` normalizes damping to
+    its declared positive interval at initialization/restore and adapts it on
+    every update.
     """
 
     count: int  # Iteration count
@@ -67,6 +67,27 @@ class ImplicitGaussNewtonState(NamedTuple):
     last_loss: Array
     last_cg_residual: Array
     last_cg_iters: Array
+
+
+def _dense_gn_delta(J: Array, r: Array, damping: Array) -> Array:
+    """Damped normal solve, or the minimum-norm least-squares step at zero damping."""
+    n_residuals, n_params = J.shape
+
+    def damped(_):
+        if n_residuals < n_params:
+            G = J @ J.T + damping * jnp.eye(n_residuals, dtype=J.dtype)
+            return -J.T @ jnp.linalg.solve(G, r)
+        JtJ = J.T @ J + damping * jnp.eye(n_params, dtype=J.dtype)
+        return jnp.linalg.solve(JtJ, -(J.T @ r))
+
+    # An undamped Jacobian may be rank deficient, including all-zero weights.
+    # Least squares defines a zero/minimum-norm step without a hidden ridge.
+    return jax.lax.cond(
+        damping == 0,
+        lambda _: jnp.linalg.lstsq(J, -r, rcond=None)[0],
+        damped,
+        operand=None,
+    )
 
 
 class GaussNewton:
@@ -129,20 +150,9 @@ class GaussNewton:
         else:
             J = jax.jacfwd(flat_residual_fn)(flat_params)
 
-        # Ensure minimum damping for numerical stability
-        damping = jnp.maximum(state.damping, 1e-6)
+        damping = state.damping
 
-        # Solve (J^T J + λI) δ = -J^T r
-        # When n_residuals < n_params, use dual formulation (Woodbury):
-        #   δ = -J^T (J J^T + λI)^{-1} r
-        # Solves (n_res, n_res) system instead of (n_params, n_params).
-        if n_residuals < n_params:
-            G = J @ J.T + damping * jnp.eye(n_residuals)
-            v = jnp.linalg.solve(G, r)
-            delta = -J.T @ v
-        else:
-            JtJ = J.T @ J + damping * jnp.eye(n_params)
-            delta = jnp.linalg.solve(JtJ, -(J.T @ r))
+        delta = _dense_gn_delta(J, r, damping)
 
         # Match the train_step contract used by the other optimizers: when a
         # schedule is active, self.learning_rate is 1.0 and lr_scale carries
@@ -214,7 +224,7 @@ class ImplicitGaussNewton:
 
         # Compute residuals and one reusable VJP closure at the current point.
         r, pullback = jax.vjp(flat_residual_fn, flat_params)
-        damping = jnp.maximum(state.damping, 1e-12)
+        damping = state.damping
         rhs = -pullback(r)[0]
 
         def matvec(v):
@@ -261,7 +271,7 @@ def _conjugate_gradient(
     r0 = rhs
     p0 = r0
     rs0 = jnp.dot(r0, r0)
-    threshold = (tol**2) * jnp.maximum(rs0, jnp.asarray(1e-30, dtype=rs0.dtype))
+    threshold = (tol**2) * rs0
 
     def cond(carry):
         i, _x, _r, _p, rs = carry
@@ -271,11 +281,13 @@ def _conjugate_gradient(
         i, x, r, p, rs = carry
         Ap = matvec(p)
         denom = jnp.dot(p, Ap)
-        alpha = rs / (denom + jnp.asarray(1e-30, dtype=denom.dtype))
+        # Guard only a breakdown, not small positive curvature: an additive
+        # epsilon here changes the solve when weighted residuals are small.
+        alpha = jnp.where(denom > 0, rs / jnp.where(denom > 0, denom, 1.0), 0.0)
         x_new = x + alpha * p
         r_new = r - alpha * Ap
         rs_new = jnp.dot(r_new, r_new)
-        beta = rs_new / (rs + jnp.asarray(1e-30, dtype=rs.dtype))
+        beta = rs_new / rs
         p_new = r_new + beta * p
         return i + 1, x_new, r_new, p_new, rs_new
 
@@ -292,8 +304,8 @@ def gauss_newton(
 
     Args:
         learning_rate: Step size multiplier (1.0 = full GN step)
-        damping: Fixed damping (>0 = LM-style regularization). The update
-            floors it at 1e-6, so 0 is not an undamped GN step.
+        damping: Fixed damping (>0 = LM-style regularization; 0 uses the
+            minimum-norm least-squares step, including rank-deficient Jacobians).
 
     Returns:
         GaussNewton optimizer instance
@@ -309,8 +321,7 @@ def implicit_gauss_newton(
 ) -> ImplicitGaussNewton:
     """Create a matrix-free damped Gauss-Newton optimizer.
 
-    The update floors ``damping`` at 1e-12 (``GaussNewton`` and
-    ``LevenbergMarquardt`` floor it at 1e-6).
+    The linear solve uses exactly the damping stored in the optimizer state.
     """
 
     return ImplicitGaussNewton(
@@ -333,6 +344,8 @@ class LevenbergMarquardt:
         min_damping: float = 1e-8,
         max_damping: float = 1e8,
     ):
+        if not 0 < min_damping <= max_damping:
+            raise ValueError("LM requires 0 < min_damping <= max_damping")
         self.learning_rate = learning_rate
         self.initial_damping = initial_damping
         self.damping_increase = damping_increase
@@ -343,7 +356,7 @@ class LevenbergMarquardt:
     def init(self, params) -> GaussNewtonState:
         return GaussNewtonState(
             count=jnp.asarray(0, dtype=jnp.int32),
-            damping=self.initial_damping,
+            damping=jnp.clip(self.initial_damping, self.min_damping, self.max_damping),
             last_loss=jnp.asarray(jnp.inf),
         )
 
@@ -355,6 +368,9 @@ class LevenbergMarquardt:
         lr_scale: Any = 1.0,
     ) -> Tuple[Any, GaussNewtonState]:
         """Perform one LM step with adaptive damping."""
+        state = state._replace(
+            damping=jnp.clip(state.damping, self.min_damping, self.max_damping)
+        )
         # Flatten params
         flat_params, unflatten = jax.flatten_util.ravel_pytree(params)
         n_params = flat_params.shape[0]
@@ -373,15 +389,7 @@ class LevenbergMarquardt:
         else:
             J = jax.jacfwd(flat_residual_fn)(flat_params)
 
-        # Solve with current damping (dual formulation when underdetermined)
-        damping = jnp.maximum(state.damping, 1e-6)
-        if n_residuals < n_params:
-            G = J @ J.T + damping * jnp.eye(n_residuals)
-            v = jnp.linalg.solve(G, r)
-            delta = -J.T @ v
-        else:
-            JtJ = J.T @ J + damping * jnp.eye(n_params)
-            delta = jnp.linalg.solve(JtJ, -(J.T @ r))
+        delta = _dense_gn_delta(J, r, state.damping)
 
         # Match the train_step contract used by the other optimizers: when a
         # schedule is active, self.learning_rate is 1.0 and lr_scale carries
@@ -421,7 +429,11 @@ class LevenbergMarquardt:
         reject_damping = jnp.minimum(
             self.max_damping, state.damping * self.damping_increase
         )
-        final_damping = jnp.where(accept, new_damping, reject_damping)
+        final_damping = jnp.clip(
+            jnp.where(accept, new_damping, reject_damping),
+            self.min_damping,
+            self.max_damping,
+        )
 
         new_state = GaussNewtonState(
             count=state.count + 1,
@@ -444,11 +456,10 @@ def levenberg_marquardt(
 
     Args:
         learning_rate: Step size multiplier
-        initial_damping: Starting damping value
+        initial_damping: Starting damping value, clipped to the declared interval
         damping_increase: Factor when step is bad
         damping_decrease: Factor when step is good
-        min_damping: Minimum stored damping. The solve floors damping at
-            1e-6, so stored values below that do not change the step.
+        min_damping: Minimum damping after adaptation, also used by the solve.
         max_damping: Maximum damping
 
     Returns:
@@ -466,7 +477,24 @@ def levenberg_marquardt(
 
 from deqn_jax.optimizers._step_common import StepCapabilities, StepConfig
 
-CAPABILITIES = StepCapabilities()
+CAPABILITIES = StepCapabilities(weights=True, two_stage=True)
+
+
+def _weighted_residual_vector(model, residuals, weights):
+    """Flatten residuals so ``r @ r`` is the logged weighted equation MSE."""
+    from deqn_jax.training.loss import _equation_order
+
+    order = _equation_order(model, residuals, weights)
+    return jnp.concatenate(
+        [
+            jnp.ravel(residuals[name])
+            * jnp.sqrt(
+                (1.0 if weights is None else weights[i])
+                / (len(order) * residuals[name].size)
+            )
+            for i, name in enumerate(order)
+        ]
+    )
 
 
 def make_grad_step_gn(model, opt: Any, cfg: StepConfig):
@@ -509,10 +537,10 @@ def make_grad_step_gn(model, opt: Any, cfg: StepConfig):
                 quad_weights=quad_weights,
                 target_policy_fn=target_fn,
             )
-            return jnp.concatenate(list(exp_res.values()))
+            return _weighted_residual_vector(model, exp_res, state.loss_weights)
 
-        # LOG ONLY: the GN update below differentiates residual_fn (the raw
-        # residual vector), so anything the configured loss adds on top —
+        # LOG ONLY: the GN update differentiates the weighted MSE residual
+        # vector, so anything the configured loss adds on top —
         # aux terms, aux_params — is reported but never enters the update.
         # training/validate.py rejects composite loss on GN/IGN/LM for
         # exactly this reason.

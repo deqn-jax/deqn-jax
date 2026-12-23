@@ -31,7 +31,7 @@ Top-level training configuration.
 | `replay_buffer` | `ReplayBufferConfig` | `ReplayBufferConfig()` | Prioritized state-replay buffer; only active when `replay_buffer.enabled=true`. |
 | `coverage` | `CoverageConfig` | `CoverageConfig()` | EWM coverage sampling (base + stress + local pools); only active when `coverage.enabled=true`. |
 | `moment_matching` | `MomentMatchingConfig` | `MomentMatchingConfig()` | Aux loss biasing ergodic moments toward a Dynare reference; only active when `moment_matching.enabled=true`. |
-| `loss_choice` | `str` | `'mse'` | Residual aggregation: `mse` (square the shock-mean residual), `huber` (Huber of the shock-mean; caps gradient at ±huber_delta when rare pathological states dominate), or `aio` (all-in-one, Maliar-Maliar-Winant 2021: product of two independent shock-group means -- unbiased for (E[r])², removing the Var(r̄)/N bias of `mse` under MC (on two-stage models the Jensen bias of a nonlinear `combine_fn` remains); requires expectation_type='mc' and mc_samples>=2; per-eq losses can be transiently negative, so prefer loss_reweight='none'). |
+| `loss_choice` | `str` | `'mse'` | Residual aggregation: `mse` (square the shock-mean residual), `huber` (Huber of the shock-mean; caps gradient at ±huber_delta when rare pathological states dominate), or `aio` (all-in-one, Maliar-Maliar-Winant 2021: product of two independent shock-group means -- unbiased for (E[r])² on single-stage models, removing the Var(r̄)/N bias of `mse` under MC; two-stage models with combine_fn are rejected because linearity in the expectation is not declared. Without Gaussian shocks, uses the exact disaster expectation. Requires expectation_type='mc' and mc_samples>=2; per-eq losses can be transiently negative, so prefer loss_reweight='none'). |
 | `huber_delta` | `float` | `1.0` | Cutoff for Huber loss (`loss_choice='huber'`). Ignored for `loss_choice='mse'`. |
 | `warm_start` | `bool` | `False` | If True, pre-fit the network to a target policy before gradient-based training: by default an L-BFGS fit to the constant steady-state policy (see `warm_start_linearize` and `warm_start_dynare` for the other targets). Skipped for networks anchored at the linear policy (`linear_plus_mlp`, `disaster_policy_net`). Speeds early convergence; can mask Euler-equation bugs. |
 | `warm_start_linearize` | `bool` | `False` | With `warm_start=True`, fit the network to the Blanchard-Kahn linear policy (from linearizing the model around SS) at sampled states near SS instead of to the constant SS policy. Rejected at setup for sequence networks. |
@@ -87,7 +87,7 @@ Optimizer choice and hyperparameters; nested under ``optimizer:`` in YAML.
 | `epsilon` | `float` | `1e-08` | Adam / MAO numerical floor. |
 | `damping` | `float` | `0.0001` | Preconditioner damping for NGD / GN / IGN / LM. |
 | `decay` | `float` | `0.999` | NGD preconditioner EMA decay. |
-| `precond_update_freq` | `int` | `10` | Shampoo: steps between updates of the L/R statistics (gradients in between do not enter them). |
+| `precond_update_freq` | `int` | `10` | Shampoo: inverse-root refresh interval (step 1 and multiples of this value). L/R statistics accumulate every gradient; cached roots are reused between refreshes. |
 | `memory_size` | `int` | `10` | L-BFGS history size. |
 | `ns_steps` | `int` | `5` | Muon Newton-Schulz iteration count. |
 | `cg_iters` | `int` | `20` | Implicit Gauss-Newton conjugate-gradient iteration cap. |

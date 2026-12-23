@@ -56,11 +56,9 @@ for _gn in ("gn", "ign", "lm"):
         "pcgrad",
         "grad_clip",
         "reweight",
-        "weights",
         "huber",
         "barrier",
         "coverage",
-        "two_stage",
     }
 
 

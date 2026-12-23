@@ -5,7 +5,7 @@ Convention derived from ``optimizers/gauss_newton.py`` (``LevenbergMarquardt``):
 * objective ``L(theta) = ||r(theta)||^2`` (line 365);
 * trial step ``delta = -(J^T J + lam D)^{-1} J^T r`` with ``D = I`` -- the
   Levenberg form, not Marquardt's ``diag(J^T J)`` (lines 374-380);
-  ``lam = max(state.damping, 1e-6)`` (line 373);
+  ``lam = state.damping``, normalized to the declared positive interval;
 * trial point ``theta + s * delta``, ``s = learning_rate * lr_scale``
   (lines 385-386);
 * gain ratio ``rho = actual / predicted`` with ``actual = L(theta) -
@@ -17,7 +17,7 @@ Convention derived from ``optimizers/gauss_newton.py`` (``LevenbergMarquardt``):
   ``min(max_damping, 10 lam)`` if ``rho < 0.25``, unchanged otherwise
   (lines 403-411); on rejection the parameters stay and the damping becomes
   ``min(max_damping, 10 lam)`` (lines 417-420). Here ``lam`` in the update
-  rule is the *stored* ``state.damping``, without the 1e-6 floor.
+  rule is the same normalized damping used by the solve.
 
 Expected values are computed with NumPy from a Jacobian taken by
 ``jax.jacfwd``; the optimizer is only ever the system under test.
@@ -113,8 +113,8 @@ def test_large_damping_limit_is_scaled_gradient_descent():
 def _expected_rule(theta, lam, lr, inc=10.0, dec=0.1, lo=1e-8, hi=1e8):
     """Independent accept/reject + damping update from the gain-ratio definition."""
     J, r = _jr(theta)
-    lam_solve = max(lam, 1e-6)
-    delta = -np.linalg.solve(J.T @ J + lam_solve * np.eye(len(theta)), J.T @ r)
+    lam = np.clip(lam, lo, hi)
+    delta = -np.linalg.solve(J.T @ J + lam * np.eye(len(theta)), J.T @ r)
     trial = theta + lr * delta
     actual = _loss(theta) - _loss(trial)
     predicted = np.sum(r**2) - np.sum((r + lr * J @ delta) ** 2)
@@ -192,14 +192,6 @@ def test_linear_residual_full_step_is_exact_and_shrinks_damping():
     assert float(state.damping) == pytest.approx(0.1 * lam)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "lm solves with max(damping, 1e-6) (gauss_newton.py:373) while the stored "
-        "damping may fall to min_damping=1e-8 (gauss_newton.py:405): below 1e-6 the "
-        "reported damping is not the one the step used"
-    ),
-)
 def test_stored_damping_is_the_damping_the_step_uses():
     """A state carrying lam = 1e-8 should take the 1e-8-damped step."""
     # Nearly rank-deficient J so 1e-8 and 1e-6 ridges give different steps.

@@ -212,7 +212,7 @@ packaged API.
     |---|---|---|---|
     | **MSE** | `mse` | validated | The default: square the shock-mean residual `(E[r])^2`. |
     | **Huber** | `huber` | validated | Caps the gradient at &plusmn;`huber_delta` when rare pathological states dominate. |
-    | **AiO (all-in-one)** | `aio` | experimental | Maliar-Maliar-Winant unbiased estimator; removes MSE's `Var(r-bar)/N` bias at small `mc_samples`. Requires `expectation_type=mc`, `mc_samples>=2`; per-eq losses can go transiently negative, so use `loss_reweight=none`. |
+    | **AiO (all-in-one)** | `aio` | experimental | Maliar-Maliar-Winant unbiased estimator for single-stage models; removes MSE's `Var(r-bar)/N` bias at small `mc_samples`. Two-stage `combine_fn` models are rejected; without Gaussian shocks, disaster risk is integrated exactly. Requires `expectation_type=mc`, `mc_samples>=2`; per-eq losses can go transiently negative, so use `loss_reweight=none`. |
 
     **(c) Loss structure -- `loss_type`**
 

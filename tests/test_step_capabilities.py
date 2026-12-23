@@ -102,11 +102,11 @@ def test_coverage_with_non_mse_loss_choice_rejected():
         _validate_train_config(cfg)
 
 
-def test_switch_to_gn_on_two_stage_model_rejected():
+def test_switch_to_gn_on_two_stage_model_accepted():
     cfg = _cfg(model="olg_lifecycle", switch_optimizer="gn", switch_episode=2)
     _validate_train_config(cfg)
-    with pytest.raises(ValueError, match="two-stage"):
-        _resolve_model_for_training(cfg)
+    model, _ = _resolve_model_for_training(cfg)
+    assert model.combine_fn is not None
 
 
 def test_step_variant_declares_all_five_variants():

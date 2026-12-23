@@ -21,6 +21,18 @@ automatically when `grad_clip` is set.
 MAO uses `_MAOFactory` for deferred `n_tasks` resolution (the model's
 equation count is known only at `create_train_state` time).
 
+- GN/IGN/LM scale the shared expected residuals so their squared norm equals
+  the logged weighted MSE, including two-stage models. Damping is explicit;
+  changing the residual normalization changes its effective strength.
+- L-BFGS re-evaluates the previous-point gradient on the current minibatch,
+  restarting on inadequate curvature. Schedule scaling enters the line-search
+  trials, not the accepted step afterward; the accepted length need not be
+  proportional to the schedule. Failed searches leave parameters and history unchanged.
+- Shampoo accumulates statistics every step and caches inverse roots, refreshed
+  on step 1 and multiples of `precond_update_freq`. The cached-root fields change
+  its state pytree: old Shampoo checkpoints require a matching old template to
+  recover policy parameters, then fresh optimizer state, rather than direct resume.
+
 Composite loss is rejected with MAO/GN/IGN/LM/LBFGS and PCGrad
 (`TrainConfig._validate_ranges` enforces this); on those paths the
 optimizer's update doesn't see the auxiliary terms.

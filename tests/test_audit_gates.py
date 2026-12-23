@@ -2,7 +2,7 @@
 
 Silent-drop combos now rejected: pcgrad with non-STANDARD optimizers,
 top-level barrier_weight under composite, grad_clip on LBFGS/GN paths,
-GN-family on two-stage models. And the reverse direction: LBFGS was
+while GN-family supports two-stage models. And the reverse direction: LBFGS was
 wrongly blocked from composite/huber/weights — it differentiates
 `compute_loss_fn or compute_loss` with weights and runs reweighting, so
 those combos now validate.
@@ -77,18 +77,12 @@ def test_lbfgs_with_huber_now_validates():
     _validate_train_config(cfg)  # must not raise
 
 
-def test_gn_on_two_stage_model_rejected():
-    # olg_lifecycle sets combine_fn (fb wrapping an expectation); the GN
-    # residual vector would optimize the biased E[fb] objective.
-    cfg = _cfg(model="olg_lifecycle", optimizer={"name": "gn"})
-    with pytest.raises(ValueError, match="two-stage"):
-        _resolve_model_for_training(cfg)
-
-
-def test_lm_on_two_stage_model_rejected():
-    cfg = _cfg(model="olg_lifecycle", optimizer={"name": "lm"})
-    with pytest.raises(ValueError, match="two-stage"):
-        _resolve_model_for_training(cfg)
+@pytest.mark.parametrize("name", ["gn", "ign", "lm"])
+def test_gn_family_on_two_stage_model_accepted(name):
+    # The shared expectation averages inside_fn before applying combine_fn.
+    cfg = _cfg(model="olg_lifecycle", optimizer={"name": name})
+    model, _ = _resolve_model_for_training(cfg)
+    assert model.combine_fn is not None
 
 
 def test_gn_on_standard_model_still_fine():

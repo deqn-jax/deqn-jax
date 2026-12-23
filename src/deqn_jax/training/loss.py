@@ -601,9 +601,10 @@ def compute_loss(
     is robust to outlier residuals (averages first, then squares).
     ``loss_choice='huber'`` applies the Huber function to the mean residual
     instead of squaring it; ``loss_choice='aio'`` takes the product of the
-    means of two independent shock groups. The total is the weighted sum of
-    the per-equation losses divided by the number of equations, plus the
-    undivided state-barrier and bound penalties; the returned per-equation
+    means of two independent shock groups (single-stage models only; without
+    Gaussian shocks it uses the exact disaster expectation). The total is the
+    weighted sum of the per-equation losses divided by the number of equations,
+    plus the undivided state-barrier and bound penalties; the returned per-equation
     losses are unweighted and come in ``model.equation_names`` order.
 
     For MC:        shocks ~ N(0, shock_scale²), uniform weights 1/N
@@ -623,6 +624,11 @@ def compute_loss(
         )
 
     use_aio = loss_choice == "aio"
+    if use_aio and model.combine_fn is not None:
+        raise ValueError(
+            "loss_choice='aio' does not support two-stage models (combine_fn set): "
+            "linearity in the expectation is not declared. Use loss_choice='mse'."
+        )
     if use_aio and (use_quadrature or use_discrete):
         raise ValueError(
             "loss_choice='aio' requires Monte Carlo expectations; the "
@@ -640,7 +646,7 @@ def compute_loss(
             return jnp.mean(huber(mean_residual, huber_delta))
         return jnp.mean(mean_residual**2)
 
-    if use_aio:
+    if use_aio and model.n_shocks > 0:
         # Two INDEPENDENT antithetic groups: E[rbar_1 * rbar_2] = (E[r])^2.
         key1, key2 = jax.random.split(key)
         n2 = mc_samples // 2
@@ -659,26 +665,25 @@ def compute_loss(
         all_samples = sample_residuals(
             model, policy_fn, states, shocks, target_policy_fn=target_policy_fn
         )
-        pol = policy_fn(states) if model.combine_fn is not None else None
         r1 = average_residuals(
             model,
             policy_fn,
             states,
             {k: v[:n1] for k, v in all_samples.items()},
-            policy=pol,
         )
         r2 = average_residuals(
             model,
             policy_fn,
             states,
             {k: v[n1:] for k, v in all_samples.items()},
-            policy=pol,
         )
         group_means = {k: (r1[k], r2[k]) for k in r1}
         total_loss, eq_losses = _aggregate_equations(
             model, group_means, weights, lambda m: jnp.mean(m[0] * m[1])
         )
     else:
+        # No Gaussian shocks: the shared residual exactly enumerates disaster
+        # risk. Do not split its singleton shock axis into empty AiO groups.
         exp_residuals = expected_residuals(
             model,
             policy_fn,

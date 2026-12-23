@@ -10,6 +10,7 @@ Pure validation and calibration helpers:
 - ``_check_resume_config`` : resume compatibility check
 """
 
+from math import isfinite
 from typing import Tuple
 
 from deqn_jax.optimizers._step_common import step_variant
@@ -49,6 +50,10 @@ def _optimizer_configs(config):
 
 def _validate_optimizer_options(config, opt_cfg, field: str) -> None:
     """Reject options that ``opt_cfg``'s step variant declares unsupported."""
+    if config.loss_weights is not None and any(
+        not isfinite(w) for w in config.loss_weights
+    ):
+        raise ValueError("loss_weights must be finite")
     _, kind = create_optimizer(opt_cfg)
     pcgrad = config.gradient_surgery == "pcgrad"
     who = f"{field} '{opt_cfg.name}' ({kind.value} step)"
@@ -289,8 +294,9 @@ def _resolve_model_for_training(config) -> Tuple[ModelSpec, int]:
     all model-side adaptations (constants override, setup_fn) before
     computing ``n_equations``. Also rejects the optimizer combinations
     (configured and ``switch_optimizer``) that the loaded model makes lossy:
-    a GN-family step on a two-stage model, and a step that updates from the
+    a step without two-stage support, and a step that updates from the
     per-equation residual vector on a model with ``definition_bounds``.
+    AiO also refuses two-stage models without a declaration of linearity.
     """
     from deqn_jax.models import load_model
 
@@ -340,6 +346,12 @@ def _resolve_model_for_training(config) -> Tuple[ModelSpec, int]:
             )
 
     model = calibrate_model(model, config)
+
+    if config.loss_choice == "aio" and model.combine_fn is not None:
+        raise ValueError(
+            "loss_choice='aio' does not support two-stage models (combine_fn set): "
+            "linearity in the expectation is not declared. Use loss_choice='mse'."
+        )
 
     for field, opt_cfg in _optimizer_configs(config):
         kind = create_optimizer(opt_cfg)[1]

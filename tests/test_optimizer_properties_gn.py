@@ -6,8 +6,8 @@ Convention derived from ``optimizers/gauss_newton.py`` (``GaussNewton.update``):
 * the step is ``delta = -(J^T J + lam I)^{-1} J^T r`` with ``J = dr/dtheta``
   (lines 141-147; the dual form ``-J^T (J J^T + lam I)^{-1} r`` is used when
   there are fewer residuals than parameters, which is the same vector);
-* ``lam = max(damping, 1e-6)`` (line 135): even ``damping=0`` solves with
-  ``lam = 1e-6``, so "pure GN" is GN with a 1e-6 ridge;
+* ``lam = state.damping`` exactly; zero damping uses the minimum-norm
+  least-squares correction, including rank-deficient Jacobians;
 * the parameters move by ``learning_rate * lr_scale * delta`` (lines 152-153),
   so ``learning_rate=1, lr_scale=1`` is the full GN step.
 
@@ -21,8 +21,6 @@ import numpy as np
 import pytest
 
 from deqn_jax.optimizers.gauss_newton import gauss_newton
-
-FLOOR = 1e-6  # gauss_newton.py:135
 
 
 def _split(theta):
@@ -64,19 +62,13 @@ def test_one_step_lands_on_least_squares_solution(n_res):
     for seed in range(3):
         theta0 = 5.0 * np.random.default_rng(seed + 10).standard_normal(4)
         theta1, state = _gn_step(_split(theta0), residual_fn)
-        # With sigma_min(A) = 1 the 1e-6 ridge moves the answer by <= 1e-6 |delta|.
-        np.testing.assert_allclose(
-            theta1, theta_star, atol=1e-5 * (1 + np.abs(theta0).max())
-        )
+        np.testing.assert_allclose(theta1, theta_star, rtol=1e-12, atol=1e-12)
         loss_star = np.sum((A @ theta_star - b) ** 2)
         assert float(state.last_loss) == pytest.approx(loss_star, abs=1e-8)
 
 
-def test_ridge_floor_is_exactly_one_in_a_million():
-    """damping=0 solves (J^T J + 1e-6 I) delta = -J^T r, not the bare normal equations.
-
-    The test uses a nearly rank-deficient A so the floor is visible.
-    """
+def test_configured_ridge_is_used_without_a_floor():
+    """Small positive damping and zero damping retain their distinct meanings."""
     A = np.array(
         [
             [1.0, 1.0, 0.0, 0.0],
@@ -93,8 +85,10 @@ def test_ridge_floor_is_exactly_one_in_a_million():
         return jnp.asarray(A) @ _join(p) - jnp.asarray(b)
 
     r0 = A @ theta0 - b
-    for damping, lam in [(0.0, FLOOR), (1e-3, 1e-3)]:
-        expected = theta0 - np.linalg.solve(A.T @ A + lam * np.eye(4), A.T @ r0)
+    for damping in (0.0, 1e-8, 1e-3):
+        augmented = np.vstack([A, np.sqrt(damping) * np.eye(4)])
+        rhs = np.concatenate([r0, np.zeros(4)])
+        expected = theta0 - np.linalg.lstsq(augmented, rhs, rcond=None)[0]
         theta1, _ = _gn_step(_split(theta0), residual_fn, damping=damping)
         np.testing.assert_allclose(theta1, expected, rtol=1e-8, atol=1e-10)
 
@@ -166,18 +160,18 @@ def _nonlinear_residual(p):
 
 @pytest.mark.parametrize("damping", [0.0, 0.05])
 def test_nonlinear_step_matches_independent_normal_equations(damping):
-    """delta = -(J^T J + lam I)^{-1} J^T r with J from jax.jacfwd, lam = max(damping, 1e-6)."""
+    """delta = -(J^T J + damping I)^{-1} J^T r with J from jax.jacfwd."""
     theta0 = np.array([0.4, -0.7, 0.9, 0.2])
     J = np.asarray(
         jax.jacfwd(lambda t: _nonlinear_residual(_split(t)))(jnp.asarray(theta0))
     )
     r = np.asarray(_nonlinear_residual(_split(theta0)))
-    lam = max(damping, FLOOR)
+    lam = damping
     expected = theta0 - np.linalg.solve(J.T @ J + lam * np.eye(4), J.T @ r)
     theta1, _ = _gn_step(_split(theta0), _nonlinear_residual, damping=damping)
     np.testing.assert_allclose(theta1, expected, rtol=1e-9, atol=1e-11)
     if damping == 0.0:
-        # And it is the undamped GN step -(J^T J)^{-1} J^T r up to the floor.
+        # At zero damping this is the undamped least-squares step.
         pure = theta0 - np.linalg.lstsq(J, r, rcond=None)[0]
         np.testing.assert_allclose(theta1, pure, rtol=1e-4)
 

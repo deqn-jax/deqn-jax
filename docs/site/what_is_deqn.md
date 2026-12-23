@@ -159,7 +159,7 @@ or debugging.
     average over shocks, *then* square. That is the statistically correct target
     for conditions of the form "expected residual equals zero," and it avoids the
     Jensen-inequality bias that $\mathbb{E}[r^2]$ would introduce. (For the
-    unbiased small-sample variant, see `loss_choice: aio` in the
+    unbiased small-sample variant for single-stage models, see `loss_choice: aio` in the
     [Method Zoo](method-zoo/index.md).)
 
     For multi-equation models the per-equation losses aggregate as a mean across
