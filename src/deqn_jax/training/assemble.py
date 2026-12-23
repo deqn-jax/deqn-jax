@@ -373,7 +373,10 @@ def _build_initial_state(
     doesn't need to recompute it).
     """
     from deqn_jax.config import TrainConfig
-    from deqn_jax.training.checkpoint_record import read_checkpoint_config
+    from deqn_jax.training.checkpoint_record import (
+        check_resume_training_state,
+        read_checkpoint_config,
+    )
     from deqn_jax.training.checkpointing import load_checkpoint_state
 
     start_episode = 0
@@ -383,6 +386,7 @@ def _build_initial_state(
         saved, record = read_checkpoint_config(config.resume, fallback=config)
         orig_config = TrainConfig.from_dict(saved)
         _check_resume_config(orig_config, config)
+        check_resume_training_state(orig_config, record, config.resume)
         state, _, saved_opt_cfg = load_checkpoint_state(config.resume, saved, record)
         if record is not None:
             dtype = "float64" if jax.config.x64_enabled else "float32"

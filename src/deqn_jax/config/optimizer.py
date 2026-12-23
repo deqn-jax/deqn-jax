@@ -38,7 +38,7 @@ class OptimizerConfig(_ConfigBase):
     )
     grad_clip: Optional[float] = Field(
         default=None,
-        description="Global-norm clipping threshold. None disables. Chained before the update for STANDARD optimizers; MAO clips each equation's gradient independently before updating its moments. Rejected for `lbfgs`, `gn`, `ign` and `lm`, whose update paths do not apply it.",
+        description="Global-norm clipping threshold. None disables. Chained before the update for STANDARD optimizers; MAO clips each equation's gradient independently before updating its moments. Logged `grad_norm` reports the unclipped scalar-gradient norm. Rejected for `lbfgs`, `gn`, `ign` and `lm`, whose update paths do not apply it.",
     )
     beta1: float = Field(default=0.9, description="Adam / MAO first-moment decay.")
     beta2: float = Field(default=0.999, description="Adam / MAO second-moment decay.")

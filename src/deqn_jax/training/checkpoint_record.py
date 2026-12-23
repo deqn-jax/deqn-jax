@@ -22,6 +22,48 @@ class CheckpointMismatchError(ValueError):
     """A checkpoint no longer reconstructs the behavior recorded at save time."""
 
 
+# Incremented whenever serialized optimizer or reweighting state changes
+# semantics without changing pytree shape. Checked only on resume and only
+# when the saved run used an affected option (loading the policy alone ignores
+# optimizer and reweighting state).
+TRAINING_STATE_VERSION = 2
+
+
+def _affected_training_state_options(saved_config) -> list[str]:
+    """Saved-run options whose serialized training state changed meaning."""
+    affected = []
+    if getattr(saved_config, "loss_reweight", "none") == "lr_annealing":
+        affected.append("loss_reweight='lr_annealing'")
+    return affected
+
+
+def check_resume_training_state(saved_config, record, checkpoint_path) -> None:
+    """Refuse resuming when a saved run used state whose meaning changed."""
+    affected = _affected_training_state_options(saved_config)
+    if not affected:
+        return
+    saved_version = (
+        record.get("training_state_version", 1) if record is not None else None
+    )
+    if saved_version == TRAINING_STATE_VERSION:
+        return
+    opts = ", ".join(affected)
+    if record is None:
+        reason = "has no sidecar record (cannot verify training_state_version)"
+    else:
+        reason = (
+            f"records training_state_version={saved_version} "
+            f"(current is {TRAINING_STATE_VERSION})"
+        )
+    raise ValueError(
+        f"Cannot resume {checkpoint_path}: saved run used {opts}, whose "
+        f"serialized optimizer/reweighting state changed meaning, and the "
+        f"checkpoint {reason}. Loading the policy alone with "
+        "load_policy_from_checkpoint still works; retrain to create a "
+        "resumable checkpoint."
+    )
+
+
 def record_path(checkpoint_path):
     return Path(str(checkpoint_path) + ".json")
 
@@ -216,6 +258,7 @@ def make_record(state, config, model, episode):
         probe = None
     return {
         "schema_version": 1,
+        "training_state_version": TRAINING_STATE_VERSION,
         "config": config.model_dump(mode="json"),
         "dtype": str(dtype),
         "package_version": __version__,

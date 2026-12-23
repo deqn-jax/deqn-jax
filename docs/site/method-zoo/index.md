@@ -85,7 +85,7 @@ flowchart TD
     In a multi-equation system one residual can swamp the gradient and starve the
     rest. `mao` keeps a **separate Adam moment per equation**; `gradient_surgery:
     pcgrad` projects conflicting per-equation gradients off each other before
-    summing. Built for systems like the 11-equation disaster model.
+    averaging. Built for systems like the 11-equation disaster model.
 
     [:octicons-arrow-right-24: Optimizer cabinet](#cabinet-optimizer)
 
@@ -230,11 +230,13 @@ packaged API.
     constrained optimizer. Setup still checks variant compatibility.
     **Two-stage / nested expectation** (when a model defines
     `combine_fn`/`inside_fn`) is wired automatically (experimental). **Adaptive
-    reweighting** balances multi-equation losses: `lr_annealing` balances
-    per-equation gradient magnitudes (STANDARD optimizers only) and `relobralo`
-    uses relative loss ratios with stochastic lookback (incompatible with `aio`);
-    explicit `model.equation_names` select the terms for reweighting and
-    per-equation surgery. The `aux_` prefix is a logging convention, not the selector.
+    reweighting** balances multi-equation losses: `lr_annealing` is a symmetric
+    adaptation of Wang et al. (no reference equation; `reweight_alpha` weighs
+    history; STANDARD optimizers only) and `relobralo` uses relative loss ratios
+    with stochastic lookback (incompatible with `aio`). New weights take effect
+    on the next minibatch, and explicit `model.equation_names` select the terms
+    for reweighting and per-equation surgery (the `aux_` prefix is a logging
+    convention, not the selector).
 
     > ML &harr; econ: the "loss" is the Euler/FOC/market-clearing error; "taking
     > the expectation" is the quadrature or Monte-Carlo integration over

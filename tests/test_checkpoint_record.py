@@ -298,3 +298,75 @@ def test_legacy_saved_options_bk_pin_migrates_on_checkpoint_load(tmp_path):
         )
     with pytest.raises(ValueError, match="reparam_q_as_m"):
         migrate_saved_config({"network": {"options": {"reparam_q_as_m": True}}})
+
+
+def test_old_lr_annealing_checkpoint_refused_on_resume_but_policy_loads(tmp_path):
+    """Old lr_annealing checkpoints held a loss EMA in running_ema; resume must
+    refuse them (including sidecar-less legacy files), while policy-only load
+    and unaffected checkpoints still work."""
+    from deqn_jax.training.checkpoint_record import TRAINING_STATE_VERSION
+
+    cfg_ann = config(tmp_path, model="bm_labor", loss_reweight="lr_annealing")
+    path, _, model = snapshot(tmp_path, cfg_ann, episode=2)
+    rec_file = record_path(path)
+    rec = json.loads(rec_file.read_text())
+    assert rec["training_state_version"] == TRAINING_STATE_VERSION
+
+    # Current-version checkpoint resumes cleanly.
+    resumed_cfg = cfg_ann.model_copy(update={"episodes": 4, "resume": str(path)})
+    st, _, _, start_ep, _ = _build_initial_state(
+        resumed_cfg,
+        model,
+        jax.random.PRNGKey(0),
+        len(model.equation_names),
+        cfg_ann.optimizer,
+    )
+    assert start_ep == 2 and st is not None
+
+    # Pre-version sidecar (missing training_state_version) -> refused on resume, policy loads.
+    old_rec = dict(rec)
+    old_rec.pop("training_state_version")
+    rec_file.write_text(json.dumps(old_rec))
+    with pytest.raises(ValueError, match="lr_annealing.*training_state_version"):
+        _build_initial_state(
+            resumed_cfg,
+            model,
+            jax.random.PRNGKey(0),
+            len(model.equation_names),
+            cfg_ann.optimizer,
+        )
+    net, _ = load_policy_from_checkpoint(str(path))
+    assert net is not None
+
+    # Legacy checkpoint with no sidecar + affected option -> refused on resume, policy loads.
+    rec_file.unlink()
+    with pytest.warns(UserWarning, match="no sidecar"):
+        with pytest.raises(ValueError, match="no sidecar"):
+            _build_initial_state(
+                resumed_cfg,
+                model,
+                jax.random.PRNGKey(0),
+                len(model.equation_names),
+                cfg_ann.optimizer,
+            )
+    with pytest.warns(UserWarning, match="no sidecar"):
+        net_legacy, _ = load_policy_from_checkpoint(str(path))
+    assert net_legacy is not None
+
+    # Unaffected option (loss_reweight='none') without training_state_version still resumes.
+    dir_plain = tmp_path / "plain"
+    dir_plain.mkdir()
+    cfg_plain = config(dir_plain, model="bm_labor", loss_reweight="none")
+    p_plain, _, m_plain = snapshot(dir_plain, cfg_plain, episode=2)
+    pf = record_path(p_plain)
+    r_plain = json.loads(pf.read_text())
+    r_plain.pop("training_state_version", None)
+    pf.write_text(json.dumps(r_plain))
+    st_plain, _, _, ep_plain, _ = _build_initial_state(
+        cfg_plain.model_copy(update={"episodes": 4, "resume": str(p_plain)}),
+        m_plain,
+        jax.random.PRNGKey(0),
+        len(m_plain.equation_names),
+        cfg_plain.optimizer,
+    )
+    assert ep_plain == 2 and st_plain is not None

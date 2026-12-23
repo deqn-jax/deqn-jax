@@ -105,17 +105,30 @@ def make_grad_step_pcgrad(model: ModelSpec, opt: Any, cfg: StepConfig):
             eq_jac_arrays
         )
 
-        gram = flat_eq_grads @ flat_eq_grads.T
-        norms_sq = jnp.diag(gram)
-        nonzero = norms_sq > 0.0
-        safe_norms_sq = jnp.where(nonzero, norms_sq, 1.0)
-        coeffs = jnp.where(
-            (gram < 0.0) & nonzero[None, :],
-            gram / safe_norms_sq[None, :],
+        # Scale each row by its L_inf norm before squaring/forming the Gram
+        # matrix so extreme fp32 gradients (e.g. 1e-23 or 1e20) neither
+        # underflow nor overflow. Non-finite rows propagate NaN rather than
+        # being masked to zero.
+        row_finite = jnp.all(jnp.isfinite(flat_eq_grads), axis=1)
+        all_finite = jnp.all(row_finite)
+        row_max = jnp.max(jnp.abs(flat_eq_grads), axis=1)
+        nonzero = row_finite & (row_max > 0.0)
+        safe_max = jnp.where(nonzero, row_max, 1.0)
+        scaled = jnp.where(nonzero[:, None], flat_eq_grads / safe_max[:, None], 0.0)
+        scaled_norm = jnp.sqrt(jnp.sum(scaled**2, axis=1))
+        unit_grads = jnp.where(
+            nonzero[:, None],
+            scaled / jnp.where(nonzero, scaled_norm, 1.0)[:, None],
             0.0,
         )
-        coeffs = coeffs.at[jnp.diag_indices(n_eq)].set(0.0)
-        projection_delta = coeffs @ flat_eq_grads
+
+        cos_gram = unit_grads @ unit_grads.T
+        neg_cos = jnp.minimum(cos_gram, 0.0)
+        neg_cos = neg_cos.at[jnp.diag_indices(n_eq)].set(0.0)
+        # (g_i . g_j / ||g_j||^2) g_j = ||g_i|| (u_i . u_j) u_j
+        projection_delta = safe_max[:, None] * (
+            scaled_norm[:, None] * (neg_cos @ unit_grads)
+        )
 
         if total_loss_call is None:
             projected = flat_eq_grads - projection_delta
@@ -146,6 +159,7 @@ def make_grad_step_pcgrad(model: ModelSpec, opt: Any, cfg: StepConfig):
             )[0]
             final_flat_grad = total_flat - jnp.mean(projection_delta, axis=0)
 
+        final_flat_grad = jnp.where(all_finite, final_flat_grad, jnp.nan)
         grads_arrays = unflatten_fn(final_flat_grad)
 
         updates, new_opt_state = opt.update(
@@ -154,7 +168,20 @@ def make_grad_step_pcgrad(model: ModelSpec, opt: Any, cfg: StepConfig):
         updates = jax.tree.map(lambda u: lr_scale * u, updates)
         new_params_arrays = optax.apply_updates(params_arrays, updates)
         new_params = eqx.combine(new_params_arrays, state.params)
-        grad_norm = jnp.sqrt(jnp.sum(final_flat_grad**2))
+
+        final_finite = jnp.all(jnp.isfinite(final_flat_grad))
+        v_max = jnp.max(jnp.abs(final_flat_grad))
+        v_nonzero = final_finite & (v_max > 0.0)
+        v_safe = jnp.where(v_nonzero, v_max, 1.0)
+        grad_norm = jnp.where(
+            final_finite,
+            jnp.where(
+                v_nonzero,
+                v_safe * jnp.sqrt(jnp.sum((final_flat_grad / v_safe) ** 2)),
+                0.0,
+            ),
+            jnp.nan,
+        )
 
         return finalize_step(
             state,

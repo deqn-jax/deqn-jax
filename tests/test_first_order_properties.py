@@ -278,6 +278,164 @@ def test_pcgrad_no_extra_forward_pass():
     assert eq_counter["calls"] == 2
 
 
+def test_pcgrad_fp32_underflow_overflow_and_mixed_scales():
+    """In fp32, row norms of 1e-23 and 1e20 (alone or mixed) project without under/overflow."""
+    a1 = np.array([1.0, 0.0], dtype=np.float32)
+    a2 = np.array([-0.6, 0.8], dtype=np.float32)
+    A = np.stack([a1, a2])
+    qn32 = jnp.zeros((1, 1), dtype=jnp.float32)
+    qw32 = jnp.ones(1, dtype=jnp.float32)
+    batch32 = jnp.ones((2, 1), dtype=jnp.float32)
+    theta0 = jnp.zeros(2, dtype=jnp.float32)
+
+    for s1, s2 in ((1e-23, 1e-23), (1e20, 1e20), (1e-23, 1e20)):
+        model = _linear_eq_model(A, np.array([s1, s2], dtype=np.float32))
+        opt = optax.sgd(1.0)
+        state = _make_state(_VecPolicy(theta=theta0), opt, n_eq=2)
+        state = state._replace(
+            episode_state=batch32,
+            loss_weights=jnp.ones(2, dtype=jnp.float32),
+        )
+        step = make_grad_step_pcgrad(
+            model, opt, StepConfig(mc_samples=1, quad_nodes=qn32, quad_weights=qw32)
+        )
+        ns, met = step(state, batch32, jnp.array(1.0, dtype=jnp.float32))
+
+        # Exact expected projection in fp64 reference
+        g1 = -2.0 * float(s1) * a1.astype(np.float64)
+        g2 = -2.0 * float(s2) * a2.astype(np.float64)
+        g1_p = g1 - (np.dot(g1, g2) / np.dot(g2, g2)) * g2
+        g2_p = g2 - (np.dot(g2, g1) / np.dot(g1, g1)) * g1
+        g_exp_f64 = 0.5 * (g1_p + g2_p)
+        g_exp_norm = float(np.linalg.norm(g_exp_f64))
+        g_exp = g_exp_f64.astype(np.float32)
+
+        assert jnp.all(jnp.isfinite(ns.params.theta))
+        assert jnp.isfinite(met.grad_norm)
+        np.testing.assert_allclose(
+            np.asarray(ns.params.theta),
+            -g_exp,
+            rtol=1e-5,
+            atol=1e-6 * g_exp_norm,
+        )
+        np.testing.assert_allclose(float(met.grad_norm), g_exp_norm, rtol=1e-5)
+
+
+@pytest.mark.parametrize("use_composite", [False, True])
+def test_pcgrad_nonfinite_row_produces_nonfinite_update(use_composite):
+    """A non-finite per-equation gradient must yield NaN update/grad_norm, not silence."""
+    A = np.array([[np.inf, 0.0], [1.0, -1.0]])
+    b = np.array([1.0, 1.0])
+    model = _linear_eq_model(A, b)
+    opt = optax.sgd(0.1)
+    state = _make_state(_VecPolicy(theta=jnp.array([0.0, 0.0])), opt, n_eq=2)
+    cfg = StepConfig(
+        mc_samples=1,
+        quad_nodes=QN,
+        quad_weights=QW,
+        compute_loss_fn=_quad_aux_loss(0.1) if use_composite else None,
+    )
+    ns, met = make_grad_step_pcgrad(model, opt, cfg)(state, BATCH, jnp.array(1.0))
+    assert not bool(jnp.isfinite(met.grad_norm))
+    assert not bool(jnp.all(jnp.isfinite(ns.params.theta)))
+
+
+@pytest.mark.parametrize("use_composite", [False, True])
+def test_pcgrad_uses_target_network_in_projected_core(use_composite):
+    """Frozen target_params different from params must be used in the projected core."""
+
+    def equations(state, policy, next_state, next_policy, constants):
+        p = policy[:, 0]
+        np_ = next_policy[:, 0]
+        # Opposed when next_policy=5.0 at p=0: r1 = p - 0.5*5 - 1 = -3.5, r2 = p + 0.5*5 + 1 = +3.5
+        # Wait: make gradients opposed: r1 = p - np_ (grad w.r.t. p = 2*(p - np_) = -10 at p=0, np_=5)
+        # r2 = -(p + 1) -> residual p + 1 has grad 2*(p + 1) = +2 (opposed to -10!).
+        return {"eq1": p - np_, "eq2": p + 1.0}
+
+    model = ModelSpec(
+        name="toy_target_pcgrad",
+        n_states=1,
+        n_policies=1,
+        n_shocks=1,
+        equation_names=("eq1", "eq2"),
+        constants={},
+        equations_fn=equations,
+        step_fn=lambda state, policy, shock, constants: state,
+    )
+    opt = optax.sgd(0.1)
+    p0 = _VecPolicy(theta=jnp.array([0.0]))
+    target = _VecPolicy(theta=jnp.array([5.0]))
+    state = _make_state(p0, opt, n_eq=2)._replace(target_params=target)
+    c_aux = 0.3
+    cfg = StepConfig(
+        mc_samples=1,
+        quad_nodes=QN,
+        quad_weights=QW,
+        use_target_network=True,
+        compute_loss_fn=_quad_aux_loss(c_aux) if use_composite else None,
+    )
+    ns, met = make_grad_step_pcgrad(model, opt, cfg)(state, BATCH, jnp.array(1.0))
+    # With frozen target=5.0 at theta=0:
+    # g1 = -10, g2 = +2 (1-D opposed -> PCGrad cancels both core gradients to 0!).
+    # Without target_params (dropped -> next_policy=policy), r1 = p - p = 0 so g1 = 0,
+    # g2 = +2, mean = +1 != 0!
+    assert float(met.residuals["eq1"]) == pytest.approx(25.0, rel=1e-12)
+    np.testing.assert_allclose(np.asarray(ns.params.theta), [0.0], atol=1e-12)
+
+
+def test_pcgrad_forwards_aux_params_to_total_loss():
+    """Composite PCGrad must forward state.aux_params to compute_loss_fn."""
+    A = np.array([[1.0], [1.0]])
+    b = np.array([0.0, 0.0])
+    model = _linear_eq_model(A, b)
+
+    def aux_loss_fn(
+        model_,
+        policy_fn,
+        states,
+        key,
+        mc_samples=1,
+        weights=None,
+        shock_scale=1.0,
+        quad_nodes=None,
+        quad_weights=None,
+        target_policy_fn=None,
+        aux_params=None,
+    ):
+        assert aux_params is not None
+        base, eq_losses = compute_loss(
+            model_,
+            policy_fn,
+            states,
+            key,
+            mc_samples,
+            weights=weights,
+            shock_scale=shock_scale,
+            quad_nodes=quad_nodes,
+            quad_weights=quad_weights,
+            target_policy_fn=target_policy_fn,
+        )
+        phi = jnp.sum((policy_fn.theta - aux_params) ** 2)
+        eq_losses = dict(eq_losses)
+        eq_losses["aux_target"] = phi
+        return base + phi, eq_losses
+
+    opt = optax.sgd(0.1)
+    state = _make_state(_VecPolicy(theta=jnp.array([0.0])), opt, n_eq=2)._replace(
+        aux_params=jnp.array([3.0])
+    )
+    cfg = StepConfig(
+        mc_samples=1,
+        quad_nodes=QN,
+        quad_weights=QW,
+        compute_loss_fn=aux_loss_fn,
+    )
+    ns, met = make_grad_step_pcgrad(model, opt, cfg)(state, BATCH, jnp.array(1.0))
+    # Core grads are [0, 0]; aux loss = (0 - 3)^2 = 9, grad = -6 -> theta_new = +0.6
+    np.testing.assert_allclose(float(met.loss), 9.0, rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(ns.params.theta), [0.6], rtol=1e-12)
+
+
 # ---------------------------------------------------------------------------
 # (2) PCGrad and MAO refuse any loss weights they would ignore
 # ---------------------------------------------------------------------------
@@ -424,7 +582,13 @@ def test_mao_clips_each_equation_independently_before_moments():
         mao_opt,
         StepConfig(mc_samples=1, quad_nodes=QN, quad_weights=QW, grad_clip=clip),
     )
-    new_state, _ = step(state, BATCH, jnp.array(1.0))
+    new_state, metrics = step(state, BATCH, jnp.array(1.0))
+
+    # metrics.grad_norm is the UNCLIPPED scalar-loss gradient norm:
+    # mean([-300, -400], [-0.3, -0.4]) = [-150.15, -200.2], norm = 250.25.
+    np.testing.assert_allclose(
+        float(metrics.grad_norm), np.linalg.norm([-150.15, -200.2]), rtol=1e-12
+    )
 
     expected_g0 = np.array([-0.6, -0.8])
     expected_g1 = np.array([-0.3, -0.4])
@@ -597,6 +761,60 @@ def test_relobralo_runs_end_to_end_on_standard_and_lbfgs_and_rejects_aio():
         )
         np.testing.assert_allclose(float(jnp.sum(s2.loss_weights)), 2.0, rtol=1e-12)
         assert jnp.all(jnp.isfinite(s2.loss_weights))
+
+    # ReLoBRaLo in finalize_step must draw with its own subkey (child 1 of step's new_key),
+    # NOT the carried state.key (child 0) and NOT the unsplit new_key.
+    from deqn_jax.training.reweighting import DEFAULT_RELOBRALO_KEEP_PROB
+
+    opt_sgd = optax.sgd(0.05)
+    step_relo = make_grad_step_standard(
+        model,
+        opt_sgd,
+        StepConfig(
+            mc_samples=1,
+            quad_nodes=QN,
+            quad_weights=QW,
+            loss_reweight="relobralo",
+            reweight_alpha=0.8,
+        ),
+    )
+    # Run 2 steps so weights move off uniform and prev_weights != b(t, 0).
+    base_st = _make_state(_VecPolicy(theta=jnp.array([0.0, 0.0])), opt_sgd, n_eq=2)
+    st1, _ = step_relo(base_st, BATCH, jnp.array(1.0))
+    st2, _ = step_relo(st1, BATCH, jnp.array(1.0))
+    # Force distinct prev_weights so keep vs reset branches differ unambiguously.
+    st2 = st2._replace(loss_weights=jnp.array([1.7, 0.3]))
+    # Find a seed where bernoulli(rw_key) != bernoulli(carried_key) and != bernoulli(unsplit_key).
+    chosen_key = None
+    for seed in range(5000):
+        k = jax.random.PRNGKey(seed)
+        _, step_new_key = jax.random.split(k)
+        carried_key, rw_key = jax.random.split(step_new_key)
+        b_rw = bool(jax.random.bernoulli(rw_key, DEFAULT_RELOBRALO_KEEP_PROB))
+        b_carried = bool(jax.random.bernoulli(carried_key, DEFAULT_RELOBRALO_KEEP_PROB))
+        b_unsplit = bool(
+            jax.random.bernoulli(step_new_key, DEFAULT_RELOBRALO_KEEP_PROB)
+        )
+        if b_rw != b_carried and b_rw != b_unsplit:
+            chosen_key = k
+            break
+    assert chosen_key is not None
+    _, step_new_key = jax.random.split(chosen_key)
+    carried_key, rw_key = jax.random.split(step_new_key)
+
+    st3, met3 = step_relo(st2._replace(key=chosen_key), BATCH, jnp.array(1.0))
+    np.testing.assert_array_equal(np.asarray(st3.key), np.asarray(carried_key))
+    eq_arr = jnp.stack([met3.residuals[name] for name in model.equation_names])
+    w_rw, _ = _update_weights_relobralo(
+        eq_arr, st2.reweight_state, 0.8, 2, old=st2.loss_weights, key=rw_key
+    )
+    w_carried, _ = _update_weights_relobralo(
+        eq_arr, st2.reweight_state, 0.8, 2, old=st2.loss_weights, key=carried_key
+    )
+    assert not np.allclose(np.asarray(w_rw), np.asarray(w_carried))
+    np.testing.assert_allclose(
+        np.asarray(st3.loss_weights), np.asarray(w_rw), rtol=1e-12
+    )
 
     # Direct update_reweighting for relobralo requires an explicit key (never falls back to state.key)
     st_with_key = SimpleNamespace(

@@ -365,7 +365,9 @@ class Metrics(NamedTuple):
     ``loss`` and ``grad_norm`` hold scalar JAX Arrays at runtime (built
     inside JIT'd grad steps) and ``residuals`` a dict of them; consumers
     cast to ``float`` explicitly when they need a Python scalar
-    (``float(metrics.loss)``).
+    (``float(metrics.loss)``). ``grad_norm`` reports the unclipped
+    scalar-gradient norm (for STANDARD and MAO alike; gradient clipping
+    acts inside the update path).
     """
 
     loss: Array

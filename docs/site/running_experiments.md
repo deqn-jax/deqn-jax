@@ -334,8 +334,10 @@ Baseline Adam is fine for most models. Reach for specialized optimizers when:
 ### Reweighting
 
 - `none` — single-equation models.
-- `lr_annealing` — gradient-based balancing (Wang et al., 2021): balances per-equation mean absolute gradients with weight EMA; requires per-equation Jacobians (STANDARD optimizers only).
+- `lr_annealing` — a symmetric adaptation of Wang et al. (2021) with no distinguished reference equation and `reweight_alpha` weighing history; balances per-equation mean absolute gradients and requires per-equation Jacobians (STANDARD optimizers only).
 - `relobralo` — relative loss balancing with stochastic lookback (Bischof & Kraus, 2021): weight EMA with Bernoulli lookback to initial losses; incompatible with `loss_choice: aio`.
+
+Updated adaptive weights take effect on the next minibatch.
 
 ### Batch and sampling
 

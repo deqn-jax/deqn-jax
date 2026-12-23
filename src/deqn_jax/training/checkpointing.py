@@ -23,6 +23,7 @@ from typing import Any, Optional, Tuple
 
 import equinox as eqx
 import jax
+import jax.numpy as jnp
 
 from deqn_jax.training.checkpoint_record import (
     CheckpointMismatchError,
@@ -167,11 +168,19 @@ def resume_from(template_state: Any, checkpoint_path: str) -> Any:
 
 
 def maybe_checkpoint(
-    config, state: TrainState, nan, ep_num: int, *, model=None
+    config,
+    state: TrainState,
+    nan,
+    ep_num: int,
+    *,
+    loss_val: Optional[float] = None,
+    model=None,
 ) -> None:
     """Periodic checkpoint write + refresh of the NaN-rollback snapshot.
 
     ``nan`` needs ``.last_good_state`` and ``.last_good_episode`` attributes.
+    Only updates ``nan.last_good_state`` when both ``loss_val`` (if given) and
+    every array leaf of ``state.params`` are finite.
     """
     if (
         config.checkpoint_dir is None
@@ -182,8 +191,14 @@ def maybe_checkpoint(
     save_checkpoint(state, config.checkpoint_dir, ep_num, config=config, model=model)
     if config.max_checkpoints is not None:
         prune_checkpoints(config.checkpoint_dir, config.max_checkpoints)
-    nan.last_good_state = state
-    nan.last_good_episode = ep_num
+    params_finite = all(
+        bool(jnp.all(jnp.isfinite(leaf)))
+        for leaf in jax.tree.leaves(eqx.filter(state.params, eqx.is_array))
+    )
+    loss_finite = loss_val is None or math.isfinite(loss_val)
+    if loss_finite and params_finite:
+        nan.last_good_state = state
+        nan.last_good_episode = ep_num
 
 
 def maybe_save_best(
