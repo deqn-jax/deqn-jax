@@ -14,6 +14,8 @@ What remains is the 11-policy / 11-residual system the solver actually
 trains on.
 """
 
+import warnings
+
 from deqn_jax.models.disaster.composite_aux import (
     composite_aux,
     composite_aux_constants,
@@ -71,7 +73,16 @@ def _setup(model: ModelSpec, config) -> ModelSpec:
     ``calibrate_model``, which training and the checkpoint loader share.
     """
     overrides = getattr(config, "constants", None) or {}
-    if overrides and not any(name in overrides for name in TARGET_NAMES):
+    set_targets = [name for name in TARGET_NAMES if name in overrides]
+    if len(set_targets) == 1:
+        other = [name for name in TARGET_NAMES if name not in overrides][0]
+        warnings.warn(
+            f"Run overrides {set_targets[0]} without setting {other}; "
+            f"{other} stays at the shipped value ({model.constants[other]}).",
+            UserWarning,
+            stacklevel=2,
+        )
+    if overrides and not set_targets:
         targets = consistent_targets(model.constants)
         model = model._replace(constants={**model.constants, **targets})
         if getattr(config, "verbose", False):

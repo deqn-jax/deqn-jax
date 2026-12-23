@@ -102,8 +102,11 @@ in any minor version bump.
   inconsistent with the model's own steady state, which put steady-state
   inflation at 1.0123 against `pi_ss = 1.006`. They are derived from the
   solved steady state (`consistent_targets`), re-derived when a run changes
-  the calibration, and kept as given when a run sets either explicitly.
-  `configs/disaster_recal.yaml` is removed.
+  the calibration, and kept as given when a run sets either explicitly
+  (setting only one of `R_ss` or `y_ss` warns that the other stays at its
+  shipped value). Invalid target inputs raise `ValueError`, and non-finite,
+  high-residual, or wrong-branch steady-state solves raise `RuntimeError`
+  without poisoning the cache. `configs/disaster_recal.yaml` is removed.
 - `fp64: true` gave a float32 steady state and bounds for the disaster model
   when the model was imported before x64 was enabled (Python API; some CLI
   paths), crashing the pinned network. The steady state is solved on first

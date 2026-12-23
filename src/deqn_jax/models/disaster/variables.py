@@ -114,8 +114,11 @@ CONSTANTS = {
 }
 
 STEADY_STATE = {
-    # Numerically solved (max |residual| < 2e-15) at CONSTANTS above.
-    # Used as the initial guess of the steady-state solver.
+    # Six-digit summary of the numerically solved steady state at CONSTANTS
+    # above (the unrounded fp64 solution has max |residual| < 2e-15; these
+    # rounded values give max |residual| ~ 1.7e-6). Policy entries serve as
+    # the initial guess of steady_state._solve_steady_state (with pi seeded
+    # from constants["pi_ss"]); state entries are for reference only.
     "pi_lag": 1.006,
     "k_lag": 27.577678,
     "c_lag": 1.602481,

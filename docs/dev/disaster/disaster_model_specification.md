@@ -44,7 +44,7 @@ $$
 (1+\tau_c) c_t + B_t/P_t = (1-\tau_l) \tilde w_t h_t + R_{t-1} B_{t-1}/(P_t \mu_{z,t}) + (\text{transfers})
 $$
 
-with $B_t$ nominal one-period bonds, $P_t$ price level, $\tilde w$ real wage, $\tau_c, \tau_l$ consumption and labor taxes.
+with $B_t$ nominal one-period bonds, $P_t$ price level, $\tilde w_t = W_t / (P_t Z_t)$ trend-scaled real wage, $\tau_c, \tau_l$ consumption and labor taxes.
 
 Define the marginal utility of consumption:
 $$
@@ -147,35 +147,37 @@ Equation 2a is the optimal-reset-price condition (no expectation — it's a stat
 
 ## 5. Labor Unions (Calvo Wages)
 
-A continuum of unions sets wages with Calvo friction. Each period a fraction $1 - \xi_w$ can reoptimize; the rest index to lagged inflation $\tilde\pi_w \equiv (\pi^{ss})^{\iota_w} \pi_{t-1}^{1-\iota_w}$ and to growth, $\tilde\mu_{w,t} \equiv \mu_{z,t}^{\iota_\mu} (\mu_z^{ss})^{1-\iota_\mu}$.
+A continuum of unions sets wages with Calvo friction. Each period a fraction $1 - \xi_w$ can reoptimize; the rest index to lagged inflation $\tilde\pi_{w,t} \equiv (\pi^{ss})^{\iota_w} \pi_{t-1}^{1-\iota_w}$ and to growth, $\tilde\mu_{w,t} \equiv \mu_{z,t}^{\iota_\mu} (\mu_z^{ss})^{1-\iota_\mu}$.
 
-Define wage inflation $\pi_{w,t} \equiv \pi_t \mu_{z,t} \tilde w_t / \tilde w_{t-1}$ ($\tilde w$ is scaled by the trend, so growth enters) and the wage-trend factor $\Lambda_{w,t} \equiv \mu_{z,t}^{\iota_\mu / (1-\lambda_w)} (\mu_z^{ss})^{(1-\iota_\mu)/(1-\lambda_w)}$.
+Define wage inflation $\pi_{w,t}\equiv\pi_t\mu_{z,t}\tilde w_t/\tilde w_{t-1}$ and the wage-trend factor $\Lambda_{w,t}\equiv\mu_{z,t}^{\iota_\mu/(1-\lambda_w)-1}(\mu_z^{ss})^{(1-\iota_\mu)/(1-\lambda_w)}$.
 
 The auxiliary recursive variables:
 
 $$
-F_{w,t} \equiv \mathbb{E}_t \sum_{j \ge 0} (\beta \xi_w)^j (1-\tau_l)\, \lambda_{z,t+j}\, h_{t+j} \prod_{k=1}^j \frac{\Lambda_{w,t+k}\, \tilde\pi_{w,t+k}^{1/(1-\lambda_w)}}{\pi_{w,t+k}^{\lambda_w/(1-\lambda_w)} \cdot \pi_{t+k}}
+F_{w,t}\equiv\mathbb E_t\!\left[\sum_{j=0}^\infty (\beta\xi_w)^j\frac{1-\tau_l}{\lambda_w}\lambda_{z,t+j}h_{t+j}\prod_{k=1}^j\frac{\Lambda_{w,t+k}\tilde\pi_{w,t+k}^{1/(1-\lambda_w)}}{\pi_{w,t+k}^{\lambda_w/(1-\lambda_w)}\pi_{t+k}}\right]
 $$
 
 $$
-K_{w,t} \equiv \mathbb{E}_t \sum_{j \ge 0} (\beta \xi_w)^j h_{t+j}^{1+\sigma_L} \prod_{k=1}^j \left( \frac{\tilde\pi_{w,t+k} \mu_z^{ss} / \pi_{w,t+k}}{\cdot} \right)^{\lambda_w (1+\sigma_L)/(1-\lambda_w)}
+K_{w,t}\equiv\mathbb E_t\!\left[\sum_{j=0}^\infty(\beta\xi_w)^j h_{t+j}^{1+\sigma_L}\prod_{k=1}^j\left(\frac{\tilde\pi_{w,t+k}\tilde\mu_{w,t+k}}{\pi_{w,t+k}}\right)^{\lambda_w(1+\sigma_L)/(1-\lambda_w)}\right]
 $$
 
 The three resulting equilibrium equations:
 
 **Eq. 3 — Wage Phillips ($F_w$ recursion):**
 $$
-F_{w,t} = (1-\tau_l)\frac{h_t}{\lambda_w}\lambda_{z,t} + \beta \xi_w\, \mathbb{E}_t \left[ \Lambda_{w,t+1}\, \tilde\pi_{w,t+1}^{1/(1-\lambda_w)}\, \pi_{w,t+1}^{-\lambda_w/(1-\lambda_w)}\, \pi_{t+1}^{-1}\, F_{w,t+1} \right]
+F_{w,t}=\frac{1-\tau_l}{\lambda_w}\lambda_{z,t}h_t+\beta\xi_w\mathbb E_t\!\left[\frac{\Lambda_{w,t+1}\tilde\pi_{w,t+1}^{1/(1-\lambda_w)}}{\pi_{w,t+1}^{\lambda_w/(1-\lambda_w)}\pi_{t+1}}F_{w,t+1}\right]
 $$
 
 **Eq. 4a — Wage definition (no expectation):**
 $$
-K_{w,t} = \frac{1}{\psi_L} \left[ \frac{1 - \xi_w (\tilde\pi_{w,t} \mu_z^{ss} / \pi_{w,t})^{1/(1-\lambda_w)}}{1 - \xi_w} \right]^{1-\lambda_w(1+\sigma_L)} \tilde w_t F_{w,t}
+K_{w,t}=\frac{\tilde w_t F_{w,t}}{\psi_L}\left[\frac{1-\xi_w(\tilde\pi_{w,t}\tilde\mu_{w,t}/\pi_{w,t})^{1/(1-\lambda_w)}}{1-\xi_w}\right]^{1-\lambda_w(1+\sigma_L)}
 $$
+
+In the implementation, the bracketed inner term $H_t$ is passed through the soft floor $H_t^+ = 0.01 + \log(1 + \exp(10(H_t - 0.01))) / 10$ before raising to the power $1 - \lambda_w(1+\sigma_L)$.
 
 **Eq. 4b — $K_w$ recursion:**
 $$
-K_{w,t} = h_t^{1+\sigma_L} + \beta \xi_w\, \mathbb{E}_t \left[ (\tilde\pi_{w,t+1} \mu_z^{ss} / \pi_{w,t+1})^{\lambda_w(1+\sigma_L)/(1-\lambda_w)} K_{w,t+1} \right]
+K_{w,t}=h_t^{1+\sigma_L}+\beta\xi_w\mathbb E_t\!\left[\left(\frac{\tilde\pi_{w,t+1}\tilde\mu_{w,t+1}}{\pi_{w,t+1}}\right)^{\lambda_w(1+\sigma_L)/(1-\lambda_w)}K_{w,t+1}\right]
 $$
 
 The wage-side Calvo validity edge mirrors the price side.
@@ -364,7 +366,7 @@ All $\xi \sim \mathcal{N}(0,1)$ i.i.d. Plus the disaster Bernoulli $d_t \sim \te
 | | $\mu_{\text{mon}}$ | 0.22 | monitoring cost |
 | Targets | $\pi^{ss}$ | 1.006 | quarterly inflation, 2.4% annual |
 | | $\mu_z^{ss}$ | 1.0041 | quarterly trend, 1.6% annual |
-| | $R^{ss}$ | 1.0116 | derived: rate at target inflation |
+| | $R^{ss}$ | 1.01160248 | derived Taylor intercept before smoothing and flooring |
 | | $y^{ss}$ | 3.0177 | derived: steady-state output |
 | | $g^{ss}$ | 0.616 | gov't spending target |
 | Shocks ($\rho, \sigma$) | $\varepsilon$ | (0.809, 0.0046) | productivity |
@@ -385,23 +387,23 @@ Setting all shocks to their unconditional means and $d_t = 0$, the steady state 
 
 | Variable | SS value |
 |---|---|
-| $\pi^{ss}$ | 1.012 |
-| $k^{ss}$ | 27.42 |
-| $c^{ss}$ | 1.594 |
-| $q^{ss}$ | 1.000 |
-| $i^{ss}$ | 0.795 |
-| $R^{ss}$ | 1.018 |
-| $\tilde w^{ss}$ | 1.920 |
-| $L^{ss}$ (leverage) | 1.966 |
-| $\lambda_z^{ss}$ | 0.602 |
-| $h^{ss}$ | 0.944 |
-| $F_w^{ss}$ | 0.885 |
-| $F_p^{ss}$ | 4.736 |
-| $K_p^{ss}$ | 4.831 |
-| $K_w^{ss}$ | 2.207 |
+| $\pi^{ss}$ | 1.00600023 |
+| $k^{ss}$ | 27.577678 |
+| $c^{ss}$ | 1.602481 |
+| $q^{ss}$ | 1.000000 |
+| $i^{ss}$ | 0.799234 |
+| $R$ (realized SS) | 1.01164230 |
+| $\tilde w^{ss}$ | 1.923428 |
+| $L^{ss}$ (leverage) | 1.965719 |
+| $\lambda_z^{ss}$ | 0.598524 |
+| $h^{ss}$ | 0.946269 |
+| $F_w^{ss}$ | 0.894732 |
+| $F_p^{ss}$ | 4.529869 |
+| $K_p^{ss}$ | 4.529866 |
+| $K_w^{ss}$ | 2.233541 |
 | $\bar\omega^{ss}$ | 0.488 |
 
-(Note: $R^{ss} = 1.018$ is well above the floor $R^{lb} = 1.0$, so the ELB is slack at SS.)
+The realized SS rate $R\simeq1.0116423$ exceeds $R^{lb}=1$; the smooth floor still has a small positive wedge.
 
 ---
 
