@@ -38,7 +38,7 @@ uv run deqn-jax train --config my_config.yaml \
 
 ## Per-run constants override
 
-Override individual model constants without editing model code:
+Override declared model constants without editing model code. For the disaster model:
 
 ```yaml
 constants:
@@ -46,7 +46,7 @@ constants:
   theta_disaster: 0.05
 ```
 
-Useful for calibration sweeps and disaster-risk experiments. See
+Unknown constant names are rejected against the selected model. Useful for calibration sweeps and disaster-risk experiments. See
 [disaster model](../models/disaster.md).
 
 ## Validation

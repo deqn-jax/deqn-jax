@@ -11,16 +11,16 @@ breaks.
 !!! tip "The default recipe -- start here"
     <div class="grid" markdown>
 
-    `network = mlp`
+    `network.type = mlp`
     { .card }
 
-    `optimizer = adam`
+    `optimizer.name = adam`
     { .card }
 
-    `expectation = mc` *(antithetic)*
+    `expectation_type = mc` *(antithetic)*
     { .card }
 
-    `loss = mse`
+    `loss_choice = mse`
     { .card }
 
     </div>
@@ -29,7 +29,8 @@ breaks.
     suite and the [gallery](../gallery/index.md) on working models. Train it, look
     at the **errREE** distribution on the ergodic path
     ([gallery](../gallery/index.md) for measured certificates). If it converges
-    with small relative-Euler errors, **you are done** -- close the page. The
+    with small conditional relative-Euler errors **and plausible dynamics against
+    a trusted benchmark**, you have the evidence to assess the solution. The
     cabinets exist for when it doesn't.
 
 ---
@@ -60,8 +61,8 @@ flowchart TD
     A bare network can collapse to a **wrong, low-residual equilibrium** -- the
     residual is small but the policy is nonsense. `network.type=linear_plus_mlp`
     starts the policy **as the Blanchard-Kahn linear solution** (a
-    zero-initialized correction on top of the first-order rule), so training can
-    only improve on a correct local floor.
+    zero-initialized correction on top of the first-order rule). Training can
+    also change the local level, slope and stability; recheck the result.
 
     [:octicons-arrow-right-24: Network cabinet](#cabinet-network)
 
@@ -69,10 +70,10 @@ flowchart TD
 
     ---
 
-    Plateaued residual is a curvature problem, not a step-size one. Reach for the
+    A plateaued residual may reflect curvature, step size, scaling or coverage. Reach for the
     **Newton-style solvers you know from GMM / MLE estimation**, applied to the
     equilibrium residuals: `gn` / `lm` (Gauss-Newton, Levenberg-Marquardt) for
-    quadratic convergence *near* a solution, and `lbfgs` -- which also drives the
+    fast local convergence under suitable regularity conditions, and `lbfgs` -- which also drives the
     **steady-state warm-start**.
 
     [:octicons-arrow-right-24: Optimizer cabinet](#cabinet-optimizer)
@@ -120,8 +121,8 @@ flowchart TD
 
 ??? note "Footnote: the deep-learning optimizers you can ignore"
     `muon`, `shampoo`, and `ngd` are **deep-learning optimizers** exposed
-    for completeness and ablation. They are sign-momentum, orthogonalized-update,
-    Kronecker-factored, and diagonal-Fisher variants respectively -- useful if you
+    for completeness and ablation. They are orthogonalized-update, Kronecker-factored, and diagonal-Fisher
+    variants respectively -- useful if you
     are stress-testing the trainer, but on a typical macro model **you will not
     need them**. The decision above never routes you here. If `adam` stalls, the
     answer is almost always a better *network* (LinearPlusMLP) or a *Newton-style*
@@ -131,7 +132,7 @@ flowchart TD
 
 ## The reference cabinets
 
-The four cabinets below are the **exhaustive, current** menu -- kept one click
+The four cabinets below explain the main choices -- kept one click
 deeper so the decision layer stays glanceable. The canonical lists always come
 from the live registries:
 
@@ -183,10 +184,10 @@ packaged API.
     | Network | `network.type` | Status | When to reach for it |
     |---|---|---|---|
     | **MLP** | `mlp` | validated | The default basis. Start here for any Markov policy. |
-    | **LinearPlusMLP** | `linear_plus_mlp` | validated | **The canonical fix for degenerate basins.** Policy = Blanchard-Kahn linear rule + a zero-initialized MLP correction; at init the policy *is* the BK solution, so training can only improve on a correct first-order floor. Reach for it whenever a bare MLP collapses to a wrong, low-residual fixed point. |
+    | **LinearPlusMLP** | `linear_plus_mlp` | validated | **The canonical fix for degenerate basins.** Policy = Blanchard-Kahn linear rule + a zero-initialized MLP correction; at init the policy matches the first-order baseline locally (subject to output links/clipping); training can change its level, slope and stability. Reach for it whenever a bare MLP collapses to a wrong, low-residual fixed point. |
     | **LSTM** | `lstm` | experimental | History-dependent policies: a window of past states. |
     | **Transformer** | `transformer` | experimental | Same history window, attention instead of recurrence. |
-    | **DisasterPolicyNet** | `disaster_policy_net` | experimental | LinearPlusMLP *plus* model-specific shape priors for CMR-style NK-DSGE (ZLB kink feature, Calvo reparameterizations, K/F gauge mask). The disaster superset -- not general-purpose. |
+    | **DisasterPolicyNet** | `disaster_policy_net` | experimental | LinearPlusMLP *plus* model-specific shape priors for CMR-style NK-DSGE (ZLB kink feature, Calvo reparameterizations, K/F output restriction). The disaster superset -- not general-purpose. |
 
     > The lineage that matters: `mlp` &rarr; `linear_plus_mlp` (add a BK floor)
     > &rarr; `disaster_policy_net` (add model-specific priors).
@@ -202,7 +203,7 @@ packaged API.
 
     | Method | value | Status | When to reach for it |
     |---|---|---|---|
-    | **Monte Carlo (antithetic)** | `mc` | validated | The default. Each &epsilon; paired with -&epsilon; for variance reduction; scales to many shock dimensions. |
+    | **Monte Carlo (antithetic)** | `mc` | validated | The default. Antithetic pairs &epsilon;, -&epsilon; (plus an independent draw when the sample count is odd) for variance reduction; scales to many shock dimensions. |
     | **Gauss-Hermite quadrature** | `gauss_hermite` | validated | Deterministic tensor-product nodes (cost `n_points^n_shocks`); a noise-free expectation with few shocks. The IRBC notebook uses this. |
     | **Discrete Markov** | `discrete` | experimental | Exact enumeration over a finite chain (needs `model.transition_matrix` and `model.z_state_idx`). |
 
@@ -212,7 +213,7 @@ packaged API.
     |---|---|---|---|
     | **MSE** | `mse` | validated | The default: square the shock-mean residual `(E[r])^2`. |
     | **Huber** | `huber` | validated | Caps the gradient at &plusmn;`huber_delta` when rare pathological states dominate. |
-    | **AiO (all-in-one)** | `aio` | experimental | Maliar-Maliar-Winant unbiased estimator; removes MSE's `Var(r-bar)/N` bias at small `mc_samples`. Requires `expectation_type=mc`, `mc_samples>=2`; per-eq losses can go transiently negative, so use `loss_reweight=none`. |
+    | **AiO (all-in-one)** | `aio` | experimental | Maliar-Maliar-Winant estimator; for single-stage models removes MSE's `Var(r-bar)/N` bias at small `mc_samples`. Requires `expectation_type=mc`, `mc_samples>=2`; per-eq losses can go transiently negative, so use `loss_reweight=none`. |
 
     **(c) Loss structure -- `loss_type`**
 
@@ -223,12 +224,13 @@ packaged API.
 
     Occasionally-binding constraints (irreversibility, borrowing limits, labor
     caps, the ZLB) enter the residual as **Fischer-Burmeister complementarity**
-    terms -- solved globally, no special-casing the optimizer or the loss.
+    terms -- optimized through the model residual rather than a separate
+    constrained optimizer. Setup still checks variant compatibility.
     **Two-stage / nested expectation** (when a model defines
     `combine_fn`/`inside_fn`) is wired automatically (experimental). **Adaptive
     reweighting** (`lr_annealing`, `relobralo`) balances multi-equation losses;
-    any term keyed with an `aux_` prefix is excluded from reweighting and gradient
-    surgery by construction.
+    explicit `model.equation_names` select the terms for reweighting and
+    per-equation surgery. The `aux_` prefix is a logging convention, not the selector.
 
     > ML &harr; econ: the "loss" is the Euler/FOC/market-clearing error; "taking
     > the expectation" is the quadrature or Monte-Carlo integration over
@@ -243,7 +245,7 @@ packaged API.
 
     | Diagnostic | Where | Status | What it tells you |
     |---|---|---|---|
-    | **errREE -- relative Euler errors** | `evaluate/diagnostics.py: euler_equation_errors` | validated | **The gold-standard accuracy metric** (Azinovic et al. 2022). The `log10|residual|` distribution on a long ergodic path. The number you quote. |
+    | **errREE -- relative Euler errors** | `evaluate/diagnostics.py: euler_equation_errors` | validated | **The gold-standard accuracy metric** (Azinovic et al. 2022). The `log10|residual|` distribution on a simulated path; units come from the model. Use conditional expectations and explicit normalization for relative Euler errors. Sequence networks are refused. |
     | **Market-clearing errors** | `evaluate/diagnostics.py: market_clearing_errors` | validated | Resource-constraint violation along the path -- feasibility independent of the Euler residual. |
     | **Simulated moments** | `evaluate/diagnostics.py: simulated_moments` | validated | Ergodic means/stds vs a reference. Catches a *state-blind* policy. |
     | **Stability check** | `evaluate/diagnostics.py: stability_check` | validated | Flags policies pinned to bounds, states drifting from SS, NaNs. A fast pass/fail gate. |

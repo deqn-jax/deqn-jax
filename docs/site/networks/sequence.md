@@ -71,8 +71,8 @@ behind almost every DSGE, RBC, and projection-method model you have written.
 
 If — and only if — your policy depends on a **window of recent states**
 `[H, n_states]` rather than the current point, the framework also offers two
-sequence bases. These are **experimental**: they work and are wired end-to-end,
-but they are lightly tested and outside the validated stack. Do not reach for
+sequence bases. These are **experimental**: history-aware training is wired,
+but memoryless evaluation rejects them and they are lightly tested and outside the validated stack. Do not reach for
 them unless the economics is genuinely path-dependent.
 
 === "LSTM (experimental)"
@@ -97,15 +97,16 @@ them unless the economics is genuinely path-dependent.
       type: transformer
       hidden_sizes: [64]
       history_len: 16
-      n_heads: 4
+      num_heads: 4
     ```
 
 !!! warning "Experimental — not part of the validated stack"
     The validated recipe is `adam` + `mlp` (or `linear_plus_mlp`) + `mse` +
     antithetic Monte-Carlo. `lstm` and `transformer` are research instruments for
     path-dependent policies, not turnkey recommendations. If you reach for one,
-    treat the **errREE distribution on the ergodic path** as the only verdict that
-    counts — and check it against a Markov baseline first.
+    you need a history-aware accuracy check against a Markov baseline. The
+    memoryless `euler_equation_errors`, `simulated_moments`, `stability_check`
+    and `check_solution` paths refuse sequence policies, even at history length 1.
 
 ## When to reach for each
 
@@ -116,10 +117,11 @@ them unless the economics is genuinely path-dependent.
 | A genuinely **path-dependent** policy (a window of history) | `lstm` / `transformer` | experimental |
 | A CMR-style NK-DSGE with model-specific shape priors | `disaster_policy_net` | experimental |
 
-The canonical, current list always comes from the code:
+The model inventory comes from the CLI; `list_networks` in `deqn_jax.api`
+provides the current network names:
 
 ```bash
-uv run deqn-jax list   # registered models, to see which carry history
+uv run deqn-jax list   # registered models; history is a network setting
 ```
 
 ??? abstract "How Markov vs sequence dispatch works (reference)"
@@ -139,7 +141,7 @@ uv run deqn-jax list   # registered models, to see which carry history
 
 ??? abstract "The full network cabinet (reference)"
     The decision-rule basis is one of the four orthogonal choices in the
-    [Method Zoo](../method-zoo/index.md#cabinet-network). The complete menu:
+    [Method Zoo](../method-zoo/index.md#cabinet-network). The main general-purpose and disaster-model choices:
 
     | Network | `network.type` | Status |
     |---|---|---|
