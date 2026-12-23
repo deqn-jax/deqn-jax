@@ -67,6 +67,7 @@ def create_train_state(
     network_config=None,
     sim_batch: Optional[int] = None,
     replay_config=None,
+    ss_reset_mode: str = "relative",
 ) -> Tuple[TrainState, Any, OptimizerKind]:
     """Initialize training state and optimizer.
 
@@ -106,7 +107,22 @@ def create_train_state(
     # sim_batch parallel trajectories; otherwise fall back to batch_size
     # (so trajectory count == minibatch size).
     n_sim = sim_batch if sim_batch is not None else batch_size
-    init_states = sample_initial_states(model, state_key, n_sim)
+    if ss_reset_mode == "ergodic_std":
+        from deqn_jax.training.linearize import ergodic_state_std
+
+        erg_std = ergodic_state_std(model)
+        ss_state, _ = model.steady_state_fn(model.constants)
+        noise = jax.random.uniform(
+            state_key, (n_sim, model.n_states), minval=-1.0, maxval=1.0
+        )
+        init_states = ss_state + noise * erg_std
+    elif ss_reset_mode == "relative":
+        init_states = sample_initial_states(model, state_key, n_sim)
+    else:
+        raise ValueError(
+            f"Unknown ss_reset_mode '{ss_reset_mode}'. "
+            "Valid: ['ergodic_std', 'relative']"
+        )
 
     # Loss weights
     if loss_weights is not None:
@@ -176,6 +192,7 @@ def make_train_step(
     initialize_each_episode: bool = False,
     sorted_within_batch: bool = False,
     replay_cfg: Any = None,
+    reset_std: Optional[Array] = None,
 ):
     """Build the per-episode cycle step: one JIT'd rollout + a sweep of
     JIT'd minibatch grad steps (the cycle itself is Python-level).
@@ -212,6 +229,7 @@ def make_train_step(
         history_len,
         ss_reset_frac,
         initialize_each_episode=initialize_each_episode,
+        reset_std=reset_std,
     )
 
     if gradient_surgery == "pcgrad" and kind == OptimizerKind.STANDARD:
@@ -308,6 +326,15 @@ def make_config_train_step(
     the step after a mid-run optimizer switch differ only in ``opt`` and
     ``kind``.
     """
+    if (
+        getattr(config, "ss_reset_mode", "relative") == "ergodic_std"
+        and config.ss_reset_frac > 0.0
+    ):
+        from deqn_jax.training.linearize import ergodic_state_std
+
+        reset_std = ergodic_state_std(model)
+    else:
+        reset_std = None
     return make_train_step(
         model,
         opt,
@@ -330,6 +357,7 @@ def make_config_train_step(
         initialize_each_episode=config.initialize_each_episode,
         sorted_within_batch=config.sorted_within_batch,
         replay_cfg=config.replay_buffer,
+        reset_std=reset_std,
     )
 
 
@@ -604,6 +632,22 @@ def _validate_train_config(config) -> None:
                 "on. Disable one."
             )
 
+    if config.ss_reset_mode == "ergodic_std":
+        if config.initialize_each_episode:
+            raise ValueError(
+                "ss_reset_mode='ergodic_std' is incompatible with "
+                "initialize_each_episode=true: every rollout redraws the whole "
+                "batch from init_state_fn, so ergodic_std resets are discarded. "
+                "Disable initialize_each_episode or use ss_reset_mode='relative'."
+            )
+        if config.network.history_len > 1:
+            raise ValueError(
+                "ss_reset_mode='ergodic_std' is incompatible with "
+                "network.history_len > 1: steady-state resets jump the current "
+                "state without resetting the sequence history window. Use a "
+                "history_len=1 network or ss_reset_mode='relative'."
+            )
+
 
 def calibrate_model(model: ModelSpec, config) -> ModelSpec:
     """Apply a run's calibration to the registered model.
@@ -821,6 +865,7 @@ def _build_initial_state(
         network_config=config.network,
         sim_batch=config.sim_batch,
         replay_config=config.replay_buffer,
+        ss_reset_mode=getattr(config, "ss_reset_mode", "relative"),
     )
 
     # BK-anchored nets (linear_plus_mlp, disaster_policy_net)

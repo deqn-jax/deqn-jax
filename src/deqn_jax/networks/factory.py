@@ -16,6 +16,7 @@ time. ``transformer`` reads only the first entry of ``hidden_sizes``,
 """
 
 import jax.numpy as jnp
+import numpy as np
 
 from deqn_jax.networks.linear_plus_mlp import create_linear_plus_mlp
 from deqn_jax.networks.lstm import create_lstm
@@ -51,6 +52,7 @@ def build_policy_net(model: ModelSpec, net_key, hidden_sizes, network_config):
     n_layers = 2
     init_scale = 0.0
     output_links = None
+    input_scale_mode = "ss"
     if network_config is not None:
         hidden_sizes = network_config.hidden_sizes
         activation = network_config.activation
@@ -65,13 +67,35 @@ def build_policy_net(model: ModelSpec, net_key, hidden_sizes, network_config):
         # model.default_output_links, then None (the residual networks
         # default to all-linear, legacy behavior).
         output_links = network_config.output_links
+        input_scale_mode = getattr(network_config, "input_scale_mode", "ss")
     if output_links is None:
         output_links = model.default_output_links
 
-    # Compute input normalization from steady state
+    # Compute input normalization from steady state (or linearized ergodic std)
     input_shift = None
     input_scale = None
-    if model.steady_state_fn is not None:
+    if input_scale_mode == "ergodic_std":
+        from deqn_jax.training.linearize import ergodic_state_std
+
+        erg_std = ergodic_state_std(model)
+        std_np = np.asarray(erg_std)
+        near_zero = np.flatnonzero(std_np <= 1e-6)
+        if near_zero.size > 0:
+            state_names = model.state_names or tuple(
+                f"state_{i}" for i in range(model.n_states)
+            )
+            bad = ", ".join(f"{state_names[i]}={std_np[i]:.3e}" for i in near_zero)
+            raise ValueError(
+                f"network.input_scale_mode='ergodic_std' cannot normalize model "
+                f"'{model.name}': ergodic std is zero or near-zero (<= 1e-6) for "
+                f"state(s) {bad}; dividing by a tiny scale would turn the network "
+                "into a step function. Use input_scale_mode='ss' instead."
+            )
+
+        ss_state, _ = model.steady_state_fn(model.constants)
+        input_shift = ss_state
+        input_scale = erg_std
+    elif model.steady_state_fn is not None:
         ss_state, _ = model.steady_state_fn(model.constants)
         input_shift = ss_state
         input_scale = jnp.maximum(jnp.abs(ss_state), 0.01)

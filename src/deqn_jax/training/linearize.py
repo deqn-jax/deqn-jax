@@ -9,6 +9,7 @@ Computes the first-order approximation to the policy function by:
 This gives a STATE-DEPENDENT warm start (unlike constant-SS warm start).
 """
 
+import warnings
 from typing import Tuple
 
 import jax
@@ -156,6 +157,7 @@ def linearize_model(
             f"expected {n_s}. The model may not have a unique rational "
             f"expectations equilibrium."
         )
+        warnings.warn(msg, UserWarning, stacklevel=2)
         if verbose:
             print(f"  WARNING: {msg}")
         # Continue anyway — we'll get the best approximation we can
@@ -257,6 +259,76 @@ def compute_ergodic_covariance(
         print(f"  Max |Sigma|: {np.abs(Sigma).max():.6f}")
 
     return jnp.array(Sigma)
+
+
+def ergodic_state_std(model: ModelSpec) -> Array:
+    """Compute linearized ergodic state standard deviations.
+
+    Solves the first-order Blanchard-Kahn system and its discrete Lyapunov
+    equation and returns ``sqrt(diag(Sigma))``. Used by
+    ``network.input_scale_mode='ergodic_std'`` and
+    ``ss_reset_mode='ergodic_std'``.
+
+    Raises:
+        ValueError: Naming ``model.name`` and the reason when
+            ``steady_state_fn`` is missing, ``p_disaster > 0`` (the
+            Lyapunov covariance omits the discrete disaster jump), the
+            linearized transition matrix ``Q`` has spectral radius ``>= 1``
+            (or non-finite entries), or the covariance diagonal is
+            non-finite or negative beyond floating-point rounding.
+    """
+    if model.steady_state_fn is None:
+        raise ValueError(
+            f"ergodic_state_std requires model '{model.name}' to define steady_state_fn"
+        )
+
+    p_disaster = float((model.constants or {}).get("p_disaster", 0.0))
+    if p_disaster > 0.0:
+        raise ValueError(
+            f"ergodic_state_std is invalid for model '{model.name}' with "
+            f"p_disaster={p_disaster} > 0: the linearized Lyapunov covariance "
+            "omits the discrete disaster jump, so the resulting standard "
+            "deviations would be far too small."
+        )
+
+    _, Q = linearize_model(model, verbose=False)
+    Q_np = np.asarray(Q, dtype=np.float64)
+    if not np.all(np.isfinite(Q_np)):
+        raise ValueError(
+            f"ergodic_state_std failed for model '{model.name}': "
+            "linearized transition matrix Q has non-finite entries."
+        )
+    spectral_radius = float(np.max(np.abs(np.linalg.eigvals(Q_np))))
+    if not np.isfinite(spectral_radius) or spectral_radius >= 1.0:
+        raise ValueError(
+            f"ergodic_state_std failed for model '{model.name}': "
+            f"linearized transition matrix Q has spectral radius "
+            f"{spectral_radius:.6g} >= 1 (system is not stationary)."
+        )
+
+    sigma = compute_ergodic_covariance(Q, model, verbose=False)
+    diag = jnp.diag(sigma)
+    diag_np = np.asarray(diag)
+    if not np.all(np.isfinite(diag_np)):
+        raise ValueError(
+            f"ergodic_state_std failed for model '{model.name}': "
+            f"ergodic covariance diagonal has non-finite entries ({diag_np})."
+        )
+
+    max_abs = float(np.max(np.abs(diag_np))) if diag_np.size else 0.0
+    eps = float(np.finfo(diag_np.dtype).eps)
+    neg_tol = max(1e-12, 10.0 * eps) * max(1.0, max_abs)
+    neg_idx = np.flatnonzero(diag_np < -neg_tol)
+    if neg_idx.size > 0:
+        names = model.state_names or tuple(f"state_{i}" for i in range(model.n_states))
+        bad = ", ".join(f"{names[i]}={diag_np[i]:.3e}" for i in neg_idx)
+        raise ValueError(
+            f"ergodic_state_std failed for model '{model.name}': "
+            f"ergodic covariance diagonal is negative beyond rounding "
+            f"for state(s) {bad}."
+        )
+
+    return jnp.sqrt(jnp.maximum(diag, 0.0))
 
 
 def linear_policy_fn(
