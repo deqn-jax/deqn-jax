@@ -17,7 +17,11 @@ def switch_optimizer_config(config):
         {
             **config.optimizer.model_dump(),
             "name": config.switch_optimizer,
-            "learning_rate": config.switch_lr or config.optimizer.learning_rate,
+            "learning_rate": (
+                config.switch_lr
+                if config.switch_lr is not None
+                else config.optimizer.learning_rate
+            ),
             "lr_schedule": "constant",
         }
     )

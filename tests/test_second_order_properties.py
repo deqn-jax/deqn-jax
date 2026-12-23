@@ -914,3 +914,55 @@ def test_shampoo_nondefault_epsilon_controls_roots():
 def test_shampoo_invalid_constructor_options_rejected(kwargs):
     with pytest.raises(ValueError):
         shampoo(**kwargs)
+
+
+@pytest.mark.parametrize("kind", ["gn", "ign"])
+def test_fp32_gn_and_ign_ridge_does_not_ratchet_damping(kind):
+    """A high-curvature step's fp32 safety ridge must not carry into later steps."""
+    theta = jnp.array([1.0, -1.0], dtype=jnp.float32)
+    cfg_damping = 1e-6
+    opt = (
+        GaussNewton(learning_rate=1.0, damping=cfg_damping)
+        if kind == "gn"
+        else ImplicitGaussNewton(
+            learning_rate=1.0, damping=cfg_damping, cg_iters=20, cg_tol=1e-6
+        )
+    )
+    state = opt.init(theta)
+
+    # Step 1: large Jacobian triggers an elevated fp32 safety ridge (> 1.0).
+    _, state1 = opt.update(lambda x: 1e3 * x - 1.0, theta, state)
+    assert float(state1.damping) > 1.0
+
+    # Step 2: small Jacobian whose own ridge is far below cfg_damping.
+    # Damping must revert to self.damping (not stay stuck at step 1's ridge).
+    A_small = jnp.array([[0.1, 0.0], [0.0, 0.1]], dtype=jnp.float32)
+    b_small = jnp.array([0.05, -0.05], dtype=jnp.float32)
+    theta2, state2 = opt.update(lambda x: A_small @ x - b_small, theta, state1)
+    assert float(state2.damping) == pytest.approx(cfg_damping, rel=1e-6)
+    expected = np.linalg.solve(
+        np.asarray(A_small).T @ np.asarray(A_small) + cfg_damping * np.eye(2),
+        np.asarray(A_small).T @ np.asarray(b_small),
+    )
+    np.testing.assert_allclose(np.asarray(theta2), expected, rtol=1e-3, atol=1e-4)
+
+
+def test_fp32_lm_ridge_is_not_fed_back_into_adaptive_damping():
+    """LM's fp32 safety ridge protects the solve without polluting adaptive state.damping."""
+    theta = jnp.array([1.0, -1.0], dtype=jnp.float32)
+    opt = LevenbergMarquardt(
+        learning_rate=1.0,
+        initial_damping=1e-4,
+        damping_decrease=0.1,
+        min_damping=1e-8,
+    )
+    state = opt.init(theta)
+
+    # Step 1: linear residual with large A = 1e3 * I -> ridge ~ 7.6 >> 1e-4,
+    # step is accepted with rho ~ 1 > 0.75, so adaptive damping shrinks 1e-4 -> 1e-5.
+    _, state1 = opt.update(lambda x: 1e3 * x - 1.0, theta, state)
+    assert float(state1.damping) == pytest.approx(1e-5, rel=1e-5)
+
+    # Step 2: unit-scale problem uses the adapted 1e-5 damping and shrinks to 1e-6.
+    _, state2 = opt.update(lambda x: x - 0.5, theta, state1)
+    assert float(state2.damping) == pytest.approx(1e-6, rel=1e-5)

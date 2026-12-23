@@ -69,6 +69,14 @@ def draw_discrete_shocks(
     return jax.random.categorical(key, rows, axis=-1).astype(jnp.int32)
 
 
+def neutral_shock(model, state: Array, *, dtype: Any = None) -> Array:
+    """Zero Gaussian shock ``[B, n_shocks]`` or current discrete-chain index ``[B]`` int32."""
+    if has_discrete_chain(model):
+        cur = state[:, -1, :] if state.ndim == 3 else state
+        return cur[:, int(model.z_state_idx)].astype(jnp.int32)
+    return jnp.zeros((state.shape[0], model.n_shocks), dtype=dtype)
+
+
 def draw_shock(
     model,
     key: Array,

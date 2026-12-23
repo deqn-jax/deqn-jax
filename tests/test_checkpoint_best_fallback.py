@@ -130,3 +130,52 @@ def test_fallback_state_loadable(curriculum: int):
         restored = eqx.tree_deserialise_leaves(best_path, template)
         # Just check the params field came through as a callable Module.
         assert restored.params is not None
+
+
+def test_fallback_distinguishes_grace_period_from_nonfinite_and_uses_isfinite(
+    tmp_path, capsys
+):
+    """Meta and stdout must separate grace-short runs from non-finite post-grace runs,
+    and fallback loss calculation must ignore +inf as well as NaN."""
+    from types import SimpleNamespace
+
+    from deqn_jax.training.assemble import build_state_from_config
+    from deqn_jax.training.checkpointing import final_save_best_fallback
+
+    # Case 1: run shorter than grace period (episodes=4 <= grace=10)
+    dir_grace = tmp_path / "grace"
+    cfg_grace = _base_cfg(
+        str(dir_grace), episodes=4, curriculum_episodes=10, verbose=True
+    )
+    state, _, _, model = build_state_from_config(cfg_grace)
+    nan = SimpleNamespace(last_good_state=state, last_good_episode=4)
+    tracker = SimpleNamespace(grace=10, best_loss=float("inf"), best_episode=0)
+    final_save_best_fallback(
+        cfg_grace, state, nan, tracker, {"loss": [0.5, 0.25]}, model=model
+    )
+    out_grace = capsys.readouterr().out
+    meta_grace = (dir_grace / "checkpoint_best.meta").read_text()
+    assert "shorter than grace" in meta_grace.lower()
+    assert "shorter than grace" in out_grace.lower()
+    assert "non-finite" not in meta_grace.lower()
+    assert "nan" not in meta_grace.lower()
+    assert "nan" not in out_grace.lower()
+
+    # Case 2: post-grace losses non-finite (including +inf, which isfinite must filter out)
+    dir_nf = tmp_path / "nonfinite"
+    cfg_nf = _base_cfg(str(dir_nf), episodes=10, curriculum_episodes=2, verbose=True)
+    tracker_nf = SimpleNamespace(grace=2, best_loss=float("inf"), best_episode=0)
+    final_save_best_fallback(
+        cfg_nf,
+        state,
+        nan,
+        tracker_nf,
+        {"loss": [float("inf"), float("nan")]},
+        model=model,
+    )
+    out_nf = capsys.readouterr().out
+    meta_nf = (dir_nf / "checkpoint_best.meta").read_text()
+    assert "post-grace losses non-finite" in meta_nf.lower()
+    assert "post-grace losses non-finite" in out_nf.lower()
+    assert "shorter than grace" not in meta_nf.lower()
+    assert "loss nan" in meta_nf.lower()

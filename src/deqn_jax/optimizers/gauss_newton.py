@@ -111,7 +111,7 @@ class GaussNewton:
         else:
             J = jax.jacfwd(flat_residual_fn)(flat_params)
 
-        damping = _dense_damping(state.damping, J)
+        damping = _dense_damping(jnp.asarray(self.damping, dtype=J.dtype), J)
         delta = _dense_gn_delta(J, r, damping)
 
         step_size = self.learning_rate * lr_scale
@@ -173,7 +173,7 @@ class ImplicitGaussNewton:
             return jnp.ravel(residual_fn(p))
 
         r, pullback = jax.vjp(flat_residual_fn, flat_params)
-        damping = state.damping
+        damping = jnp.asarray(self.damping, dtype=flat_params.dtype)
         rhs = -pullback(r)[0]
         if flat_params.dtype == jnp.float32:
             # Explicit 32-ulp fp32 curvature ridge; stored in state rather than hidden in matvec.
@@ -343,11 +343,11 @@ class LevenbergMarquardt:
         else:
             J = jax.jacfwd(flat_residual_fn)(flat_params)
 
-        effective_min = jnp.minimum(
-            self.max_damping, _dense_damping(self.min_damping, J)
+        adaptive_damping = state.damping
+        solve_damping = jnp.minimum(
+            self.max_damping, _dense_damping(adaptive_damping, J)
         )
-        state = state._replace(damping=jnp.maximum(state.damping, effective_min))
-        delta = _dense_gn_delta(J, r, state.damping)
+        delta = _dense_gn_delta(J, r, solve_damping)
 
         step_size = self.learning_rate * lr_scale
         new_flat_params = flat_params + step_size * delta
@@ -364,11 +364,11 @@ class LevenbergMarquardt:
 
         new_damping = jnp.where(
             rho > 0.75,
-            jnp.maximum(self.min_damping, state.damping * self.damping_decrease),
+            jnp.maximum(self.min_damping, adaptive_damping * self.damping_decrease),
             jnp.where(
                 rho < 0.25,
-                jnp.minimum(self.max_damping, state.damping * self.damping_increase),
-                state.damping,
+                jnp.minimum(self.max_damping, adaptive_damping * self.damping_increase),
+                adaptive_damping,
             ),
         )
 
@@ -376,11 +376,11 @@ class LevenbergMarquardt:
         final_params = jnp.where(accept, new_flat_params, flat_params)
         final_loss = jnp.where(accept, new_loss, current_loss)
         reject_damping = jnp.minimum(
-            self.max_damping, state.damping * self.damping_increase
+            self.max_damping, adaptive_damping * self.damping_increase
         )
         final_damping = jnp.clip(
             jnp.where(accept, new_damping, reject_damping),
-            effective_min,
+            self.min_damping,
             self.max_damping,
         )
 

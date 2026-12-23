@@ -9,7 +9,7 @@ import numpy as np
 from jax import Array
 from scipy.linalg import ordqz, solve_discrete_lyapunov
 
-from deqn_jax.training.shocks import disaster_branches
+from deqn_jax.training.shocks import disaster_branches, neutral_shock
 from deqn_jax.types import ModelSpec
 
 
@@ -59,7 +59,7 @@ def linearize_model(
     branches = disaster_branches(model)
 
     def G_vec(s, p):
-        shock = jnp.zeros((1, model.n_shocks))
+        shock = neutral_shock(model, s[None, :])
         return _expected_step(model, s[None, :], p[None, :], shock, branches)[0]
 
     F_s = jax.jacobian(F_vec, argnums=0)(ss_state, ss_policy, ss_state, ss_policy)

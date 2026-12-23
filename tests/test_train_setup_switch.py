@@ -161,3 +161,21 @@ def test_nan_rollback_and_checkpoint_reject_nonfinite_params_with_finite_loss(tm
     nan_empty = _NanRollback(enabled=True, last_good_state=None, last_good_episode=0)
     maybe_checkpoint(cfg, bad_state, nan_empty, ep_num=1, model=model)
     assert nan_empty.last_good_state is None
+
+
+def test_switch_optimizer_config_does_not_mask_zero_switch_lr():
+    """switch_lr=0.0 must be passed through (failing LR > 0 validation), not masked by `or`."""
+    from types import SimpleNamespace
+
+    import pytest
+
+    from deqn_jax.config import OptimizerConfig
+    from deqn_jax.training.validate import switch_optimizer_config
+
+    cfg = SimpleNamespace(
+        optimizer=OptimizerConfig(name="adam", learning_rate=1e-3),
+        switch_optimizer="sgd",
+        switch_lr=0.0,
+    )
+    with pytest.raises(ValueError, match="learning_rate"):
+        switch_optimizer_config(cfg)

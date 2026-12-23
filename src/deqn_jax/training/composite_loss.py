@@ -11,6 +11,7 @@ from jax import Array
 
 from deqn_jax.training.history import current_states, make_constant_history
 from deqn_jax.training.loss import compute_loss, expected_residuals
+from deqn_jax.training.shocks import neutral_shock
 from deqn_jax.types import ModelSpec
 
 
@@ -197,12 +198,11 @@ def _drift_loss(
     markov_fn = _make_markov_wrapper(policy_fn, history_len)
     ss = data.ss_state
     scale = jnp.abs(ss) + 1e-8
-    zero_shock = jnp.zeros((probes.shape[0], model.n_shocks))
     s0 = ss[None, :] + probes  # [n_probes, n_states]
 
     def _step(s, _):
         pol = jax.vmap(markov_fn)(s)
-        return model.step_fn(s, pol, zero_shock, model.constants), None
+        return model.step_fn(s, pol, neutral_shock(model, s), model.constants), None
 
     sT, _ = jax.lax.scan(_step, s0, None, length=horizon)
     rel0 = jnp.linalg.norm((s0 - ss[None, :]) / scale[None, :], axis=1)

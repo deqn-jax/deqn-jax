@@ -13,7 +13,11 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from deqn_jax.training.shocks import disaster_branches, has_discrete_chain
+from deqn_jax.training.shocks import (
+    disaster_branches,
+    has_discrete_chain,
+    neutral_shock,
+)
 from deqn_jax.types import ModelSpec
 
 GAUSS_HERMITE_EXPECTATION_TYPES = frozenset({"quadrature", "gh", "gauss_hermite"})
@@ -445,7 +449,7 @@ def compute_loss(
     shock_scale: float | Array = 1.0,
     quad_nodes: Optional[Array] = None,
     quad_weights: Optional[Array] = None,
-    barrier_weight: float | Array = 0.0,
+    barrier_weight: float = 0.0,
     target_policy_fn: Optional[Callable[[Array], Array]] = None,
     loss_choice: str = "mse",
     huber_delta: float | Array = 1.0,
@@ -546,7 +550,7 @@ def compute_loss(
     if barrier_weight > 0 and model.state_barrier_fn is not None:
         current_states = states[:, -1, :] if states.ndim == 3 else states
         policy = policy_fn(states)
-        zero_shock = jnp.zeros((batch_size, model.n_shocks))
+        zero_shock = neutral_shock(model, current_states)
         next_states = model.step_fn(current_states, policy, zero_shock, model.constants)
         barrier = jnp.mean(model.state_barrier_fn(next_states))
         total_loss = total_loss + barrier_weight * barrier

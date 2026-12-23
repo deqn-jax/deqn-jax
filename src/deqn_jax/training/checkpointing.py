@@ -187,7 +187,7 @@ def final_save_best_fallback(
     ):
         return
     fallback_state = nan.last_good_state if nan.last_good_state is not None else state
-    finite_losses = [v for v in history.get("loss", []) if not math.isnan(v)]
+    finite_losses = [v for v in history.get("loss", []) if math.isfinite(v)]
     fallback_loss = min(finite_losses) if finite_losses else float("nan")
     fallback_episode = (
         nan.last_good_episode if nan.last_good_state is not None else config.episodes
@@ -200,16 +200,20 @@ def final_save_best_fallback(
         config=config,
         model=model,
     )
+    if config.episodes <= tracker.grace:
+        reason = (
+            f"run shorter than grace period "
+            f"(episodes={config.episodes} <= grace={tracker.grace})"
+        )
+    else:
+        reason = "post-grace losses non-finite"
     # Append so the canonical episode/loss lines remain first in .meta.
     meta_path = os.path.join(config.checkpoint_dir, BEST_CHECKPOINT_META_FILENAME)
     with open(meta_path, "a") as f:
-        f.write(
-            "fallback true  # save-best gate never fired during loop "
-            "(post-grace losses all NaN); persisted last_good_state\n"
-        )
+        f.write(f"fallback true  # save-best gate never fired during loop ({reason})\n")
     if config.verbose:
         print(
-            f"Best checkpoint: FALLBACK save (post-grace losses all NaN) "
+            f"Best checkpoint: FALLBACK save ({reason}) "
             f"→ {best_checkpoint_path(config.checkpoint_dir)}"
         )
 

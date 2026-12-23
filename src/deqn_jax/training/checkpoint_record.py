@@ -16,6 +16,7 @@ import numpy as np
 import yaml
 
 from deqn_jax.training.history import get_history_len, make_constant_history
+from deqn_jax.training.shocks import has_discrete_chain, neutral_shock
 
 
 class CheckpointMismatchError(ValueError):
@@ -187,7 +188,7 @@ def evaluate_probe(net, model, states):
         return net(make_constant_history(s, history_len) if history_len > 1 else s)
 
     policies = jax.vmap(policy)(states)
-    zero = jnp.zeros((len(states), model.n_shocks), dtype=states.dtype)
+    zero = neutral_shock(model, states, dtype=states.dtype)
     next_states = model.step_fn(states, policies, zero, model.constants)
     next_policies = jax.vmap(policy)(next_states)
 
@@ -209,10 +210,16 @@ def probe_states(model, dtype):
     """16 interior states contracted 0.25x toward SS to stay off domain edges while keeping variation at zero-SS coords."""
     from deqn_jax.training.episode import sample_initial_states
 
-    states = sample_initial_states(model, jax.random.PRNGKey(1729), 16)
+    raw = sample_initial_states(model, jax.random.PRNGKey(1729), 16)
+    states = raw
     if model.steady_state_fn is not None:
         ss, _ = model.steady_state_fn(model.constants)
         states = ss + 0.25 * (states - ss)
+    if has_discrete_chain(model):
+        z_idx = int(model.z_state_idx)
+        k_states = jnp.asarray(model.transition_matrix).shape[0]
+        z_vals = jnp.clip(jnp.round(raw[:, z_idx]), 0, k_states - 1)
+        states = states.at[:, z_idx].set(z_vals)
     return jnp.asarray(states, dtype=dtype)
 
 
