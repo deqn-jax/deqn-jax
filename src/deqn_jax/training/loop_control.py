@@ -4,8 +4,7 @@ The small, Python-side (non-JIT) controllers that ``_run_training_loop``
 orchestrates each episode -- mid-training optimizer switch, LR / curriculum
 scaling, target-network update, NaN rollback, and early stop -- plus the three
 mutable runtime-state dataclasses they read/write. Kept out of trainer.py so
-the orchestrator body reads as the algorithm in order; trainer.py re-imports
-these under the same names.
+the orchestrator body reads as the algorithm in order.
 """
 
 import math
@@ -65,6 +64,12 @@ class _SaveBestTracker:
     grace: int = 0
 
 
+def _params_are_finite(params: Any) -> bool:
+    """True iff every array leaf of ``params`` contains only finite values."""
+    leaves = jax.tree.leaves(eqx.filter(params, eqx.is_array))
+    return all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in leaves)
+
+
 def _maybe_switch_optimizer(
     config,
     n_equations: int,
@@ -72,14 +77,18 @@ def _maybe_switch_optimizer(
     state: TrainState,
     runtime: _OptimizerRuntime,
     ep_num: int,
+    nan: Optional[_NanRollback] = None,
 ) -> Tuple[TrainState, bool]:
     """Swap optimizer + train_step at config.switch_episode.
 
     The new optimizer is built from ``switch_optimizer_config(config)``
     (validated at setup) and the new step by ``build_step(opt, kind)``, the
-    constructor of the initial step. Returns ``(state, did_switch)``.
-    Mutates ``runtime`` in place. The caller resets early-stop counters when
-    did_switch is True.
+    constructor of the initial step. Refreshes ``nan.last_good_state`` to the
+    post-switch state (if its parameters are finite, else clears it) so a
+    subsequent NaN rollback never restores the pre-switch ``opt_state`` into
+    the new optimizer's step. Returns ``(state, did_switch)``. Mutates
+    ``runtime`` (and ``nan``, when supplied) in place. The caller resets
+    early-stop counters when did_switch is True.
     """
     if (
         runtime.switched
@@ -100,6 +109,12 @@ def _maybe_switch_optimizer(
     runtime.lr_schedule_fn = None
     runtime.train_step = build_step(new_opt, new_kind)
     runtime.switched = True
+    if nan is not None:
+        if _params_are_finite(state.params):
+            nan.last_good_state = state
+            nan.last_good_episode = ep_num - 1
+        else:
+            nan.last_good_state = None
     if config.verbose:
         print(
             f"  >> Switched to {switch_cfg.name} "
@@ -175,13 +190,13 @@ def _handle_nan(
     ep_num: int,
     loss_val: float,
 ) -> Tuple[TrainState, str]:
-    """Detect NaN/Inf loss and decide rollback vs stop vs proceed.
+    """Detect non-finite loss or parameters and decide rollback vs stop vs proceed.
 
     Returns ``(state, action)`` where action is one of
     ``"rollback" | "stop" | "proceed"``. State is the rolled-back snapshot
     on rollback, otherwise unchanged. ``nan`` is mutated in place.
     """
-    if not (math.isnan(loss_val) or math.isinf(loss_val)):
+    if math.isfinite(loss_val) and _params_are_finite(state.params):
         return state, "proceed"
     if (
         nan.enabled

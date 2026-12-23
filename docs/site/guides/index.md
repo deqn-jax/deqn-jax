@@ -16,6 +16,6 @@ Task-oriented and contributor docs that sit alongside the main story.
 - [Reading guide](../reading_guide.md) -- a code-level narrative of the source
   for people about to modify it.
 - [Module architecture](../architecture.md) -- the software-engineering view
-  (module graph, JIT boundary, train-step variants). Contributor-only; if you
+  (core flow and optional-addon boundary). Contributor-only; if you
   are an economist evaluating the method, the [home page](../index.md) is the
   right starting point.

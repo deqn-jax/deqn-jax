@@ -50,7 +50,7 @@ uv run deqn-jax init-config          # generate a default YAML
 ### Override precedence
 
 ```
---set overrides  >  CLI flags  >  YAML file  >  dataclass defaults
+--set overrides  >  CLI flags  >  YAML file  >  Pydantic defaults
 ```
 
 Dot-notation works for any depth: `--set network.hidden_sizes=128,128`, `--set composite_loss.anchor_weight=0.01`, etc. Repeat `--set` as many times as needed.
@@ -89,14 +89,14 @@ log_every: 1000
 
 ### Sampling patterns
 
-- **Exogenous rect** (`episode_length: 1` + `initialize_each_episode: true`): fresh uniform draws from the rect specified by `init_state_fn`, one gradient step, repeat. Required for strongly-attracting systems (deterministic, low-dimensional) and for models with closed-form benchmarks.
-- **Rollout ergodic** (`episode_length: N` + `initialize_each_episode: false`): simulate `N` periods from the last cycle's terminal state and use those as training points. Concentrates training density on the ergodic support — good for accuracy on simulated moments, bad for extrapolation.
+- **Exogenous rect** (`episode_length: 1` + `initialize_each_episode: true`): fresh draws from `init_state_fn`, followed by the configured minibatch updates. The sampler need not be uniform. This can help strongly-attracting systems and closed-form benchmarks; it is not a general requirement for them.
+- **Rollout ergodic** (`episode_length: N` + `initialize_each_episode: false`): simulate `N` periods from the last stored rollout state of the preceding cycle and use those as training points. Concentrates training density on the ergodic support — good for accuracy on simulated moments, bad for extrapolation.
 - **Hybrid** (`episode_length: N` + `initialize_each_episode: true`): fresh rect start, then `N` rollout steps. Fills out both the rect and the attractor.
 - **Minibatch sweep** (`n_epochs_per_rollout > 1`, `n_minibatches_per_epoch > 1`): after simulating, take multiple gradient steps over the same data before re-rolling. Raises sample efficiency; risks overfitting to a single rollout.
 
 ### Sim batch vs minibatch batch
 
-Post the upstream parity work, `sim_batch` (number of trajectories simulated) and `batch_size` (gradient minibatch size) are independent. Simulate 1024 trajectories, do gradient on chunks of 128: set `sim_batch: 1024, batch_size: 128`. If `sim_batch` is omitted it defaults to `batch_size` (the simple case).
+`sim_batch` (number of trajectories simulated) and `batch_size` (gradient minibatch size) are independent. Simulate 1024 trajectories, do gradient on chunks of 128: set `sim_batch: 1024, batch_size: 128`. If `sim_batch` is omitted it defaults to `batch_size` (the simple case).
 
 ### Composite loss
 
@@ -106,13 +106,14 @@ For models with a known linearization and where you want the auxiliary anchor / 
 loss_type: composite
 composite_loss:
   anchor_weight: 0.01
-  jacobian_weight: 0.01
+  jac_weight: 0.01
   barrier_weight: 0.001
   newton_weight: 0.01
   aux_decay_floor: 0.1     # set to 1.0 to keep aux terms fully active
 ```
 
-See `src/deqn_jax/training/composite_loss.py` for the full field list.
+See [the config reference](config_reference.md) for fields; implementation
+lives in `src/deqn_jax/training/composite_loss.py`.
 
 ---
 
@@ -122,7 +123,8 @@ See `src/deqn_jax/training/composite_loss.py` for the full field list.
 warm_start: true
 ```
 
-Runs an L-BFGS pre-fit of the network to the deterministic steady-state policy before gradient-based training starts. 10-50 L-BFGS steps; no effect on the main training loop.
+Runs an L-BFGS pre-fit of the network to the deterministic steady-state policy before gradient-based training starts. The default helper allows up to 100 L-BFGS iterations; the main training loop
+then uses the fitted policy. Residual architectures skip this extra fit.
 
 **When to use it:**
 - Models with a non-trivial `steady_state_fn` where a cold random init wastes the first few hundred gradient steps drifting toward the fixed point.
@@ -138,34 +140,19 @@ Implementation lives in `src/deqn_jax/training/warm_start.py` — it is a thin w
 
 ## Checkpointing and resuming
 
-### Write checkpoints during training
-
 ```bash
-uv run deqn-jax train brock_mirman \
-    --config configs/brock_mirman.yaml \
-    --checkpoint-dir runs/brock_mirman_2026_04 \
-    --checkpoint-every 1000 \
-    --max-checkpoints 5
+uv run deqn-jax train brock_mirman --config configs/brock_mirman.yaml \
+    --checkpoint-dir runs/brock_mirman --checkpoint-every 1000 --max-checkpoints 5
+uv run deqn-jax train --config runs/brock_mirman/config.yaml \
+    --resume runs/brock_mirman/checkpoint_best.eqx -n 5000
 ```
 
-Emits:
-- `runs/brock_mirman_2026_04/checkpoint_<episode>.eqx` — periodic
-- `runs/brock_mirman_2026_04/checkpoint_best.eqx` — overwritten whenever a new best loss is seen
-- `runs/brock_mirman_2026_04/checkpoint_best.meta` — episode + loss for the best
-- `runs/brock_mirman_2026_04/config.yaml` — the full resolved config used for the run
-
-`--max-checkpoints N` trims the periodic checkpoints to the most recent N (the best checkpoint is never deleted).
-
-### Resume
-
-```bash
-uv run deqn-jax train \
-    --config runs/brock_mirman_2026_04/config.yaml \
-    --resume runs/brock_mirman_2026_04/checkpoint_20000.eqx \
-    --checkpoint-dir runs/brock_mirman_2026_04
-```
-
-Reuses the exact config (hence the re-pointing of `--config` to the saved one) and continues from the checkpointed episode. Combine with `-n`/`--episodes` to set a new termination horizon.
+Periodic filenames use zero-padded episode numbers; the best snapshot is
+`checkpoint_best.eqx`, with episode/loss in `checkpoint_best.meta`.
+Best-loss selection has a grace period and an end-of-run fallback; "best" is
+not a solution-quality certificate. Retention prunes periodic snapshots and
+their records, not the best snapshot. `config.yaml` is a first-run convenience
+copy, not the authoritative record for every later save.
 
 ### Checkpoint records and verification
 
@@ -199,11 +186,6 @@ across backends is not expected. Probe/load matmuls request `highest` precision,
 avoiding TF32's reduced mantissa. This is a small numerical compatibility witness,
 not a bound for arbitrarily ill-conditioned models or a proof of equivalence
 outside the sampled states. Package-version changes alone do not fail the check.
-A bidirectional CPU/CUDA smoke in the NGC JAX 26.02 container covered MLP,
-linear-plus-MLP, pinned disaster and LSTM snapshots in both dtypes. The largest
-scaled behavioral discrepancies were about `3.1e-14` (fp64) and `1.1e-5` (fp32,
-the disaster policy's rebuilt first-order anchor), below the chosen budgets.
-These observations justify headroom for these networks, not a universal bound.
 
 Without a sidecar, loading falls back to the explicit config or sibling
 `config.yaml` and warns that the policy **could not be verified**. Old checkpoints
@@ -237,20 +219,15 @@ unknown names fail with did-you-mean suggestions.
 
 ### Evaluate or IRF from a checkpoint
 
-No training required:
-
 ```bash
-uv run deqn-jax evaluate runs/brock_mirman_2026_04/checkpoint_best.eqx
-uv run deqn-jax irf runs/brock_mirman_2026_04/checkpoint_best.eqx \
-    --shock eps_z --horizon 40 -o runs/brock_mirman_2026_04/irf
+uv run deqn-jax evaluate runs/brock_mirman/checkpoint_best.eqx
+uv run deqn-jax irf runs/brock_mirman/checkpoint_best.eqx --shock eps_z --horizon 40
 ```
 
-`irf` writes one CSV per shock into the `-o` directory (default `irf_results`):
-`irf_eps_z.csv`, or `irf_eps_z_girf.csv` with `--girf`. Without `--shock` it runs
-every shock of the model; `deqn-jax info <model>` lists their names.
-
-Config comes from the checkpoint's `.eqx.json` record. Only legacy files fall
-back to sibling `config.yaml` or an explicit `--config`.
+Evaluation's conditional residuals use the same expectation operator as training.
+The Python diagnostic also offers single-draw rows; its output names the measure.
+Residual units come from the model, not an automatic relative-error conversion.
+The memoryless diagnostics refuse sequence policies.
 
 ---
 
@@ -352,13 +329,15 @@ Baseline Adam is fine for most models. Reach for specialized optimizers when:
 ### LR schedule
 
 - `constant` — debugging only.
-- `cosine` — default for single-phase training. `lr_min_factor: 0.1` retains meaningful gradient pressure at the end.
+- `cosine` — an optional decay schedule for single-phase training (the default is `constant`). `lr_min_factor: 0.1` retains meaningful gradient pressure at the end.
 
 ### Reweighting
 
 - `none` — single-equation models.
-- `lr_annealing` — inverse-EMA weighting; stable, low-maintenance.
-- `relobralo` — softmax of loss ratios; reacts faster to regime changes but can thrash.
+- `lr_annealing` — a symmetric adaptation of Wang et al. (2021) with no distinguished reference equation and `reweight_alpha` weighing history; balances per-equation mean absolute gradients and requires per-equation Jacobians (STANDARD optimizers only).
+- `relobralo` — relative loss balancing with stochastic lookback (Bischof & Kraus, 2021): weight EMA with Bernoulli lookback to initial losses; incompatible with `loss_choice: aio`.
+
+Updated adaptive weights take effect on the next minibatch.
 
 ### Batch and sampling
 
@@ -369,7 +348,7 @@ Baseline Adam is fine for most models. Reach for specialized optimizers when:
 ### Composite loss
 
 - Toggle on only when a linearization is trusted. A wrong linearization poisons the anchor and Jacobian terms and makes training worse than `mse`.
-- `aux_decay_floor: 1.0` keeps the curriculum aux terms active all the way through (no late-stage decay).
+- `aux_decay_floor: 1.0` keeps anchor/Jacobian curriculum weights active all the way through (no late-stage decay).
 
 ### Warm start
 
@@ -382,4 +361,4 @@ See the dedicated section above.
 - [Overview](why.md) — positioning / when to use the framework at all.
 - [Implementing a model](models/implementing.md) — how to add a new model.
 - [Composite loss](training/composite_loss.md) — the composite-loss system in detail.
-- `src/deqn_jax/config/` — canonical source for every config field's type, default, and validation (the `config/` package: `TrainConfig` in `train.py`, the nested configs in their own submodules). (Until the config reference doc lands, this is the ground truth.)
+- `src/deqn_jax/config/` — canonical source for every config field's type, default, and validation (the `config/` package: `TrainConfig` in `train.py`, the nested configs in their own submodules). See [the generated field reference](config_reference.md).

@@ -165,39 +165,3 @@ def test_disaster_policy_net_log_recovers_ss_at_init():
     )
     out = net(s_ss[None, :])[0]
     assert float(jnp.max(jnp.abs(out - ss_policy))) == 0.0
-
-
-def test_disaster_policy_net_reparam_log_conflict_raises():
-    """reparam_pi_as_kp_inner=True + output_links[pi_idx]='log' is incompatible."""
-    m = load_model("disaster")
-    with pytest.raises(ValueError, match="reparam_pi_as_kp_inner.*forces.*linear"):
-        create_disaster_policy_net(
-            m,
-            hidden_sizes=(32, 32),
-            init_scale=0.0,
-            kf_names=("F_p", "K_p", "F_w", "K_w"),
-            reparam_pi_as_kp_inner=True,
-            output_links=["log"] * 11,
-            key=jr.PRNGKey(0),
-        )
-
-
-def test_disaster_policy_net_mixed_links_with_reparam():
-    """log everywhere except reparam-affected slot (linear) — should work."""
-    m = load_model("disaster")
-    s_ss, ss_policy = m.steady_state_fn(m.constants)
-    pi_idx = list(m.policy_names).index("pi")
-    links = ["log"] * 11
-    links[pi_idx] = "linear"
-    net = create_disaster_policy_net(
-        m,
-        hidden_sizes=(32, 32),
-        init_scale=0.0,
-        kf_names=("F_p", "K_p", "F_w", "K_w"),
-        reparam_pi_as_kp_inner=True,
-        output_links=links,
-        key=jr.PRNGKey(0),
-    )
-    out = net(s_ss[None, :])[0]
-    # Non-zero numerical residual expected from K_p_inner round-trip but bounded
-    assert float(jnp.max(jnp.abs(out - ss_policy))) < 1e-4

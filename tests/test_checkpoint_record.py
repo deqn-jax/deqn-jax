@@ -53,7 +53,7 @@ def snapshot(tmp_path, cfg=None, episode=2, best=False):
     "kind", ["mlp", "linear_plus_mlp", "disaster_policy_net", "lstm"]
 )
 def test_probe_round_trip(tmp_path, kind):
-    opts = {"options": {"bk_pin": True}} if kind == "disaster_policy_net" else {}
+    opts = {"bk_pin": True} if kind == "disaster_policy_net" else {}
     if kind == "lstm":
         opts["history_len"] = 3
     cfg = config(
@@ -251,3 +251,122 @@ def test_shipped_configs_have_known_constants():
         cfg = TrainConfig.from_yaml(str(path))
         model = load_model(cfg.model)
         assert set(cfg.constants or {}) <= set(model.constants), str(path)
+
+
+def test_legacy_saved_options_bk_pin_migrates_on_checkpoint_load(tmp_path):
+    """Saved checkpoints carrying network.options.bk_pin load via explicit
+    migration, while fresh configs reject network.options.bk_pin."""
+    from deqn_jax.training.checkpoint_record import migrate_saved_config
+
+    cfg = config(
+        tmp_path,
+        model="disaster",
+        network=NetworkConfig(
+            type="disaster_policy_net",
+            hidden_sizes=(8,),
+            bk_pin=True,
+            options={"kf_names": ()},
+        ),
+    )
+    path, state, _ = snapshot(tmp_path, cfg)
+
+    # Rewrite sidecar record to the pre-5a layout (bk_pin inside options + inert reparam).
+    rec_file = record_path(path)
+    rec = json.loads(rec_file.read_text())
+    rec["config"]["network"].pop("bk_pin")
+    rec["config"]["network"]["options"]["bk_pin"] = True
+    rec["config"]["network"]["options"]["reparam_q_as_m"] = False
+    rec_file.write_text(json.dumps(rec))
+
+    # Fresh TrainConfig.from_dict rejects the unmigrated dict (no schema alias).
+    with pytest.raises(ValueError, match="bk_pin"):
+        TrainConfig.from_dict(rec["config"])
+
+    # Checkpoint loader migrates the saved config and passes probe verification.
+    loaded, model = load_policy_from_checkpoint(str(path))
+    assert loaded.bk_pin is True
+    ss, _ = model.steady_state_fn(model.constants)
+    s_off = jnp.asarray(ss) * 1.03
+    np.testing.assert_array_equal(
+        np.asarray(loaded(s_off)), np.asarray(state.params(s_off))
+    )
+
+    # Conflicting bk_pin or enabled removed reparam flag must fail loudly.
+    with pytest.raises(ValueError, match="conflicting"):
+        migrate_saved_config(
+            {"network": {"bk_pin": False, "options": {"bk_pin": True}}}
+        )
+    with pytest.raises(ValueError, match="reparam_q_as_m"):
+        migrate_saved_config({"network": {"options": {"reparam_q_as_m": True}}})
+
+
+def test_old_lr_annealing_checkpoint_refused_on_resume_but_policy_loads(tmp_path):
+    """Old lr_annealing checkpoints held a loss EMA in running_ema; resume must
+    refuse them (including sidecar-less legacy files), while policy-only load
+    and unaffected checkpoints still work."""
+    from deqn_jax.training.checkpoint_record import TRAINING_STATE_VERSION
+
+    cfg_ann = config(tmp_path, model="bm_labor", loss_reweight="lr_annealing")
+    path, _, model = snapshot(tmp_path, cfg_ann, episode=2)
+    rec_file = record_path(path)
+    rec = json.loads(rec_file.read_text())
+    assert rec["training_state_version"] == TRAINING_STATE_VERSION
+
+    # Current-version checkpoint resumes cleanly.
+    resumed_cfg = cfg_ann.model_copy(update={"episodes": 4, "resume": str(path)})
+    st, _, _, start_ep, _ = _build_initial_state(
+        resumed_cfg,
+        model,
+        jax.random.PRNGKey(0),
+        len(model.equation_names),
+        cfg_ann.optimizer,
+    )
+    assert start_ep == 2 and st is not None
+
+    # Pre-version sidecar (missing training_state_version) -> refused on resume, policy loads.
+    old_rec = dict(rec)
+    old_rec.pop("training_state_version")
+    rec_file.write_text(json.dumps(old_rec))
+    with pytest.raises(ValueError, match="lr_annealing.*training_state_version"):
+        _build_initial_state(
+            resumed_cfg,
+            model,
+            jax.random.PRNGKey(0),
+            len(model.equation_names),
+            cfg_ann.optimizer,
+        )
+    net, _ = load_policy_from_checkpoint(str(path))
+    assert net is not None
+
+    # Legacy checkpoint with no sidecar + affected option -> refused on resume, policy loads.
+    rec_file.unlink()
+    with pytest.warns(UserWarning, match="no sidecar"):
+        with pytest.raises(ValueError, match="no sidecar"):
+            _build_initial_state(
+                resumed_cfg,
+                model,
+                jax.random.PRNGKey(0),
+                len(model.equation_names),
+                cfg_ann.optimizer,
+            )
+    with pytest.warns(UserWarning, match="no sidecar"):
+        net_legacy, _ = load_policy_from_checkpoint(str(path))
+    assert net_legacy is not None
+
+    # Unaffected option (loss_reweight='none') without training_state_version still resumes.
+    dir_plain = tmp_path / "plain"
+    dir_plain.mkdir()
+    cfg_plain = config(dir_plain, model="bm_labor", loss_reweight="none")
+    p_plain, _, m_plain = snapshot(dir_plain, cfg_plain, episode=2)
+    pf = record_path(p_plain)
+    r_plain = json.loads(pf.read_text())
+    r_plain.pop("training_state_version", None)
+    pf.write_text(json.dumps(r_plain))
+    st_plain, _, _, ep_plain, _ = _build_initial_state(
+        cfg_plain.model_copy(update={"episodes": 4, "resume": str(p_plain)}),
+        m_plain,
+        jax.random.PRNGKey(0),
+        len(m_plain.equation_names),
+        cfg_plain.optimizer,
+    )
+    assert ep_plain == 2 and st_plain is not None

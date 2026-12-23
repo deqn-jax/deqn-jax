@@ -106,7 +106,7 @@ def test_fallback_state_loadable(curriculum: int):
     import jax.random as jr
 
     from deqn_jax.models import load_model
-    from deqn_jax.training.trainer import create_train_state
+    from deqn_jax.training.assemble import create_train_state
 
     with tempfile.TemporaryDirectory() as tmp:
         cfg = _base_cfg(tmp, episodes=6, curriculum_episodes=curriculum)

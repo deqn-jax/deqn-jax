@@ -85,9 +85,9 @@ def _validate_optimizer_options(config, opt_cfg, field: str) -> None:
     if (
         not caps.weights
         and config.loss_weights is not None
-        and len(set(config.loss_weights)) > 1
+        and any(w != 1.0 for w in config.loss_weights)
     ):
-        ignored.append("loss_weights (non-uniform)")
+        ignored.append("non-unit loss_weights")
     if not caps.reweighting and config.loss_reweight != "none":
         ignored.append(f"loss_reweight='{config.loss_reweight}'")
     if not caps.loss_choice and config.loss_choice != "mse":
@@ -101,6 +101,14 @@ def _validate_optimizer_options(config, opt_cfg, field: str) -> None:
             f"{who}{surgery} ignores these configured options on its update path: "
             f"{', '.join(ignored)}. Use a STANDARD optimizer with "
             f"gradient_surgery='none' or LBFGS ({hint}), or remove them."
+        )
+
+    if config.loss_reweight == "lr_annealing" and not caps.lr_annealing:
+        raise ValueError(
+            f"loss_reweight='lr_annealing' is not supported with {who}{surgery}: "
+            "gradient-based balancing requires per-equation gradients. Use a "
+            f"STANDARD optimizer with gradient_surgery='none' ({hint}), or "
+            "switch to loss_reweight='relobralo'."
         )
 
     if config.coverage.enabled and not caps.coverage:
@@ -125,23 +133,12 @@ def _validate_train_config(config) -> None:
     for field, opt_cfg in _optimizer_configs(config):
         _validate_optimizer_options(config, opt_cfg, field)
 
-    # PCGrad×composite reconstructs the projected core from UNWEIGHTED
-    # per-equation gradients at mean scale; a common non-unit weight
-    # would scale the base inside grad(total)-grad(base) but not the
-    # projected core, silently breaking the no-conflict equivalence
-    # with the standard composite step (2026-07-10 referee finding).
-    if (
-        config.loss_type == "composite"
-        and config.gradient_surgery == "pcgrad"
-        and config.loss_weights is not None
-        and any(w != 1.0 for w in config.loss_weights)
-    ):
+    if config.loss_choice == "aio" and config.loss_reweight == "relobralo":
         raise ValueError(
-            "gradient_surgery='pcgrad' with loss_type='composite' "
-            "requires unit loss_weights (or none): the surgery path "
-            "reconstructs the core gradient unweighted, so non-unit "
-            "weights would be silently inconsistent between the core "
-            "and auxiliary terms."
+            "loss_reweight='relobralo' is incompatible with loss_choice='aio': "
+            "AiO per-equation losses can be transiently negative, breaking "
+            "ReLoBRaLo's nonnegative loss-ratio balancing. Use "
+            "loss_reweight='none' or loss_choice='mse'."
         )
 
     # Top-level barrier_weight is consumed by the bare-MSE loss builder only;

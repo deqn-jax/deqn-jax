@@ -216,7 +216,7 @@ def test_run_episode_disaster_indicator_broadcasts_against_per_sample_quantity()
 
 def test_train_step_shock_scale_zero_freezes_rollout_shocks():
     from deqn_jax.optimizers import OptimizerKind
-    from deqn_jax.training.trainer import make_train_step
+    from deqn_jax.training.assemble import make_train_step
 
     def shock_step(state, policy, shock, constants):
         return state + shock[:, :1]
@@ -319,7 +319,7 @@ def test_weighting_and_custom_loss_allowed_for_standard_optimizer():
     """Flip side: a STANDARD optimizer DOES apply these, so validation must NOT
     reject them (guards against the new gate over-reaching)."""
     from deqn_jax.config import NetworkConfig, OptimizerConfig, TrainConfig
-    from deqn_jax.training.trainer import _validate_train_config
+    from deqn_jax.training.validate import _validate_train_config
 
     cfg = TrainConfig(
         model="disaster",

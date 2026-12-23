@@ -1,30 +1,9 @@
 # Networks
 
-Five built-in architectures, dispatched by `NetworkConfig.type`:
-
-| `type` | Module | Use case |
-| --- | --- | --- |
-| `mlp` | `mlp.MLP` | Most models; default |
-| `lstm` | `lstm.LSTMPolicy` | History-dependent policies, `history_len > 1` |
-| `transformer` | `transformer.TransformerPolicy` | Same; multi-head attention over history window |
-| `linear_plus_mlp` | `linear_plus_mlp.LinearPlusMLP` | `policy = linear(state) + mlp(state)`; init at the BK linearization |
-
-All factories take `(n_states, n_policies, hidden_sizes, ..., key)` and
-return an Equinox `eqx.Module` whose `__call__(state) -> policy` works on
-both `[n_states]` and `[batch, n_states]` inputs (via `jax.vmap` of a
-per-sample helper).
-
-Output bounds are enforced **at the network output**, per-dimension:
-
-- Finite `policy_upper[i]` → sigmoid scaled to `[lower, upper]`.
-- `policy_upper[i] = jnp.inf` → `softplus(x) + lower`.
-
-Shared utilities live in `networks/common.py`: `_normalize_input`
-(input shift/scale stop_gradient), `_apply_bounds` (the
-sigmoid/softplus dispatch), `INIT_FNS` (the init-name → init-fn
-table).
-
-For adding a new network type, see [Adding a network](../networks/adding.md).
+Use `list_networks` from `deqn_jax.api` for architecture names and the
+[config reference](../config_reference.md) for settings. Construction is routed
+through `src/deqn_jax/networks/factory.py`. Sequence networks are optional
+training addons; memoryless evaluation does not support them.
 
 ::: deqn_jax.networks.mlp
 

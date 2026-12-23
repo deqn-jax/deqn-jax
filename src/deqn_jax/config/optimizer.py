@@ -38,7 +38,7 @@ class OptimizerConfig(_ConfigBase):
     )
     grad_clip: Optional[float] = Field(
         default=None,
-        description="Global-norm clipping threshold. None disables. Chained before the update for STANDARD optimizers; MAO clips the norm of its update (Adam-normalized and already scaled by `learning_rate`) instead. Rejected for `lbfgs`, `gn`, `ign` and `lm`, whose update paths do not apply it.",
+        description="Global-norm clipping threshold. None disables. Chained before the update for STANDARD optimizers; MAO clips each equation's gradient independently before updating its moments. Logged `grad_norm` reports the unclipped scalar-gradient norm. Rejected for `lbfgs`, `gn`, `ign` and `lm`, whose update paths do not apply it.",
     )
     beta1: float = Field(default=0.9, description="Adam / MAO first-moment decay.")
     beta2: float = Field(default=0.999, description="Adam / MAO second-moment decay.")
@@ -72,7 +72,7 @@ class OptimizerConfig(_ConfigBase):
     )
     weight_decay: float = Field(
         default=0.0,
-        description="Decoupled weight decay for `adamw`. At 0.0, `adamw` is `adam`. Not read by any other optimizer; note that `lion` applies optax's own default decay (1e-3) whatever this field says.",
+        description="Decoupled weight decay for `adamw` and `lion`. At 0.0, `adamw` is `adam` and `lion` applies no decay. Not read by other optimizers.",
     )
     lr_min_factor: float = Field(
         default=0.0,

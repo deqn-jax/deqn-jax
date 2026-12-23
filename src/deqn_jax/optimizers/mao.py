@@ -23,6 +23,24 @@ from deqn_jax.optimizers._step_common import StepCapabilities, StepConfig
 CAPABILITIES = StepCapabilities(grad_clip=True, two_stage=True)
 
 
+def _clip_per_equation_gradients(eq_jacobian: Any, max_norm: float) -> Any:
+    """Clip each equation's gradient independently to global L2 norm <= max_norm."""
+    leaves = jax.tree.leaves(eq_jacobian)
+    if not leaves:
+        return eq_jacobian
+    sq_norms = [
+        jnp.sum(jnp.square(leaf), axis=tuple(range(1, leaf.ndim))) for leaf in leaves
+    ]
+    norms = jnp.sqrt(sum(sq_norms))  # [n_eq]
+    over = norms > max_norm
+    safe_norms = jnp.where(over, norms, 1.0)
+    scales = jnp.where(over, max_norm / safe_norms, 1.0)
+    return jax.tree.map(
+        lambda leaf: leaf * scales.reshape((-1,) + (1,) * (leaf.ndim - 1)),
+        eq_jacobian,
+    )
+
+
 class MAOState(NamedTuple):
     """State for MAO optimizer."""
 
@@ -195,11 +213,9 @@ def make_grad_step_mao(model, mao_opt: Any, cfg: StepConfig):
         )(state.params)
         grad_norm = optax.global_norm(eqx.filter(grads, eqx.is_array))
 
-        updates, new_opt_state = mao_opt.update(eq_jac, state.opt_state, params_arrays)
         if cfg.grad_clip is not None:
-            update_norm = optax.global_norm(updates)
-            clip_scale = jnp.minimum(1.0, cfg.grad_clip / (update_norm + 1e-8))
-            updates = jax.tree.map(lambda u: clip_scale * u, updates)
+            eq_jac = _clip_per_equation_gradients(eq_jac, cfg.grad_clip)
+        updates, new_opt_state = mao_opt.update(eq_jac, state.opt_state, params_arrays)
         updates = jax.tree.map(lambda u: lr_scale * u, updates)
         new_params_arrays = optax.apply_updates(params_arrays, updates)
         new_params = eqx.combine(new_params_arrays, state.params)

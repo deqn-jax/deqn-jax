@@ -101,6 +101,9 @@ from deqn_jax.networks import (
 from deqn_jax.networks.linear_plus_mlp import LinearPlusMLP
 from deqn_jax.optimizers.registry import list_optimizers
 
+# --- Training entry points --------------------------------------------
+from deqn_jax.training.assemble import create_train_state, make_train_step
+
 # --- Autodiff helper (Path-A codegen backbone) ------------------------
 # Synthesizes equations_fn from a scalar period-return Pi via jax.grad.
 # Used by the in-tree *_autodiff models and intended for agent-codegen
@@ -131,14 +134,7 @@ from deqn_jax.training.linearize import linearize_model
 # is the natural companion: takes a candidate (ss_state, ss_policy) and
 # returns the per-equation residuals so a verifier can gate on tolerance.
 from deqn_jax.training.steady_state import solve_steady_state, verify_steady_state
-
-# --- Training entry points --------------------------------------------
-from deqn_jax.training.trainer import (
-    create_train_state,
-    make_train_step,
-    train,
-    train_from_config,
-)
+from deqn_jax.training.trainer import train, train_from_config
 
 # --- Core types --------------------------------------------------------
 from deqn_jax.types import (

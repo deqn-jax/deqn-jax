@@ -15,7 +15,7 @@ Same target across the whole table: a decision rule &pi;(s) that zeroes the equi
 | **Value-function iteration** | $V(s)$ on a discrete grid | wherever the grid is dense | ~4–6 states | low-dim problems with occasionally-binding constraints |
 | **Projection** (Judd) | Chebyshev / splines on a tensor grid | interior of the state domain; basis-dependent | ~6–8 states | medium-dim models with good structural properties |
 | **Parameterized expectations** | the conditional expectation as a polynomial | where the polynomial fits the conditional | ~6 states | stochastic models where that expectation *is* the object |
-| **DEQN-JAX** (this framework) | a **neural network**, residuals on the simulated **ergodic set** | wherever training samples reach | **no hard grid limit; exercised to ~13 states** (`disaster`) | higher-dim stochastic models with **kinks, rare events, nonlinearities** |
+| **DEQN-JAX** (this framework) | a **neural network**, residuals on the simulated **ergodic set** | wherever training samples reach | **no hard grid limit; `disaster` has 13 states** (experimental) | higher-dim stochastic models with **kinks, rare events, nonlinearities** |
 | **PINN-HJB / KFE** | value function / density on continuous state via a PDE residual | wherever collocation points reach | ~4–6 continuous states | continuous-time heterogeneous-agent (Aiyagari-class) models |
 
 The bottom three rows are all *global*. DEQN is the member that **scales in the state dimension without a tensor grid** and **keeps the kinks** — the four selling points below.
@@ -46,7 +46,7 @@ The bottom three rows are all *global*. DEQN is the member that **scales in the 
 
     ---
 
-    Reported as the distribution of **relative Euler errors (errREE)** on the ergodic set — the number you already put in a paper, not a black-box loss.
+    Reported as model-residual quantiles on the simulated path. Explicit normalization gives **relative Euler errors (errREE)**; raw FOCs are not converted automatically.
 
 </div>
 
@@ -77,7 +77,7 @@ DEQN-JAX **extends** your perturbation workflow — it does not ask you to throw
 ```mermaid
 flowchart LR
     DY["Perturb in Dynare<br/>(or in-framework QZ):<br/>first-order Blanchard&ndash;Kahn rule P"]
-    DY -->|"warm_start_linearize /<br/>warm_start_dynare"| WS["Initialize: the policy<br/>IS the BK solution at step 0"]
+    DY -->|"warm_start_linearize /<br/>warm_start_dynare"| WS["Initialize: fit the policy<br/>to the first-order rule"]
     WS -->|"composite_loss.anchor_weight"| TR["Train against the<br/>nonlinear residuals,<br/>kinks intact"]
     TR --> XV["Cross-check: near-SS<br/>policy slope vs Dynare's P<br/>(Jacobian-match diagnostic)"]
     XV --> ACC["errREE on the ergodic path<br/>&mdash; the certificate you report"]
@@ -88,12 +88,12 @@ flowchart LR
     A typical DEQN-in-a-paper recipe:
 
     1. Perturb in Dynare.
-    2. Import the Blanchard–Kahn `P` matrix — `warm_start_linearize` to compute it in-framework via QZ, or `warm_start_dynare` to read a Dynare solution.
+    2. Import the Blanchard–Kahn `P` matrix — `warm_start_linearize` to compute it in-framework via QZ, or `warm_start_dynare` to read a Dynare solution, with `warm_start: true` for either fit.
     3. Anchor the nonlinear solve to it (`composite_loss.anchor_weight`).
     4. Cross-validate near-SS behavior against Dynare (the Jacobian-match diagnostic).
     5. Report the errREE distribution on the ergodic path.
 
-    The `LinearPlusMLP` network bakes this in: the policy is the BK linear rule plus a **zero-initialized** correction, so at initialization the policy *is* the first-order solution and training can only improve on a correct local floor.
+    The `LinearPlusMLP` network bakes this in: the policy is the BK linear rule plus a **zero-initialized** correction, so at initialization the policy *is* the first-order solution and training starts from that local baseline but can alter its level, slope and stability; verify those again.
 
 ## Where to go next
 
@@ -139,7 +139,7 @@ flowchart LR
 
     - Discrete-time recursive general-equilibrium models with finite-dimensional state.
     - Any number of representative or finite-count agents (OLG with $A$ generations; multi-country RBC — both shipped).
-    - Shocks: continuous (Gaussian → lognormal / AR(1)) or discrete i.i.d., integrated by Monte Carlo or Gauss–Hermite quadrature.
+    - Shocks: Gaussian innovations (with model-defined transforms) or finite Markov chains, integrated by Monte Carlo/quadrature or exact chain enumeration respectively.
     - Occasionally-binding constraints via Fischer–Burmeister complementarity residuals (`bm_labor_constrained`, `irbc`, `olg_lifecycle`).
     - Warm-starting / anchoring from a linearized solution for disaster-risk and kink settings.
 
@@ -156,11 +156,11 @@ flowchart LR
     | | DEQN-JAX | Hand-rolled JAX / PyTorch |
     |---|---|---|
     | Swap optimizer / network / expectation | config change | rewrite the loop |
-    | Batched model / variant comparison | config-driven, built-in | per-script |
+    | Batched model / variant comparison | config-driven; script the sweep | per-script |
     | MC ↔ quadrature expectations | config toggle | hand-coded |
     | Composite loss (anchor + Jacobian + barriers) | config toggle | reimplement |
     | Diagnostic suite (errREE, IRFs, ergodic moments) | shared across models | per-script |
-    | Single JIT boundary | yes | depends on the author |
+    | JIT boundaries per cycle | two: rollout and minibatch gradient step | depends on the author |
 
     The packaged models in `src/deqn_jax/models/` are reference implementations meant to be read, forked, and extended — not a fixed catalogue. The full menu of swappable parts lives in the [Method Zoo](method-zoo/index.md); the live registries are always the source of truth (`uv run deqn-jax list`, `uv run deqn-jax optimizers`).
 

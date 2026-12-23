@@ -38,16 +38,17 @@ keeps the kinks.
 
     Same fixed-point-on-the-policy logic, made **on-policy**: simulate a
     trajectory under the *current* network, then improve the network on the data
-    it just generated, and iterate. The end-state of one episode seeds the next,
-    so the training distribution converges onto the model's own ergodic support —
-    exactly where the equilibrium residual must hold.
+    it just generated, and iterate. The last stored state of one rollout seeds the next cycle by default.
+    With `initialize_each_episode`, the sampler redraws the batch instead.
+    Continued simulation can concentrate training on the policy's ergodic
+    support, but does not guarantee convergence or coverage of its tails.
 
 === "You know perturbation (Dynare)"
 
     A **global, nonlinear** rule rather than a local Taylor expansion at the
-    steady state — so **occasionally-binding constraints stay kinked** (ZLB,
-    borrowing limits, irreversibility enter as Fischer–Burmeister complementarity
-    residuals, not linearized away). And it **composes** with what you have: a
+    steady state — so **occasionally-binding constraints stay kinked** (borrowing
+    limits and irreversibility enter as Fischer–Burmeister complementarity
+    residuals; the disaster model uses a smooth effective interest-rate floor). And it **composes** with what you have: a
     first-order Blanchard–Kahn linearization — computed in-framework via QZ, or
     imported from Dynare — warm-starts and anchors the solve. DEQN extends
     perturbation; it doesn't ask you to throw it out.
@@ -67,16 +68,17 @@ keeps the kinks.
 
     ---
 
-    Reported as the distribution of **relative Euler errors (errREE)** on the
-    ergodic path — the number you already put in a paper, not a black-box loss.
+    Reported as a **model-residual distribution** on the simulated path.
+    Normalize explicitly for relative Euler errors (errREE); the framework
+    does not turn a raw Euler FOC into a dimensionless error automatically.
 
 -   :material-cube-outline:{ .lg .middle } __State-dimension scaling__
 
     ---
 
-    The network approximates a smooth function regardless of dimension, where
-    dense-grid methods (VFI, projection) hit the curse of dimensionality past
-    ~6–10 states.
+    The network avoids a tensor grid as dimension grows. Its required capacity,
+    sample coverage and accuracy still depend on the model; there is no
+    dimension-independent convergence guarantee.
 
 -   :material-chart-bell-curve-cumulative:{ .lg .middle } __Kinks stay kinked__
 
@@ -128,7 +130,8 @@ or debugging.
     - **TRAINING** (on the trajectory just simulated) — sweeps **EPOCH × BATCH**
       updates that adjust $\theta$ to drive the residuals toward zero.
 
-    The end-state of the episode seeds the next cycle's start state — this is what
+    The last stored rollout state seeds the next cycle by default (unless
+    initialization/reset settings redraw it) — this is what
     makes the procedure **on-policy**: you simulate under the policy you have, then
     improve that policy on the data it just generated, and iterate.
 
@@ -181,8 +184,7 @@ or debugging.
       attractor but undersamples tails. The ergodic errREE diagnostic is the
       standard post-hoc check.
     - **Training can fail silently.** Loss can fall while the policy is wrong if
-      the residual has a degenerate local minimum (e.g. the `bm_labor` "savings
-      rate at 0.9 with negative consumption" case). Treat low loss as
+      the residual has a degenerate local minimum (e.g. a degenerate or unstable policy with small sampled residuals). Treat low loss as
       necessary-but-not-sufficient; the [diagnostic cabinet](method-zoo/index.md#cabinet-diagnostic)
       exists precisely for this.
 
@@ -197,7 +199,7 @@ or debugging.
     | expectation over shocks | Gauss–Hermite quadrature, or Monte Carlo with antithetic variates |
     | constraint penalty | a Fischer–Burmeister complementarity residual (irreversibility, borrowing limits, ZLB) |
     | "deep equilibrium net" | a global, nonlinear, high-dimensional recursive-equilibrium solver |
-    | "converged" / low loss | small relative Euler errors (errREE) on the ergodic path — necessary, **not** sufficient |
+    | "converged" / low loss | small sampled expected residuals — check normalized errors and dynamics too; necessary, **not** sufficient |
 
 ## Where to next
 
@@ -225,8 +227,8 @@ or debugging.
 
     ---
 
-    The constraint trilogy and a CMR-style NK-DSGE, each with its *measured*
-    errREE certificate.
+    The constraint trilogy, with stored residual diagnostics to recheck; the
+    CMR-style NK-DSGE remains an experimental model outside the gallery.
 
     [:octicons-arrow-right-24: Gallery](gallery/index.md)
 

@@ -7,10 +7,9 @@ notebook-style workflows.
 ## Train from a config object
 
 ```python
-from deqn_jax.config import TrainConfig
-from deqn_jax.training.trainer import train_from_config
+from deqn_jax.api import TrainConfig, train_from_config
 
-config = TrainConfig.from_yaml("configs/disaster.yaml")
+config = TrainConfig.from_yaml("configs/brock_mirman.yaml")
 config = config.with_overrides({"episodes": 500})
 
 params, history = train_from_config(config)
@@ -23,7 +22,7 @@ trained Equinox policy network.
 ## Construct a config programmatically
 
 ```python
-from deqn_jax.config import TrainConfig, NetworkConfig, OptimizerConfig
+from deqn_jax.api import TrainConfig, NetworkConfig, OptimizerConfig
 
 config = TrainConfig(
     model="brock_mirman",
@@ -36,7 +35,7 @@ config = TrainConfig(
 ## Inspect a model spec
 
 ```python
-from deqn_jax.models import load_model
+from deqn_jax.api import load_model
 
 model = load_model("disaster")
 print(model.state_names)
@@ -45,15 +44,19 @@ print(model.equation_names)
 ss_state, ss_policy = model.steady_state_fn(model.constants)
 ```
 
-## Evaluate residuals on a custom state batch
+## Evaluate the policy
 
 ```python
-import jax.numpy as jnp
-from deqn_jax.training.loss import compute_residuals
+from deqn_jax.api import euler_equation_errors, load_model, print_euler_errors
 
-states = jnp.array(...)   # [batch, n_states]
-shock = jnp.zeros((states.shape[0], model.n_shocks))
-residuals = compute_residuals(model, params, states, shock)
+result = euler_equation_errors(
+    params, load_model(config.model), conditional_expectation=True
+)
+print_euler_errors(result)
 ```
 
-For full API details see the [API reference](../api/config.md).
+Use the model from the run, including its resolved calibration/setup, when
+settings differ from the registered defaults. For saved runs,
+`load_policy_from_checkpoint` returns the policy, resolved model and config.
+See [API reference](../api/index.md). Memoryless evaluation rejects sequence
+policies; residuals retain the units chosen by the model author.

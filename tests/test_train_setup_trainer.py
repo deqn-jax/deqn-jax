@@ -76,7 +76,7 @@ def test_resume_of_finished_run_returns_loaded_policy(finished_run, loggers):
 
 def _final_banner_episodes(monkeypatch, cfg) -> int:
     seen = {}
-    monkeypatch.setattr(trainer, "_print_final", lambda **kw: seen.update(kw))
+    monkeypatch.setattr(trainer, "print_final", lambda **kw: seen.update(kw))
     trainer.train_from_config(cfg)
     return seen["episodes"]
 

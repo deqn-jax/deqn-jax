@@ -12,6 +12,10 @@ in any minor version bump.
 
 ### Added
 
+- Checkpoints carry a per-snapshot `.eqx.json` record with their config,
+  calibration, precision and a behavioral probe. Loading and resume refuse
+  mismatched records or reconstructed behavior; legacy files warn that the
+  policy cannot be verified. Keep checkpoint/record pairs together.
 - `cdice_bau`: the business-as-usual CDICE model of Folini, Friedl, Kübler and
   Scheidegger, "The Climate in Climate Economics" (REStud 2024), multi-model-mean
   climate, annual step; config `configs/cdice_bau.yaml` and
@@ -45,6 +49,10 @@ in any minor version bump.
 
 ### Removed
 
+- The disaster network's three output reparametrizations (`reparam_*` options);
+  no shipped config enabled them. A saved run that did is refused on load.
+- The unused `ModelSpec.state_bounds` field. Use `definition_bounds` for
+  derived quantities or `state_barrier_fn` for a custom state penalty.
 - The mechanistic-interpretability tooling of the May study (`active_subspace`,
   its plots, `interp`) and the `deqn-jax active-subspace` command; the study's
   figures stay under `docs/dev/figures/interp/`.
@@ -58,6 +66,33 @@ in any minor version bump.
 
 ### Changed
 
+- First-order optimizers and adaptive loss reweighting:
+  - PCGrad (`gradient_surgery: pcgrad`) removes the `+1e-8` denominator bias
+    with an exact zero-norm mask, averages projected gradients across equations
+    on both bare-MSE and composite loss paths, and eliminates redundant
+    forward/backward passes.
+  - Setup rejects any non-unit `loss_weights` (including uniform non-unit and
+    all-zero vectors) on PCGrad and MAO instead of silently ignoring them.
+  - `lion` forwards `optimizer.weight_decay` (at default `0.0`, no decay is
+    applied; pass `weight_decay: 1e-3` to reproduce optax's previous default).
+  - MAO with `optimizer.grad_clip` clips each equation's gradient independently
+    by global L2 norm before updating its per-equation moments rather than
+    clipping the post-Adam update.
+  - `loss_reweight: relobralo` implements Bischof & Kraus (2021) with EMA over
+    historical weights, Bernoulli stochastic lookback, and per-equation
+    scale-invariant ratios (preserving `TrainState.reweight_state`'s pytree);
+    setup rejects `loss_reweight: relobralo` with `loss_choice: aio`.
+  - `loss_reweight: lr_annealing` implements gradient-based balancing (Wang,
+    Teng & Perdikaris, 2021) over per-equation mean absolute gradients on
+    STANDARD optimizers and is rejected at setup for step variants without
+    per-equation gradients (such as `lbfgs`).
+- Resume rejects changes to the saved policy/training state by field name;
+  run length, optimizer and output/logging settings may change. Calibration
+  overrides reject constant names the model does not declare.
+- Built-in models load lazily, after runtime precision is resolved; importing
+  the registry no longer constructs every model.
+- Memoryless evaluation rejects sequence networks instead of silently scoring
+  a shortened history.
 - Module layout: `deqn_jax.irf` → `deqn_jax.evaluate.irf` (IRFs) with
   `load_policy_from_checkpoint` in `deqn_jax.training.checkpointing`;
   `deqn_jax.dynare_io` → `deqn_jax.evaluate.dynare_io`; `deqn_jax.metrics` →
@@ -77,12 +112,11 @@ in any minor version bump.
   network; an LR warm-up at least as long as the run; an expectation type the
   model's shock process contradicts; a disaster-network prior whose state or
   constant is missing.
-- The seven disaster-only network settings (`kf_names`, `use_zlb_feature`,
-  `zlb_feature_kind`, `bk_pin`, `reparam_q_as_m`, `reparam_pi_as_kp_inner`,
-  `reparam_piw_as_kw_inner`) left `NetworkConfig` for `network.options`, a
-  block owned by the disaster model (`DisasterNetOptions`): write
-  `network.options.bk_pin: true`, or `--set network.options.bk_pin=true`. The
-  old spelling `network.bk_pin` is an unknown key. `DisasterPolicyNet` is now
+- The disaster-only network settings (`kf_names`, `use_zlb_feature`,
+  `zlb_feature_kind`) left `NetworkConfig` for `network.options`, a block owned
+  by the disaster model (`DisasterNetOptions`). `network.bk_pin` stays a general
+  setting and now also works with `linear_plus_mlp`: it fixes the policy's level
+  and slope at the steady state to the linear solution. `DisasterPolicyNet` is now
   a subclass of `LinearPlusMLP` instead of a copy of it, and `LinearPlusMLP`
   keeps its linearization anchors outside the parameter tree as well, so
   `linear_plus_mlp` checkpoints saved before this change do not load.
@@ -96,6 +130,9 @@ in any minor version bump.
 
 ### Fixed
 
+- The residual-Sobolev loss differentiates the same expected residual used
+  by training and conditional evaluation, including disaster risk. Any
+  positive disaster probability retains both branches.
 - Disaster model, wage block: wage inflation lacked trend growth
   (`pi_w = pi * w_tilda / w_tilda_lag`, while `w_tilda` is scaled by the
   trend), and non-reoptimised wages were indexed to steady-state growth
@@ -125,8 +162,9 @@ in any minor version bump.
 - `load_policy_from_checkpoint` rebuilt the model at the registry calibration,
   ignoring the run's `constants` and the model's setup hook (risky steady
   state); it now returns the run's model. It also reads the episode of
-  `checkpoint_best.eqx` from its sidecar, so a best checkpoint saved after an
-  optimizer switch loads, and a missing file raises `FileNotFoundError`.
+  `checkpoint_best.eqx` from its per-snapshot record (legacy fallback:
+  `.meta`), so a best checkpoint saved after an optimizer switch loads, and
+  a missing file raises `FileNotFoundError`.
 - Adaptive reweighting (`lr_annealing`, `relobralo`) wrote its weights in
   alphabetical order of equation names.
 - `--set fp64=true` enabled x64 after the models were imported; the disaster

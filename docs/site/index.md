@@ -3,7 +3,7 @@
 **A global solver for recursive economic equilibria, in JAX.**
 
 You write your model's equilibrium conditions — Euler equations, FOCs, market
-clearing, a transition law, a calibration. It returns globally-solved decision
+clearing, a transition law, a calibration. It returns trained decision
 rules and their Euler-equation accuracy, with the kinks your perturbation tools
 linearize away left **intact**.
 
@@ -72,8 +72,9 @@ flowchart LR
 
     ---
 
-    Reported as the distribution of **relative Euler errors (errREE)** on the
-    ergodic set — the number you already put in a paper, not a black-box loss.
+    Reported as a **model-residual distribution** on the simulated path.
+    Normalize explicitly for relative Euler errors (errREE); raw FOCs retain
+    their economic units rather than becoming relative errors automatically.
 
 </div>
 
@@ -118,7 +119,7 @@ flowchart LR
         return {"euler": euler}
     ```
 
-    No grid, no basis functions, no solver loop to hand-roll: you declare the
+    No tensor grid, no hand-written polynomial basis, no solver loop to hand-roll: you declare the
     economics; the framework supplies the approximation and the solve.
 
 === "What you get"
@@ -165,7 +166,7 @@ flowchart LR
     | expectation over shocks | Gauss–Hermite quadrature, or Monte Carlo with antithetic variates |
     | constraint penalty | a Fischer–Burmeister complementarity residual (irreversibility, borrowing limits, ZLB) |
     | "deep equilibrium net" | a global, nonlinear, high-dimensional recursive-equilibrium / policy-function solver |
-    | "converged" / low loss | small relative Euler errors (errREE) on the ergodic path — necessary, **not** sufficient |
+    | "converged" / low loss | small sampled expected residuals — check normalized errors and dynamics too; necessary, **not** sufficient |
 
 ## Start here
 
@@ -183,8 +184,8 @@ flowchart LR
 
     ---
 
-    Closed-form pedagogy → the constraint trilogy → an experimental NK-DSGE —
-    each with its measured errREE certificate.
+    Closed-form pedagogy → the constraint trilogy, with stored diagnostic
+    outputs to recheck. The experimental NK-DSGE is not a gallery certificate.
 
     [:octicons-arrow-right-24: Gallery](gallery/index.md)
 

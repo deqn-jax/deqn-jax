@@ -101,7 +101,7 @@ def test_evaluate_diagnostics_work_without_steady_state():
         simulated_moments,
         stability_check,
     )
-    from deqn_jax.training.trainer import create_train_state
+    from deqn_jax.training.assemble import create_train_state
 
     state, _, _ = create_train_state(
         MODEL,
