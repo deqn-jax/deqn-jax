@@ -246,7 +246,7 @@
 
   <!--
     ============================================================
-    CYCLE-BACK — STEP's final state (s_{T-1}) seeds the next
+    CYCLE-BACK — memoryless networks use the last stored state (s_{T-1}) for the next
     cycle's initial state (s_0). It originates from STEP itself,
     NOT from the trajectory pill: the trajectory tensor is
     used as training data, but only the last element loops back.
@@ -255,11 +255,11 @@
     back into STEP's top-left.
     ============================================================
   -->
-  <text class="cycle-label" x="220" y="528" text-anchor="middle">end of cycle: take last stored state (= s_{T-1})</text>
+  <text class="cycle-label" x="220" y="528" text-anchor="middle">memoryless: last stored state (= s_{T-1})</text>
   <path class="cycle-arrow"
         d="M 220 538 L 50 538 L 50 200 L 76 200"
         marker-end="url(#cycle-arrow-head)"/>
-  <text class="cycle-label" x="410" y="568">↻  s_{T-1} seeds next cycle's starting state s_0</text>
+  <text class="cycle-label" x="410" y="568">↻ memoryless: s_{T-1}; sequence: s_T with its history</text>
 
   <!--
     ============================================================

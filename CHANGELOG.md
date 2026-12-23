@@ -134,6 +134,17 @@ in any minor version bump.
 
 ### Fixed
 
+- Sequence training now carries matching current states and history windows
+  between cycles and rebuilds reset rows' histories, including whole-batch
+  redraws. `ss_reset_mode: ergodic_std` now supports sequence networks.
+  Memoryless training trajectories are unchanged.
+- Moment matching evaluates sequence policies on full history windows.
+- Replay priorities use categorical shocks for discrete-chain models.
+- Logged learning rates reflect `switch_lr` after an optimizer switch.
+- Conditional equation-error diagnostics integrate disaster-only risk exactly;
+  realized-draw diagnostics no longer label these models deterministic.
+- GIRF equation residuals remain residuals of the shocked path, not differences
+  from baseline residuals. Log comparison plots accept space-padded episode numbers.
 - GN/IGN/LM now differentiate the logged weighted MSE, including non-uniform
   equation weights and two-stage models. Damping has matching recorded/solve
   units; LM uses a relative gain test and preserves state at zero learning

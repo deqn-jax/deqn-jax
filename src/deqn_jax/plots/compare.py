@@ -12,7 +12,7 @@ import numpy as np
 from deqn_jax.plots._style import deqn_style, get_ax
 
 _RUN_RE = re.compile(r"==== (\S+) (starting|finished).*$", re.M)
-_STEP_RE = re.compile(r"\[(\d+)/(\d+)\] loss=([\d.eE+-]+) \| grad=([\d.eE+-]+)")
+_STEP_RE = re.compile(r"\[\s*(\d+)/(\d+)\] loss=([\d.eE+-]+) \| grad=([\d.eE+-]+)")
 _BEST_RE = re.compile(r"Best checkpoint: ([\d.eE+-]+) at episode (\d+)")
 
 

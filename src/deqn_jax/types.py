@@ -166,7 +166,7 @@ class TrainState(NamedTuple):
     # Optional second module; ignored by the default training loop.
     aux_params: Any = None
     # Final rollout history [sim_batch,H,n_states], passed as-is to the next rollout.
-    # None for history_len=1; state resets do not rebuild carried history.
+    # None for history_len=1; sequence resets rebuild selected rows' histories.
     history_state: Any = None
     # ReplayState when enabled, otherwise None; cycle hooks write/mix it once per rollout.
     replay_state: Any = None

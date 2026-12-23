@@ -116,6 +116,7 @@ evidence, not a promise.
 
     Impulse responses from a trained policy. `--girf` gives the generalized
     (state-dependent, no-shock-baseline-subtracted) variant for nonlinear models.
+    Equation residuals still describe the shocked path, without baseline subtraction.
     Run `deqn-jax info brock_mirman` for valid shock names.
 
 ## Where to next

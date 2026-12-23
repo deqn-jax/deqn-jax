@@ -1,6 +1,6 @@
 """Accuracy diagnostics: Euler errors, market clearing, simulated moments, stability."""
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 
 import equinox as eqx
 import jax
@@ -84,7 +84,7 @@ def euler_equation_errors(
     )
     use_conditional = (
         conditional_expectation
-        and n_shocks > 0
+        and (n_shocks > 0 or has_disaster)
         and not use_discrete
         and not use_two_stage
     )
@@ -141,7 +141,9 @@ def euler_equation_errors(
             )
             return next_state, row, state[0]
 
-    if use_two_stage:
+    if use_expectation and n_shocks == 0 and has_disaster:
+        measure = "exact conditional expectation over disaster branches"
+    elif use_two_stage:
         measure = "expectation over the next shock (quadrature, two-stage model)"
     elif use_conditional:
         if has_disaster:
@@ -156,7 +158,7 @@ def euler_equation_errors(
             )
     elif use_discrete:
         measure = "exact expectation over the discrete chain"
-    elif n_shocks == 0:
+    elif n_shocks == 0 and not has_disaster:
         measure = "exact (deterministic model, no shock to integrate)"
     else:
         measure = "single draw (residual at the drawn shock)"
@@ -399,7 +401,7 @@ def stability_check(
     model,
     n_periods: int = 10_000,
     seed: int = 123,
-) -> Dict[str, bool]:
+) -> Dict[str, Union[bool, float]]:
     """Return ``nan_free``, ``bound_hit_pct`` (within 1% of finite bound span), ``max_ss_deviation_pct`` (vs SS or mid-path), and ``stable`` (nan-free, <20% hits, <500% dev)."""
     reject_sequence_policy(policy_net, "stability_check")
 

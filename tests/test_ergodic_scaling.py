@@ -546,6 +546,31 @@ def test_linearize_model_warns_on_bk_violation_regardless_of_verbose(verbose):
     assert Q.shape == (2, 2)
 
 
+def test_ergodic_reset_with_real_sequence_policy():
+    from deqn_jax.training.cycle import make_rollout_fn
+
+    model = _make_linear_model()
+    state, _, _ = create_train_state(
+        model,
+        jax.random.PRNGKey(0),
+        hidden_sizes=(4,),
+        batch_size=4,
+        network_config=NetworkConfig(type="lstm", hidden_sizes=(4,), history_len=3),
+        ss_reset_mode="ergodic_std",
+    )
+    rollout = make_rollout_fn(
+        model,
+        episode_length=3,
+        history_len=3,
+        ss_reset_frac=1.0,
+        reset_std=ergodic_state_std(model),
+    )
+    trajectory, final, history, _ = rollout(state)
+    assert trajectory.shape == (3, 4, model.n_states)
+    np.testing.assert_array_equal(history[:, -1], final)
+    assert jnp.all(jnp.isfinite(history))
+
+
 def test_ss_reset_mode_validation_and_create_train_state_errors():
     # Config-level enum validation
     with pytest.raises(ValueError, match="ss_reset_mode"):
@@ -560,14 +585,13 @@ def test_ss_reset_mode_validation_and_create_train_state_errors():
     with pytest.raises(ValueError, match="initialize_each_episode"):
         _validate_train_config(cfg_init)
 
-    # _validate_train_config rejects network.history_len > 1 with ergodic_std
+    # Sequence resets now rebuild their histories.
     cfg_hist = TrainConfig(
         model="brock_mirman",
         ss_reset_mode="ergodic_std",
         network=NetworkConfig(type="lstm", history_len=4),
     )
-    with pytest.raises(ValueError, match="history_len"):
-        _validate_train_config(cfg_hist)
+    _validate_train_config(cfg_hist)
 
     # create_train_state fails with helper's ValueError (not bare AssertionError)
     no_ss = _make_linear_model(include_ss=False, name="no_ss_state")

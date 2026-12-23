@@ -239,13 +239,6 @@ def _validate_train_config(config) -> None:
                 "batch from init_state_fn, so ergodic_std resets are discarded. "
                 "Disable initialize_each_episode or use ss_reset_mode='relative'."
             )
-        if config.network.history_len > 1:
-            raise ValueError(
-                "ss_reset_mode='ergodic_std' is incompatible with "
-                "network.history_len > 1: steady-state resets jump the current "
-                "state without resetting the sequence history window. Use a "
-                "history_len=1 network or ss_reset_mode='relative'."
-            )
 
 
 def calibrate_model(model: ModelSpec, config) -> ModelSpec:

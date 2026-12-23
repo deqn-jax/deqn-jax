@@ -115,7 +115,7 @@ def _run_training_loop(
             es_best, es_patience = float("inf"), 0
 
         lr_scale, current_lr = _episode_lr_scale(
-            config, runtime.lr_schedule_fn, history, nan, ep_num
+            config, runtime.lr_schedule_fn, history, nan, ep_num, runtime.switched
         )
         shock_scale = _episode_shock_scale(config, ep_num)
 
