@@ -152,6 +152,9 @@ def _run_training_loop(
         kind=kind,
         train_step=train_step,
         lr_schedule_fn=lr_schedule_fn,
+        switched=bool(
+            config.switch_optimizer and start_episode >= config.switch_episode
+        ),
     )
     nan = _NanRollback(
         enabled=(
@@ -235,10 +238,10 @@ def _run_training_loop(
                 metrics, ep_num, total_episodes, ep_width, start_episode, t_start
             )
 
-        _maybe_checkpoint(config, state, nan, ep_num)
-        _maybe_save_best(config, state, save_best, loss_val, ep_num)
+        _maybe_checkpoint(config, state, nan, ep_num, model=model)
+        _maybe_save_best(config, state, save_best, loss_val, ep_num, model=model)
 
-    _final_save_best_fallback(config, state, nan, save_best, history)
+    _final_save_best_fallback(config, state, nan, save_best, history, model=model)
 
     if config.verbose and last_metrics is not None:
         elapsed = time.perf_counter() - t_start
@@ -349,7 +352,9 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
 
     # Build LR schedule function for computing per-episode LR (None if constant)
     lr_schedule_fn = None
-    if has_schedule:
+    if has_schedule and not (
+        config.switch_optimizer and start_episode >= config.switch_episode
+    ):
         lr_schedule_fn = _build_lr_schedule(config.optimizer, total_for_schedule)
 
     # ---- Pre-compute deterministic quadrature nodes ----
@@ -396,7 +401,8 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
     # ---- Target network setup ----
     use_target = config.target_update_every > 0
     if use_target:
-        state = state._replace(target_params=state.params)
+        if state.target_params is None:
+            state = state._replace(target_params=state.params)
         if config.verbose:
             print(
                 f"  Target network: update every {config.target_update_every} episodes"

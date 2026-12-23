@@ -15,7 +15,6 @@ trainer.py re-imports these under the same names, so
 ``from deqn_jax.training.trainer import create_train_state`` etc. work.
 """
 
-import os
 from typing import Any, Callable, List, Optional, Tuple
 
 import equinox as eqx
@@ -32,7 +31,6 @@ from deqn_jax.optimizers.registry import OptimizerKind, create_optimizer
 from deqn_jax.optimizers.standard import (
     make_grad_step_standard as _make_grad_step_standard,
 )
-from deqn_jax.training.checkpointing import resume_from as _resume_from_checkpoint
 from deqn_jax.training.cycle import make_cycle_step as _make_cycle_step
 from deqn_jax.training.cycle import make_rollout_fn as _make_rollout_fn
 from deqn_jax.training.episode import sample_initial_states
@@ -659,6 +657,11 @@ def calibrate_model(model: ModelSpec, config) -> ModelSpec:
     """
     constants = getattr(config, "constants", None)
     if constants:
+        from deqn_jax.config.io import _check_unknown_keys
+
+        _check_unknown_keys(
+            set(constants), set(model.constants), f"{model.name}.constants"
+        )
         # Surface exactly which calibration constants change (old -> new). A
         # silent override here shifts the analytical SS / warm-start anchor and
         # was a source of the historical Brock-Mirman "SS mismatch" confusion
@@ -792,6 +795,97 @@ def _resolve_model_for_training(config) -> Tuple[ModelSpec, int]:
     return model, n_equations
 
 
+def checkpoint_optimizer_config(config, episode=0):
+    """Optimizer configuration active at the snapshot's episode."""
+    if config.switch_optimizer and episode >= config.switch_episode:
+        return switch_optimizer_config(config)
+    opt_cfg = config.optimizer
+    if opt_cfg.lr_schedule != "constant":
+        opt_cfg = opt_cfg.model_copy(
+            update={"learning_rate": 1.0, "lr_schedule": "constant"}
+        )
+    return opt_cfg
+
+
+def build_state_from_config(
+    config, *, checkpoint_episode=0, model=None, key=None, optimizer_config=None
+):
+    """The single config-to-template path for fresh training, resume and loading.
+
+    Rebuild *all* static policy fields and TrainState subtrees. The checkpoint's
+    episode selects the post-switch optimizer layout, including best snapshots.
+    Returns ``(state, optimizer, kind, calibrated_model)``.
+    """
+    from deqn_jax.config import TrainConfig
+    from deqn_jax.models import load_model
+
+    if isinstance(config, dict):
+        config = TrainConfig.from_dict(config)
+    if model is None:
+        model = calibrate_model(load_model(config.model), config)
+    if key is None:
+        key = jax.random.PRNGKey(config.seed)
+    if optimizer_config is None:
+        optimizer_config = checkpoint_optimizer_config(config, checkpoint_episode)
+    state, opt, kind = create_train_state(
+        model,
+        key,
+        hidden_sizes=config.network.hidden_sizes,
+        batch_size=config.batch_size,
+        loss_weights=config.loss_weights,
+        n_equations=len(model.equation_names) if model.equation_names else 1,
+        optimizer_config=optimizer_config,
+        network_config=config.network,
+        sim_batch=config.sim_batch,
+        replay_config=config.replay_buffer,
+        ss_reset_mode=config.ss_reset_mode,
+    )
+    if config.target_update_every > 0:
+        state = state._replace(target_params=state.params)
+    return state, opt, kind, model
+
+
+def _check_resume_config(saved, requested):
+    """Reject changes that would be silently discarded by deserializing state."""
+    allowed = {
+        "episodes",
+        "optimizer",
+        "switch_optimizer",
+        "switch_episode",
+        "switch_lr",
+        "resume",
+        "checkpoint_dir",
+        "checkpoint_every",
+        "max_checkpoints",
+        "save_best_checkpoint",
+        "tensorboard_dir",
+        "wandb_project",
+        "log_every",
+        "verbose",
+    }
+
+    def changed(a, b, prefix=""):
+        result = []
+        for name in a.keys() | b.keys():
+            field = f"{prefix}.{name}" if prefix else name
+            if not prefix and name in allowed:
+                continue
+            if isinstance(a.get(name), dict) and isinstance(b.get(name), dict):
+                result.extend(changed(a[name], b[name], field))
+            elif a.get(name) != b.get(name):
+                result.append(field)
+        return result
+
+    differences = changed(
+        saved.model_dump(mode="json"), requested.model_dump(mode="json")
+    )
+    if differences:
+        raise ValueError(
+            "Cannot resume with changed settings that would be ignored or change "
+            "the saved policy/state: " + ", ".join(sorted(differences))
+        )
+
+
 def _build_initial_state(
     config,
     model: ModelSpec,
@@ -807,37 +901,30 @@ def _build_initial_state(
     doesn't need to recompute it).
     """
     from deqn_jax.config import TrainConfig
+    from deqn_jax.training.checkpoint_record import read_checkpoint_config
+    from deqn_jax.training.checkpointing import load_checkpoint_state
 
-    hidden_sizes = config.network.hidden_sizes
     start_episode = 0
     total_for_schedule = config.episodes
 
     if config.resume:
-        ckpt_dir = os.path.dirname(config.resume)
-        orig_cfg_path = os.path.join(ckpt_dir, "config.yaml")
-        if os.path.exists(orig_cfg_path):
-            orig_config = TrainConfig.from_yaml(orig_cfg_path)
-        else:
-            orig_config = config
-
-        template_state, _orig_opt, _orig_kind = create_train_state(
-            model,
-            key,
-            hidden_sizes=orig_config.network.hidden_sizes,
-            batch_size=orig_config.batch_size,
-            loss_weights=config.loss_weights,
-            n_equations=n_equations,
-            optimizer_config=orig_config.optimizer,
-            network_config=orig_config.network,
-            sim_batch=orig_config.sim_batch,
-            replay_config=orig_config.replay_buffer,
-        )
-
-        state = _resume_from_checkpoint(template_state, config.resume)
+        saved, record = read_checkpoint_config(config.resume, fallback=config)
+        orig_config = TrainConfig.from_dict(saved)
+        _check_resume_config(orig_config, config)
+        state, _, saved_opt_cfg = load_checkpoint_state(config.resume, saved, record)
+        if record is not None:
+            dtype = "float64" if jax.config.x64_enabled else "float32"
+            if record["dtype"] != dtype:
+                raise ValueError(
+                    f"Cannot resume with changed precision: checkpoint dtype "
+                    f"{record['dtype']}, current dtype {dtype}"
+                )
         start_episode = int(state.episode)
-        total_for_schedule = config.episodes
-
-        optimizer_changed = config.optimizer.name != orig_config.optimizer.name
+        effective_opt_cfg = checkpoint_optimizer_config(config, start_episode)
+        optimizer_changed = (
+            saved_opt_cfg != effective_opt_cfg
+            or orig_config.optimizer != config.optimizer
+        )
         opt, kind = build_optimizer(effective_opt_cfg, n_equations)
         if optimizer_changed:
             state = state._replace(
@@ -846,23 +933,11 @@ def _build_initial_state(
         if config.verbose:
             print(f"  Resumed from {config.resume} (episode {start_episode})")
             if optimizer_changed:
-                print(
-                    f"  Switched optimizer: {orig_config.optimizer.name} -> {config.optimizer.name}"
-                )
+                print("  Optimizer settings changed; optimizer state re-initialized")
         return state, opt, kind, start_episode, total_for_schedule
 
-    state, opt, kind = create_train_state(
-        model,
-        key,
-        hidden_sizes=hidden_sizes,
-        batch_size=config.batch_size,
-        loss_weights=config.loss_weights,
-        n_equations=n_equations,
-        optimizer_config=effective_opt_cfg,
-        network_config=config.network,
-        sim_batch=config.sim_batch,
-        replay_config=config.replay_buffer,
-        ss_reset_mode=getattr(config, "ss_reset_mode", "relative"),
+    state, opt, kind, _ = build_state_from_config(
+        config, model=model, key=key, optimizer_config=effective_opt_cfg
     )
 
     # BK-anchored nets (linear_plus_mlp, disaster_policy_net)
@@ -954,4 +1029,6 @@ def _build_initial_state(
                 )
             )
 
+    if config.target_update_every > 0:
+        state = state._replace(target_params=state.params)
     return state, opt, kind, start_episode, total_for_schedule

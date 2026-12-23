@@ -167,21 +167,73 @@ uv run deqn-jax train \
 
 Reuses the exact config (hence the re-pointing of `--config` to the saved one) and continues from the checkpointed episode. Combine with `-n`/`--episodes` to set a new termination horizon.
 
+### Checkpoint records and verification
+
+Every saved `.eqx` has a sibling `<filename>.eqx.json`. Keep the pair together.
+The JSON contains the **full config at that save**, effective dtype, package
+version, resolved model constants, bounds/input normalization, and a probe:
+16 stored states in the model's initialization region (contracted toward its
+steady state), policy outputs, zero-shock next states, and residuals by equation
+name. Sequence policies use constant history windows at current and next states.
+This checks reconstruction, **not** whether the policy solves the model.
+
+Loading uses the sidecar config even if `--config` names another file. A second
+run's config therefore cannot relabel an earlier checkpoint. Snapshot names still
+have their usual overwrite semantics: use separate directories to retain runs
+with the same episode numbers or their best snapshots. Writes stage both files
+before publishing; a leaf-file digest detects mismatched pairs after interrupted
+overwrites. Pruning removes the periodic file and its record together.
+
+The loader re-evaluates the stored states and raises `CheckpointMismatchError`
+(also exported from `deqn_jax.api`)
+with the differing policy, transition, named equations, or constants and largest
+differences. Static bounds/scales are checked too: a zero residual-network
+correction can hide a changed input scale in output-only probes.
+
+The per-element test is `abs(current - saved) / max(1, abs(saved)) <= tolerance`:
+`1e-9` for fp64, `1e-4` for fp32. The unit floor supplies absolute tolerance near
+zero (especially equilibrium residuals), relative tolerance otherwise. These
+budgets leave headroom above machine roundoff for CPU/GPU reduction order, fused
+operations, nonlinear residuals, and recomputed linearizations; bitwise equality
+across backends is not expected. Probe/load matmuls request `highest` precision,
+avoiding TF32's reduced mantissa. This is a small numerical compatibility witness,
+not a bound for arbitrarily ill-conditioned models or a proof of equivalence
+outside the sampled states. Package-version changes alone do not fail the check.
+A bidirectional CPU/CUDA smoke in the NGC JAX 26.02 container covered MLP,
+linear-plus-MLP, pinned disaster and LSTM snapshots in both dtypes. The largest
+scaled behavioral discrepancies were about `3.1e-14` (fp64) and `1.1e-5` (fp32,
+the disaster policy's rebuilt first-order anchor), below the chosen budgets.
+These observations justify headroom for these networks, not a universal bound.
+
+Without a sidecar, loading falls back to the explicit config or sibling
+`config.yaml` and warns that the policy **could not be verified**. Old checkpoints
+are not retroactively certified. The Python-only diagnostic escape hatch
+`load_policy_from_checkpoint(path, allow_mismatch=True)` warns and returns a
+policy despite a behavioral mismatch; no package caller uses it. It does not
+bypass an incompatible serialized tree or a mismatched file/record pair.
+
 ### What resume preserves, and what it doesn't
 
-Full `TrainState` deserialises from the `.eqx` file: params, optimizer state, episode-state batch, **PRNG key**, step/episode counters, loss weights, reweighting running stats, target params, aux params. Resume is deterministic across the boundary — running N episodes straight through is equivalent to running K + (N-K) with a checkpoint at K, modulo JAX-wide non-determinism (device, precision).
+Resume and evaluation use the same config-to-state builder and verify the same
+probe. Full `TrainState` deserialises: params, optimizer state, episode-state
+batch, **PRNG key**, counters, loss weights, reweighting statistics, history,
+replay buffer, and target params when enabled. The template uses the optimizer
+active at the saved episode, including a post-switch best snapshot.
 
-Things that must match the original run (pytree-shape-governed):
-- **Network architecture** — `hidden_sizes`, `activation`, `type`. Changing these changes the params pytree shape and deserialisation will error.
-- **Number of equations** — `loss_weights` and `reweight_state` are shaped by `n_equations`.
-- **`sim_batch`** — shapes the saved `episode_state`.
-- **Precision** — fp32 checkpoints can't be loaded into fp64 training and vice versa.
+Allowed changes:
+- **Episodes, learning rate, LR schedule, optimizer settings** (including explicit
+  optimizer switches). Changed optimizer settings re-initialize optimizer state
+  from the loaded params; unchanged settings preserve moments.
+- **Logging/checkpoint directories and frequency**, retention, save-best,
+  verbosity, and W&B project.
 
-On resume the framework auto-loads the checkpoint directory's sibling `config.yaml` to rebuild the correct template. Always keep the saved `config.yaml` next to the `.eqx` file.
-
-Things that can change freely on resume:
-- **Learning rate, LR schedule, episodes, log frequency, checkpoint frequency** — none of these affect the checkpointed tree shape.
-- **Optimizer** — swapping explicitly supported. The new optimizer's state is re-initialised from the resumed params; old moments are discarded. Use `--switch-optimizer` / `--switch-episode` for mid-training handoffs (e.g. Adam → L-BFGS near convergence).
+All other changed settings are refused with their dotted names, including every
+network option (not just layer sizes), constants, model, precision, batch sizes,
+loss weights, seed, and warm-start settings. Such changes could alter the policy
+or be silently overwritten by the saved state. For legacy files, compatibility
+is checked against `config.yaml`, but the missing-probe warning still applies.
+Calibration overrides in `constants:` accept only names declared by the model;
+unknown names fail with did-you-mean suggestions.
 
 ### Evaluate or IRF from a checkpoint
 
@@ -197,7 +249,8 @@ uv run deqn-jax irf runs/brock_mirman_2026_04/checkpoint_best.eqx \
 `irf_eps_z.csv`, or `irf_eps_z_girf.csv` with `--girf`. Without `--shock` it runs
 every shock of the model; `deqn-jax info <model>` lists their names.
 
-Config is auto-detected from the checkpoint's sibling `config.yaml` unless `--config` is passed explicitly.
+Config comes from the checkpoint's `.eqx.json` record. Only legacy files fall
+back to sibling `config.yaml` or an explicit `--config`.
 
 ---
 

@@ -44,11 +44,11 @@ Top-level training configuration.
 | `fp64` | `bool` | `False` | Enable JAX x64 mode for higher numerical precision. Applied at `train_from_config` entry. |
 | `tensorboard_dir` | `Union[str, None]` | `None` | Directory for TensorBoard event files. None disables TB logging. |
 | `wandb_project` | `Union[str, None]` | `None` | W&B project name. None disables W&B logging. |
-| `checkpoint_dir` | `Union[str, None]` | `None` | Directory to save checkpoints (`checkpoint_<episode>.eqx` + `checkpoint_best.eqx` + `config.yaml`). None disables. |
+| `checkpoint_dir` | `Union[str, None]` | `None` | Directory to save checkpoints (`checkpoint_<episode>.eqx` + `checkpoint_best.eqx`, each with a `.eqx.json` config/probe sidecar; `config.yaml` is a legacy fallback). None disables. |
 | `checkpoint_every` | `Union[int, None]` | `None` | Episodes between periodic checkpoints. None = no periodic checkpoints (only best is saved). |
 | `max_checkpoints` | `Union[int, None]` | `None` | Keep only the N most recent periodic checkpoints (best is never deleted). |
 | `gradient_surgery` | `str` | `'none'` | Multi-equation gradient conflict resolution: `none` or `pcgrad` (projecting conflicting gradients). |
-| `resume` | `Union[str, None]` | `None` | Path to a `.eqx` checkpoint to resume from. Reads the sibling `config.yaml` to rebuild the correct pytree template. |
+| `resume` | `Union[str, None]` | `None` | Path to a `.eqx` checkpoint to resume from. Rebuilds and verifies from its `.eqx.json` sidecar (legacy fallback: `config.yaml` with a warning). Network/constants changes are refused; episodes, optimizer settings and output directories may change. |
 | `switch_optimizer` | `Union[str, None]` | `None` | If set, switch to this optimizer name at `switch_episode`. Old optimizer state is discarded; the new optimizer is initialized at the current params. Every `optimizer` field carries over except the name and, when `switch_lr` is set, the learning rate; the switched combination is validated at setup like the configured one. The LR schedule is not applied after the switch. |
 | `switch_episode` | `Union[int, None]` | `None` | Episode at which to activate `switch_optimizer` and `switch_lr`. |
 | `switch_lr` | `Union[float, None]` | `None` | Learning rate for the switched optimizer. None = keep the original optimizer's LR. |

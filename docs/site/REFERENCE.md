@@ -527,7 +527,7 @@ are constructed via `default_factory` — omitting a sub-block is safe.
 | `save_best_checkpoint` | bool | True | Persist `checkpoint_best.eqx` on improvements |
 | `early_stop_patience` | int \| None | None | Episodes without improvement |
 | `early_stop_min_delta` | float | 1e-6 | Counted-as-improvement threshold |
-| `resume` | str \| None | None | Path to `.eqx` checkpoint (sibling `config.yaml` is read) |
+| `resume` | str \| None | None | Path to `.eqx` checkpoint (per-checkpoint `.eqx.json` is read; legacy fallback: `config.yaml`) |
 | `switch_optimizer` | str \| None | None | Mid-training optimizer switch |
 | `switch_episode` | int \| None | None | When to switch |
 | `switch_lr` | float \| None | None | LR for switched optimizer |
@@ -968,7 +968,7 @@ from deqn_jax.api import (
 )
 
 # returns the network and the model with the run's calibration applied
-# (config.yaml is read from the checkpoint's directory)
+# (the per-checkpoint .eqx.json config/probe is read and verified)
 policy_net, model = load_policy_from_checkpoint("checkpoints/disaster/checkpoint_best.eqx")
 
 # Plain IRF (path - SS):
@@ -995,9 +995,11 @@ When `TrainConfig.checkpoint_dir` is set:
 
 ```text
 <checkpoint_dir>/
-  config.yaml                  # written once, used by resume to rebuild template
+  config.yaml                  # first-run convenience copy; legacy fallback
   checkpoint_NNNNNN.eqx        # periodic (every checkpoint_every episodes)
+  checkpoint_NNNNNN.eqx.json   # full config, dtype, version, constants, probe
   checkpoint_best.eqx          # best-loss snapshot (when save_best_checkpoint=true)
+  checkpoint_best.eqx.json     # record for this best snapshot
   checkpoint_best.meta         # episode + loss text record
 ```
 
@@ -1009,11 +1011,20 @@ cfg = cfg.model_copy(update={"resume": "runs/X/checkpoint_001000.eqx", "episodes
 params, history = train_from_config(cfg)
 ```
 
-The resume path reads the sibling `config.yaml` to rebuild the matching pytree
-template, then `eqx.tree_deserialise_leaves` restores params, opt state, and
-episode counter. Mid-training optimizer switches via `switch_optimizer` /
-`switch_episode` / `switch_lr` are also supported and discard the old
-optimizer state.
+Resume and evaluation rebuild through one config-to-state function using the
+snapshot's `.eqx.json`, restore leaves, then verify policy outputs, zero-shock
+transitions, named equation residuals, constants and static bounds/scales.
+`CheckpointMismatchError` names discrepancies and largest differences beyond
+`1e-9` (fp64) / `1e-4` (fp32), scaled by `max(1, abs(saved))`. These allow
+CPU/GPU floating-point variation; they are not solution-quality tolerances.
+Missing records use `config.yaml` with an unverifiable-policy warning.
+
+Resume permits episodes, optimizer settings (including LR/schedules/switches),
+logging/checkpoint directories and frequency, retention and verbosity changes.
+Other changed fields, including network options and constants, fail by name.
+Changed optimizer settings discard old moments; unchanged settings retain them.
+See [checkpoint records and verification](running_experiments.md#checkpoint-records-and-verification)
+for precision rationale, legacy behavior and the Python-only mismatch override.
 
 `max_checkpoints` retains only the N most recent periodic snapshots; the best
 snapshot is never deleted.

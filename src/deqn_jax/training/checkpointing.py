@@ -5,8 +5,8 @@ Owns the on-disk layout for training checkpoints:
   resume + NaN rollback.
 - ``checkpoint_best.eqx`` (+ ``.meta``) — overwritten whenever loss
   improves, persisted for the lifetime of the run.
-- ``config.yaml`` — written once on first save so resume can rebuild
-  a matching state pytree even if the live config has drifted.
+- ``<checkpoint>.eqx.json`` — full config, precision, calibration and probe.
+- ``config.yaml`` — first-run convenience copy; legacy loading fallback only.
 
 The in-loop policy of *when* to save, prune and fall back
 (``maybe_checkpoint``, ``maybe_save_best``, ``final_save_best_fallback``)
@@ -14,17 +14,34 @@ lives here too, so ``trainer.py`` only calls it.
 """
 
 import glob as glob_mod
+import json
 import math
 import os
+import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Optional, Tuple
 
 import equinox as eqx
 import jax
-import yaml
 
+from deqn_jax.training.checkpoint_record import (
+    CheckpointMismatchError,
+    checkpoint_digest,
+    make_record,
+    read_checkpoint_config,
+    record_path,
+    verify_record,
+)
 from deqn_jax.types import TrainState
+
+__all__ = [
+    "CheckpointMismatchError",
+    "load_policy_from_checkpoint",
+    "save_checkpoint",
+    "save_best_checkpoint",
+    "resume_from",
+    "prune_checkpoints",
+]
 
 BEST_CHECKPOINT_FILENAME = "checkpoint_best.eqx"
 BEST_CHECKPOINT_META_FILENAME = "checkpoint_best.meta"
@@ -35,25 +52,49 @@ def best_checkpoint_path(checkpoint_dir: str) -> str:
     return os.path.join(checkpoint_dir, BEST_CHECKPOINT_FILENAME)
 
 
+def _save_snapshot(path, state, config, episode, model=None):
+    """Build the witness before replacing either file; publish via renames."""
+    if config is None:
+        raise ValueError("Saving a checkpoint requires its full run config")
+    if model is None:
+        from deqn_jax.models import load_model
+        from deqn_jax.training.state_init import calibrate_model
+
+        model = calibrate_model(load_model(config.model), config)
+    with jax.default_matmul_precision("highest"):
+        record = make_record(state, config, model, episode)
+    # Stage both files before publication, leaving the prior snapshot intact
+    # on serialization/probe errors. These are a pair, not one atomic file.
+    with tempfile.TemporaryDirectory(dir=Path(path).parent) as temp:
+        staged = Path(temp) / "state.eqx"
+        eqx.tree_serialise_leaves(staged, state)
+        record["checkpoint_sha256"] = checkpoint_digest(staged)
+        staged_record = Path(temp) / "record.json"
+        staged_record.write_text(json.dumps(record, indent=2) + "\n")
+        os.replace(staged, path)
+        os.replace(staged_record, record_path(path))
+    cfg_path = Path(path).parent / "config.yaml"
+    if not cfg_path.exists():
+        config.to_yaml(str(cfg_path))
+
+
 def save_checkpoint(
     state: TrainState,
     checkpoint_dir: str,
     episode: int,
     config=None,
+    *,
+    model=None,
 ) -> None:
     """Save a periodic training snapshot named by episode.
 
-    Writes ``config.yaml`` once on the first call (subsequent calls
-    skip if it already exists) so resume can reconstruct the matching
-    state pytree.
+    Each snapshot has its own full config and behavioral record. The shared
+    ``config.yaml`` is only a convenience/legacy fallback. ``config`` must be
+    the full TrainConfig that produced this state.
     """
     os.makedirs(checkpoint_dir, exist_ok=True)
     path = os.path.join(checkpoint_dir, f"checkpoint_{episode:06d}.eqx")
-    eqx.tree_serialise_leaves(path, state)
-    if config is not None:
-        cfg_path = os.path.join(checkpoint_dir, "config.yaml")
-        if not os.path.exists(cfg_path):
-            config.to_yaml(cfg_path)
+    _save_snapshot(path, state, config, episode, model)
 
 
 def save_best_checkpoint(
@@ -62,24 +103,23 @@ def save_best_checkpoint(
     episode: int,
     loss: float,
     config=None,
+    *,
+    model=None,
 ) -> None:
     """Overwrite the best-so-far checkpoint and record the episode/loss.
 
     Called whenever loss improves past the running minimum. The
     resulting file is the "best achievable" artefact across the
     whole run -- useful when training finds a good solution mid-run
-    and then gets destabilised.
+    and then gets destabilised. ``config`` must be the full TrainConfig
+    that produced this state.
     """
     os.makedirs(checkpoint_dir, exist_ok=True)
     path = best_checkpoint_path(checkpoint_dir)
-    eqx.tree_serialise_leaves(path, state)
+    _save_snapshot(path, state, config, episode, model)
     meta_path = os.path.join(checkpoint_dir, BEST_CHECKPOINT_META_FILENAME)
     with open(meta_path, "w") as f:
         f.write(f"episode {episode}\nloss {loss:.6e}\n")
-    if config is not None and getattr(config, "checkpoint_dir", None):
-        cfg_path = os.path.join(checkpoint_dir, "config.yaml")
-        if not os.path.exists(cfg_path):
-            config.to_yaml(cfg_path)
 
 
 def prune_checkpoints(checkpoint_dir: str, max_keep: int) -> None:
@@ -89,7 +129,9 @@ def prune_checkpoints(checkpoint_dir: str, max_keep: int) -> None:
     # Don't sweep up the best snapshot — it's not part of the periodic series.
     existing = [p for p in existing if os.path.basename(p) != BEST_CHECKPOINT_FILENAME]
     while len(existing) > max_keep:
-        os.remove(existing.pop(0))
+        path = existing.pop(0)
+        os.remove(path)
+        record_path(path).unlink(missing_ok=True)
 
 
 def resume_from(template_state: Any, checkpoint_path: str) -> Any:
@@ -124,7 +166,9 @@ def resume_from(template_state: Any, checkpoint_path: str) -> Any:
 # ---------------------------------------------------------------------------
 
 
-def maybe_checkpoint(config, state: TrainState, nan, ep_num: int) -> None:
+def maybe_checkpoint(
+    config, state: TrainState, nan, ep_num: int, *, model=None
+) -> None:
     """Periodic checkpoint write + refresh of the NaN-rollback snapshot.
 
     ``nan`` needs ``.last_good_state`` and ``.last_good_episode`` attributes.
@@ -135,7 +179,7 @@ def maybe_checkpoint(config, state: TrainState, nan, ep_num: int) -> None:
         or ep_num % config.checkpoint_every != 0
     ):
         return
-    save_checkpoint(state, config.checkpoint_dir, ep_num, config=config)
+    save_checkpoint(state, config.checkpoint_dir, ep_num, config=config, model=model)
     if config.max_checkpoints is not None:
         prune_checkpoints(config.checkpoint_dir, config.max_checkpoints)
     nan.last_good_state = state
@@ -143,7 +187,7 @@ def maybe_checkpoint(config, state: TrainState, nan, ep_num: int) -> None:
 
 
 def maybe_save_best(
-    config, state: TrainState, tracker, loss_val: float, ep_num: int
+    config, state: TrainState, tracker, loss_val: float, ep_num: int, *, model=None
 ) -> None:
     """Save best-so-far checkpoint on improvement, after the grace period.
 
@@ -159,10 +203,14 @@ def maybe_save_best(
         return
     tracker.best_loss = loss_val
     tracker.best_episode = ep_num
-    save_best_checkpoint(state, config.checkpoint_dir, ep_num, loss_val, config=config)
+    save_best_checkpoint(
+        state, config.checkpoint_dir, ep_num, loss_val, config=config, model=model
+    )
 
 
-def final_save_best_fallback(config, state: TrainState, nan, tracker, history) -> None:
+def final_save_best_fallback(
+    config, state: TrainState, nan, tracker, history, *, model=None
+) -> None:
     """End-of-training fallback when the in-loop save-best gate never fired.
 
     The save-best gate (``ep_num > grace AND loss_val < best_save_loss``) is
@@ -195,6 +243,7 @@ def final_save_best_fallback(config, state: TrainState, nan, tracker, history) -
         fallback_episode,
         fallback_loss,
         config=config,
+        model=model,
     )
     # Annotate fallback so downstream eval can distinguish from a real in-loop
     # save-best. Append rather than overwrite so the canonical episode/loss line
@@ -217,136 +266,76 @@ def final_save_best_fallback(config, state: TrainState, nan, tracker, history) -
 # ---------------------------------------------------------------------------
 
 
+def _checkpoint_episode(checkpoint_path, record):
+    if record is not None:
+        return record["episode"]
+    stem = Path(checkpoint_path).stem.split("_")[-1]
+    if stem.isdigit():
+        return int(stem)
+    meta = Path(checkpoint_path).with_name(BEST_CHECKPOINT_META_FILENAME)
+    if Path(checkpoint_path).name == BEST_CHECKPOINT_FILENAME and meta.exists():
+        first = meta.read_text().split()
+        if first[:1] == ["episode"]:
+            return int(first[1])
+    return 0
+
+
+def load_checkpoint_state(checkpoint_path, cfg, record, *, allow_mismatch=False):
+    """Shared verified reconstruction for the public loader and resume."""
+    from deqn_jax.config import TrainConfig
+    from deqn_jax.runtime import resolve_runtime
+    from deqn_jax.training.state_init import (
+        build_state_from_config,
+        checkpoint_optimizer_config,
+    )
+
+    if (
+        record is not None
+        and checkpoint_digest(checkpoint_path) != record["checkpoint_sha256"]
+    ):
+        raise CheckpointMismatchError(
+            f"Checkpoint {checkpoint_path} does not match its sidecar's leaf-file digest; "
+            "the snapshot/record pair is incomplete or was replaced"
+        )
+    resolve_runtime(cfg)
+    config = TrainConfig.from_dict(cfg).model_copy(update={"verbose": False})
+    episode = _checkpoint_episode(checkpoint_path, record)
+    # Preserve the recorded dtype even in a process with another x64 default.
+    # The context is local; do not globally disable a caller's x64 setting.
+    use_x64 = record["dtype"] == "float64" if record else jax.config.x64_enabled
+    if hasattr(jax, "enable_x64"):
+        precision_context = jax.enable_x64(use_x64)
+    else:  # JAX < 0.8
+        from jax.experimental import enable_x64
+
+        precision_context = enable_x64(use_x64)
+    with precision_context, jax.default_matmul_precision("highest"):
+        template, _, _, model = build_state_from_config(
+            config, checkpoint_episode=episode
+        )
+        state = resume_from(template, checkpoint_path)
+        verify_record(
+            state, model, record, checkpoint_path, allow_mismatch=allow_mismatch
+        )
+    return state, model, checkpoint_optimizer_config(config, episode)
+
+
 def load_policy_from_checkpoint(
     checkpoint_path: str,
     config_path: Optional[str] = None,
+    *,
+    allow_mismatch: bool = False,
 ) -> Tuple[eqx.Module, object]:
-    """Load trained policy network from checkpoint.
+    """Rebuild and verify a saved policy against its per-checkpoint record.
 
-    Args:
-        checkpoint_path: Path to .eqx checkpoint file
-        config_path: Path to config.yaml (auto-detected from checkpoint dir if None)
-
-    Returns:
-        (policy_net, model) tuple
+    A sidecar's config takes precedence over ``config_path``. Legacy files use
+    the explicit config or sibling config.yaml with an unverifiable warning.
+    ``allow_mismatch=True`` is an explicit diagnostic escape hatch: it warns
+    instead of raising CheckpointMismatchError for a failed probe. It cannot
+    repair an incompatible serialized tree. No package caller uses it.
     """
-    # Auto-detect config
-    if config_path is None:
-        ckpt_dir = Path(checkpoint_path).parent
-        config_path = str(ckpt_dir / "config.yaml")
-        if not Path(config_path).exists():
-            raise FileNotFoundError(
-                f"No config.yaml found in {ckpt_dir}. Pass --config explicitly."
-            )
-
-    with open(config_path) as f:
-        cfg = yaml.safe_load(f) or {}
-
-    from deqn_jax.runtime import resolve_runtime
-
-    resolve_runtime(cfg)
-
-    from deqn_jax.models import load_model
-    from deqn_jax.training.state_init import calibrate_model
-
-    # The run's calibration, not the registry default: the disaster network's
-    # anchors are rebuilt from this model and are not in the checkpoint.
-    model = calibrate_model(
-        load_model(cfg["model"]), SimpleNamespace(**{**cfg, "verbose": False})
+    cfg, record = read_checkpoint_config(checkpoint_path, config_path)
+    state, model, _ = load_checkpoint_state(
+        checkpoint_path, cfg, record, allow_mismatch=allow_mismatch
     )
-
-    # Extract network config
-    net_cfg = cfg.get("network", {})
-    hidden_sizes = tuple(net_cfg.get("hidden_sizes", [64, 64]))
-
-    key = jax.random.PRNGKey(0)  # doesn't matter, will be overwritten
-
-    # Deserialize — the checkpoint is a full TrainState, we need just params
-    # Build a template TrainState to match the checkpoint structure
-    from deqn_jax.config import OptimizerConfig
-    from deqn_jax.training.trainer import create_train_state
-
-    n_equations = (
-        len(model.equation_names) if model.equation_names else model.n_policies
-    )
-
-    # Parse loss_weights from config
-    loss_weights = cfg.get("loss_weights", None)
-
-    opt_cfg_dict = cfg.get("optimizer", {"name": "adam"})
-    # If checkpoint was saved after optimizer switch, use the switched optimizer
-    switch_opt = cfg.get("switch_optimizer", None)
-    switch_ep = cfg.get("switch_episode", 0)
-    # Episode of the checkpoint: from the numbered filename, or from the
-    # sidecar of checkpoint_best.eqx.
-    ckpt_ep = 0
-    stem = Path(checkpoint_path).stem.split("_")[-1]
-    meta = Path(checkpoint_path).with_name(BEST_CHECKPOINT_META_FILENAME)
-    if stem.isdigit():
-        ckpt_ep = int(stem)
-    elif Path(checkpoint_path).name == BEST_CHECKPOINT_FILENAME and meta.exists():
-        first = meta.read_text().split()
-        if first[:1] == ["episode"]:
-            ckpt_ep = int(first[1])
-    if switch_opt and ckpt_ep >= switch_ep:
-        opt_cfg_dict = dict(opt_cfg_dict)
-        opt_cfg_dict["name"] = switch_opt
-        if cfg.get("switch_lr") is not None:
-            opt_cfg_dict["learning_rate"] = cfg["switch_lr"]
-    from deqn_jax.config.io import _drop_removed_fields
-
-    opt_cfg_dict = _drop_removed_fields("optimizer", dict(opt_cfg_dict))
-    opt_cfg = OptimizerConfig(
-        **{k: v for k, v in opt_cfg_dict.items() if k in OptimizerConfig.model_fields}
-    )
-
-    from deqn_jax.config import NetworkConfig
-
-    # Pass through EVERY recognized network field, exactly like the
-    # OptimizerConfig construction above. A hand-picked subset here silently
-    # dropped STATIC fields that change the forward graph (bk_pin,
-    # use_zlb_feature, reparam flags): the template net was then built with
-    # a different architecture than the checkpoint was trained with, and
-    # leaf deserialization can't repair a wrong graph (2026-07-11, caught
-    # by an impossible bkpin probe: pi(s*) is pinned by construction, yet
-    # the loaded net showed 476% SS error).
-    net_cfg = _drop_removed_fields("network", dict(net_cfg))
-    net_config = NetworkConfig(
-        **{k: v for k, v in net_cfg.items() if k in NetworkConfig.model_fields}
-    )
-
-    # sim_batch and replay_buffer also shape the TrainState pytree
-    # (episode_state carries sim_batch trajectories; replay_state is a
-    # whole subtree) — same silent-drop class as the network fields above.
-    from deqn_jax.config import ReplayBufferConfig
-
-    replay_dict = cfg.get("replay_buffer") or {}
-    replay_cfg = ReplayBufferConfig(
-        **{k: v for k, v in replay_dict.items() if k in ReplayBufferConfig.model_fields}
-    )
-
-    template_state, _, _ = create_train_state(
-        model,
-        key,
-        hidden_sizes=hidden_sizes,
-        batch_size=cfg.get("batch_size", 64),
-        loss_weights=loss_weights,
-        n_equations=n_equations,
-        optimizer_config=opt_cfg,
-        network_config=net_config,
-        sim_batch=cfg.get("sim_batch"),
-        replay_config=replay_cfg,
-    )
-
-    # Deserialize through the trainer's own loader so checkpoint reading has
-    # one implementation. The FULL-NetworkConfig template above is still built
-    # here (see the 2026-07-11 note) — ``resume_from`` only fills its leaves.
-    state = resume_from(template_state, checkpoint_path)
-    policy_net = state.params
-
-    # Bound and normalization fields are ``eqx.field(static=True)`` tuples,
-    # excluded from the trainable pytree, so the loaded network takes them
-    # from the template's ``__init__`` and needs no post-load repair
-    # (``eqx.tree_at`` on static fields would raise: they are not leaves).
-
-    return policy_net, model
+    return state.params, model

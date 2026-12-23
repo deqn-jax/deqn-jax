@@ -53,7 +53,7 @@ def _last_json(proc: subprocess.CompletedProcess):
 def test_api_imported_first_trains_fp64_bk_pin(tmp_path):
     code = f"""
 import json
-import deqn_jax.api  # loads every model package while x64 is still off
+import deqn_jax.api  # public API imported while x64 is still off
 from deqn_jax.api import TrainConfig, train_from_config
 
 cfg = TrainConfig.from_yaml({str(BKPIN_CONFIG)!r}).with_overrides(
@@ -68,13 +68,12 @@ print(json.dumps({{k: str(getattr(net, k).dtype) for k in ("ss_state", "ss_polic
 
 _STEADY_STATES = """
 import json
-import sys
 import jax
 {switch_before}
-import deqn_jax.models
+# The registry is lazy: explicitly import the model before the late switch.
+from deqn_jax.models.disaster.steady_state import risky_steady_state as risky
 from deqn_jax.models import load_model
 {switch_after}
-risky = sys.modules["deqn_jax.models.disaster.steady_state"].risky_steady_state
 model = load_model("disaster")
 risky_constants = {{**model.constants, "p_disaster": 0.02}}
 out = {{}}

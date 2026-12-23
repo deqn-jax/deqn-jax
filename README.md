@@ -184,8 +184,12 @@ uv run deqn-jax train --config configs/disaster.yaml \
 The trainer detects the optimizer change, re-initializes optimizer state for
 the new method, and keeps the network weights. Useful for Adam-then-L-BFGS
 style pipelines where you do rough exploration with a first-order method
-and polish with a second-order one. The original config is read from
-`<checkpoint_dir>/config.yaml` to reconstruct the pytree template.
+and polish with a second-order one. Each checkpoint's `.eqx.json` sidecar
+records its own config and a behavioral probe, verified on load/resume.
+Changed network options or constants are refused; episodes, optimizer settings
+and output directories may change. Legacy checkpoints use `config.yaml` with
+an unverifiable-policy warning. Keep checkpoint/sidecar pairs together.
+See [checkpointing and resuming](docs/site/running_experiments.md#checkpointing-and-resuming).
 
 ## Extending the framework
 

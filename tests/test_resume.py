@@ -79,6 +79,7 @@ class TestCheckpointResume:
         assert os.path.exists(ckpt)
 
         cfg2 = _tiny_config("adam", episodes=40, checkpoint_dir=ckpt_dir)
+        cfg2 = cfg2.with_overrides({"optimizer.learning_rate": 2e-3})
         cfg2 = cfg2.model_copy(update={"resume": ckpt})
         params2, _ = train_from_config(cfg2)
         fp2 = _params_fingerprint(params2)
