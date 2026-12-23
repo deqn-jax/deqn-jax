@@ -75,6 +75,7 @@ class NetworkConfig(_ConfigBase):
                 "activation",
                 "init",
                 "init_scale",
+                "bk_pin",
                 "output_links",
                 "input_scale_mode",
             }
@@ -126,10 +127,14 @@ class NetworkConfig(_ConfigBase):
         default=0.0,
         description="`linear_plus_mlp` and `disaster_policy_net`: init scale of the MLP delta's final layer. 0.0 = policy starts exactly at the linear solution.",
     )
+    bk_pin: bool = Field(
+        default=False,
+        description="Blanchard-Kahn selection by construction for `linear_plus_mlp` and `disaster_policy_net`: subtract the MLP delta's value and tangent at the steady state so pi(s*)=pi* and dpi/ds(s*)=P hold for every parameter value. From the command line: `--set network.bk_pin=true`.",
+    )
 
     options: Dict[str, Any] = Field(
         default_factory=dict,
-        description="Options owned by a model-specific network type; rejected on the other types. `disaster_policy_net`: the fields of `DisasterNetOptions` (`kf_names`, `use_zlb_feature`, `zlb_feature_kind`, `bk_pin`, `reparam_*`). From the command line: `--set network.options.bk_pin=true`.",
+        description="Options owned by a model-specific network type; rejected on the other types. `disaster_policy_net`: the fields of `DisasterNetOptions` (`kf_names`, `use_zlb_feature`, `zlb_feature_kind`). From the command line: `--set network.options.use_zlb_feature=true`.",
     )
 
     output_links: Optional[Tuple[str, ...]] = Field(
@@ -196,6 +201,15 @@ class NetworkConfig(_ConfigBase):
     @classmethod
     def _coerce_init_scale(cls, v, info):
         return _coerce_float(v, f"network.{info.field_name}")
+
+    @field_validator("bk_pin", mode="before")
+    @classmethod
+    def _check_bool_type(cls, v, info):
+        if not isinstance(v, bool):
+            raise TypeError(
+                f"NetworkConfig.{info.field_name}: expected bool, got {type(v).__name__} ({v!r})"
+            )
+        return v
 
     @field_validator("type", "activation", "init", "input_scale_mode", mode="before")
     @classmethod

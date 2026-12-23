@@ -187,7 +187,7 @@ packaged API.
     | **LinearPlusMLP** | `linear_plus_mlp` | validated | **The canonical fix for degenerate basins.** Policy = Blanchard-Kahn linear rule + a zero-initialized MLP correction; at init the policy matches the first-order baseline locally (subject to output links/clipping); training can change its level, slope and stability. Reach for it whenever a bare MLP collapses to a wrong, low-residual fixed point. |
     | **LSTM** | `lstm` | experimental | History-dependent policies: a window of past states. |
     | **Transformer** | `transformer` | experimental | Same history window, attention instead of recurrence. |
-    | **DisasterPolicyNet** | `disaster_policy_net` | experimental | LinearPlusMLP *plus* model-specific shape priors for CMR-style NK-DSGE (ZLB kink feature, Calvo reparameterizations, K/F output restriction). The disaster superset -- not general-purpose. |
+    | **DisasterPolicyNet** | `disaster_policy_net` | experimental | LinearPlusMLP *plus* model-specific shape priors for CMR-style NK-DSGE (ZLB kink feature, K/F output restriction). The disaster superset -- not general-purpose. |
 
     > The lineage that matters: `mlp` &rarr; `linear_plus_mlp` (add a BK floor)
     > &rarr; `disaster_policy_net` (add model-specific priors).

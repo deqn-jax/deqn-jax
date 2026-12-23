@@ -49,6 +49,8 @@ in any minor version bump.
 
 ### Removed
 
+- The disaster network's three output reparametrizations (`reparam_*` options);
+  no shipped config enabled them. A saved run that did is refused on load.
 - The unused `ModelSpec.state_bounds` field. Use `definition_bounds` for
   derived quantities or `state_barrier_fn` for a custom state penalty.
 - The mechanistic-interpretability tooling of the May study (`active_subspace`,
@@ -90,12 +92,11 @@ in any minor version bump.
   network; an LR warm-up at least as long as the run; an expectation type the
   model's shock process contradicts; a disaster-network prior whose state or
   constant is missing.
-- The seven disaster-only network settings (`kf_names`, `use_zlb_feature`,
-  `zlb_feature_kind`, `bk_pin`, `reparam_q_as_m`, `reparam_pi_as_kp_inner`,
-  `reparam_wtilda_as_kw_inner`) left `NetworkConfig` for `network.options`, a
-  block owned by the disaster model (`DisasterNetOptions`): write
-  `network.options.bk_pin: true`, or `--set network.options.bk_pin=true`. The
-  old spelling `network.bk_pin` is an unknown key. `DisasterPolicyNet` is now
+- The disaster-only network settings (`kf_names`, `use_zlb_feature`,
+  `zlb_feature_kind`) left `NetworkConfig` for `network.options`, a block owned
+  by the disaster model (`DisasterNetOptions`). `network.bk_pin` stays a general
+  setting and now also works with `linear_plus_mlp`: it fixes the policy's level
+  and slope at the steady state to the linear solution. `DisasterPolicyNet` is now
   a subclass of `LinearPlusMLP` instead of a copy of it, and `LinearPlusMLP`
   keeps its linearization anchors outside the parameter tree as well, so
   `linear_plus_mlp` checkpoints saved before this change do not load.

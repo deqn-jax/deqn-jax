@@ -1,19 +1,16 @@
 """Independent off-steady-state checks for the disaster model's Calvo wage block.
 
-Verifies ``definitions``, ``equations``, ``_eq4_diagnostics``, and
-``CalvoWage`` against a standalone NumPy oracle derived directly from
-nominal wage growth and indexation without reusing model helpers.
+Verifies ``definitions``, ``equations``, and ``_eq4_diagnostics`` against a
+standalone NumPy oracle derived directly from nominal wage growth and
+indexation without reusing model helpers.
 """
 
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 from deqn_jax.models.disaster import MODEL as model
 from deqn_jax.models.disaster.diagnostics import _eq4_diagnostics
 from deqn_jax.models.disaster.equations import definitions, equations
-from deqn_jax.models.disaster.reparams import CalvoWage
-from deqn_jax.models.disaster.variables import SPEC
 
 # Frozen off-steady-state state/policy/next-state/next-policy point.
 # N is the zero-shock step output of (S, P); current, next, and long-run
@@ -115,71 +112,3 @@ def test_wage_block_matches_independent_oracle():
     for fault in ("omit", "ss", "current"):
         z = _wage_oracle(S, P, N, V, fault)
         assert min(abs(z[4:6] - a[4:6])) > 1e-4
-
-    cw = CalvoWage.from_model(model)
-    inner_bk = float(cw.bk_target(p, s))
-    rec = cw.recover(p.at[4].set(a[2]), s)
-    np.testing.assert_allclose(inner_bk, a[2], rtol=0, atol=1e-11)
-    np.testing.assert_allclose(rec[4], P[4], rtol=0, atol=3e-12)
-    np.testing.assert_allclose(
-        rec[10], a[2] ** (-1.4) * P[4] * P[6] / 0.7705, rtol=4e-12
-    )
-
-    # Tighter comparisons accounting for the reparameterisation's 1e-12 guards
-    q_bk = a[1] * (1.0 + 1e-12 / S[6])
-    np.testing.assert_allclose(
-        inner_bk, (1.0 - 0.6 * q_bk ** (-5.0)) / 0.4, atol=2e-14, rtol=0
-    )
-    np.testing.assert_allclose(
-        rec[4], P[4] * P[2] * S[11] / (P[2] * S[11] + 1e-12), atol=2e-14, rtol=0
-    )
-
-
-@pytest.mark.parametrize("mu_z", [0.985, 1.0041, 1.025])
-def test_calvo_wage_round_trip_across_growth(mu_z):
-    """CalvoWage bk_target <-> recover round-trips across realized growth
-    rates and matches definitions()'s wage_index_ratio and eq4a."""
-    c = model.constants
-    ss_state, ss_policy = model.steady_state_fn(c)
-    s = jnp.asarray(ss_state, dtype=jnp.float64)
-    p = jnp.asarray(ss_policy, dtype=jnp.float64)
-
-    mu_z_idx = SPEC.state_names.index("mu_z")
-    pi_lag_idx = SPEC.state_names.index("pi_lag")
-    w_lag_idx = SPEC.state_names.index("w_tilda_lag")
-    w_idx = SPEC.policy_names.index("w_tilda")
-    pi_idx = SPEC.policy_names.index("pi")
-
-    # Perturb growth and wage slightly off-SS so growth-indexation differences
-    # do not cancel out.
-    s = s.at[mu_z_idx].set(mu_z).at[pi_lag_idx].set(1.003).at[w_lag_idx].set(1.91)
-    p = p.at[w_idx].set(1.93).at[pi_idx].set(1.008)
-
-    cw = CalvoWage.from_model(model)
-    d = definitions(s, p, c)
-    raw_inner_from_defs = (
-        1.0 - c["xi_w"] * d["wage_index_ratio"] ** (1.0 / (1.0 - c["lambda_w"]))
-    ) / (1.0 - c["xi_w"])
-
-    inner_bk = cw.bk_target(p, s)
-    np.testing.assert_allclose(
-        float(inner_bk), float(raw_inner_from_defs), rtol=0, atol=1e-11
-    )
-
-    rec = cw.recover(p.at[cw.slot].set(inner_bk), s)
-    np.testing.assert_allclose(float(rec[w_idx]), float(p[w_idx]), rtol=0, atol=5e-12)
-
-    d_rec = definitions(s, rec, c)
-    soft_inner = 0.01 + np.logaddexp(0.0, 10.0 * (float(inner_bk) - 0.01)) / 10.0
-    np.testing.assert_allclose(
-        float(d_rec["K_w_inner"]), soft_inner, rtol=0, atol=1e-11
-    )
-
-    r_rec = equations(s, rec, s, rec, c)
-    # K_w uses raw inner_bk while eq4a uses soft_inner, leaving the soft-floor wedge
-    expected_eq4a = (1.0 - c["lambda_w"] * (1.0 + c["sigma_L"])) * np.log(
-        float(inner_bk) / soft_inner
-    )
-    np.testing.assert_allclose(
-        float(r_rec["eq4a_Kw_definition"]), expected_eq4a, rtol=0, atol=1e-8
-    )

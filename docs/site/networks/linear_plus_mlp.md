@@ -163,16 +163,22 @@ correction). Everything else — optimizer, loss, expectation — is the standar
     (`P`, `ss_state`, `ss_policy`) are fixed throughout training — frozen
     architecture, not trainable parameters.
 
+??? abstract "Fixing level and slope at the steady state (`network.bk_pin`)"
+    With `bk_pin: true` the correction's value and tangent at the steady state are
+    subtracted, so $\pi(s^*)$ and $\partial\pi/\partial s(s^*)$ equal the linear
+    solution for every parameter value. Steady-state error and local stability then
+    hold by construction and say nothing about training; away from the steady state
+    nothing is guaranteed, so check long simulated paths.
+
 ??? abstract "Disaster-style shape priors (K/F restriction, ELB feature) live one layer up"
-    `kf_names`, `use_zlb_feature`, and the q-as-M / Calvo reparameterizations are
-    **not** knobs of the generic `linear_plus_mlp`. They are set under
+    `kf_names` and `use_zlb_feature` are **not** knobs of the generic `linear_plus_mlp`. They are set under
     `network.options` and read only by **`disaster_policy_net`** (experimental),
     the CMR-NK subclass that layers model-specific priors on this core:
 
     - **`kf_names`** — mask the MLP correction to zero on Calvo discounted-sum
       auxiliaries (`F_p`, `K_p`, `F_w`, `K_w`). This restricts the policy class;
       it is not merely a gauge fix. Those outputs retain their baseline
-      output-link rule, subject to clipping and any enabled reparameterizations.
+      output-link rule, subject to clipping.
     - **`use_zlb_feature`** — append an effective-lower-bound regime feature so
       the correction can learn an ELB-regime-dependent shape.
 

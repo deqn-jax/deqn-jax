@@ -35,6 +35,64 @@ def checkpoint_digest(path):
     return digest.hexdigest()
 
 
+_REMOVED_DISASTER_REPARAM_FLAGS = (
+    "reparam_q_as_m",
+    "reparam_pi_as_kp_inner",
+    "reparam_wtilda_as_kw_inner",
+)
+
+
+def migrate_saved_config(cfg):
+    """Migrate legacy saved-run config dicts to the current schema.
+
+    Applied ONLY when reading a saved run's config (sidecar ``record.json``
+    or legacy ``config.yaml``), never as a schema alias on fresh configs:
+
+    - ``network.options.bk_pin`` → ``network.bk_pin`` (moved from
+      ``DisasterNetOptions`` onto ``NetworkConfig`` / ``LinearPlusMLP``).
+    - Inert ``network.options.reparam_*`` flags (when False) are dropped;
+      an enabled ``reparam_*`` flag raises so a checkpoint built with a
+      removed reparametrization is never silently reconstructed wrong.
+    """
+    if not isinstance(cfg, dict):
+        return cfg
+    net = cfg.get("network")
+    if not isinstance(net, dict):
+        return cfg
+    opts = net.get("options")
+    if not isinstance(opts, dict):
+        return cfg
+
+    changed = False
+    new_net = dict(net)
+    new_opts = dict(opts)
+
+    if "bk_pin" in new_opts:
+        legacy_bk_pin = new_opts.pop("bk_pin")
+        if "bk_pin" in new_net and bool(new_net["bk_pin"]) != bool(legacy_bk_pin):
+            raise ValueError(
+                "Saved config has conflicting network.bk_pin "
+                f"({new_net['bk_pin']!r}) and legacy network.options.bk_pin "
+                f"({legacy_bk_pin!r})"
+            )
+        new_net["bk_pin"] = legacy_bk_pin
+        changed = True
+
+    for flag in _REMOVED_DISASTER_REPARAM_FLAGS:
+        if flag in new_opts:
+            if bool(new_opts.pop(flag)):
+                raise ValueError(
+                    f"Saved config enabled removed option network.options.{flag}; "
+                    "this version no longer includes disaster output reparametrizations."
+                )
+            changed = True
+
+    if not changed:
+        return cfg
+    new_net["options"] = new_opts
+    return {**cfg, "network": new_net}
+
+
 def read_checkpoint_config(checkpoint_path, config_path=None, fallback=None):
     """Prefer the snapshot's config, even when an explicit legacy config is given."""
     path = record_path(checkpoint_path)
@@ -42,7 +100,7 @@ def read_checkpoint_config(checkpoint_path, config_path=None, fallback=None):
         record = json.loads(path.read_text())
         if record.get("schema_version") != 1:
             raise ValueError(f"Unsupported checkpoint record schema in {path}")
-        return record["config"], record
+        return migrate_saved_config(record["config"]), record
     warnings.warn(
         f"Checkpoint {checkpoint_path} has no sidecar; policy could not be verified. "
         "Using the legacy config.yaml reconstruction.",
@@ -55,9 +113,10 @@ def read_checkpoint_config(checkpoint_path, config_path=None, fallback=None):
         else Path(checkpoint_path).parent / "config.yaml"
     )
     if cfg_path.exists():
-        return yaml.safe_load(cfg_path.read_text()) or {}, None
+        raw = yaml.safe_load(cfg_path.read_text()) or {}
+        return migrate_saved_config(raw), None
     if fallback is not None:
-        return fallback.to_dict(), None
+        return migrate_saved_config(fallback.to_dict()), None
     raise FileNotFoundError(
         f"No config.yaml found in {cfg_path.parent}. Pass --config explicitly."
     )

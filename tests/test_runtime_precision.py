@@ -106,7 +106,7 @@ cfg = TrainConfig(
     network=NetworkConfig(
         type="disaster_policy_net",
         hidden_sizes=(8,),
-        options={"bk_pin": True},
+        bk_pin=True,
     ),
     optimizer=OptimizerConfig(name="adam", learning_rate=1e-4),
     verbose=False,

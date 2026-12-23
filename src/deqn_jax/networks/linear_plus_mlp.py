@@ -35,10 +35,9 @@ region. Hard clipping to policy bounds happens at the very end to
 prevent catastrophic policy outputs during early training.
 
 This module is **model-agnostic**. A model that needs shape priors on top
-(a masked delta, an extra input feature, a reparametrized output slot)
-subclasses ``LinearPlusMLP`` next to the model and overrides the three
-steps of the forward pass (``_bk_term``, ``_delta``, ``_finish``); see
-``models/disaster/network.py``.
+(a masked delta, an extra input feature) subclasses ``LinearPlusMLP`` next to
+the model and overrides ``_delta_of_state`` (or ``_bk_term`` / ``_finish``);
+see ``models/disaster/network.py``.
 """
 
 from typing import Optional, Sequence
@@ -93,6 +92,7 @@ class LinearPlusMLP(eqx.Module):
     output_links: tuple = eqx.field(static=True)
     policy_lower: Optional[tuple] = eqx.field(static=True)
     policy_upper: Optional[tuple] = eqx.field(static=True)
+    bk_pin: bool = eqx.field(static=True)
 
     def __init__(
         self,
@@ -111,6 +111,7 @@ class LinearPlusMLP(eqx.Module):
         input_shift: Optional[Array] = None,
         input_scale: Optional[Array] = None,
         extra_inputs: int = 0,
+        bk_pin: bool = False,
         *,
         key: Array,
     ):
@@ -156,6 +157,7 @@ class LinearPlusMLP(eqx.Module):
         self._ss_policy = _to_tuple(ss_policy)
         self.policy_lower = _to_tuple(policy_lower)
         self.policy_upper = _to_tuple(policy_upper)
+        self.bk_pin = bool(bk_pin)
 
         if output_links is None:
             self.output_links = (0,) * n_policies
@@ -198,9 +200,25 @@ class LinearPlusMLP(eqx.Module):
         """Linear part, per row in its link's natural space (level or log)."""
         return self.P @ (state - self.ss_state)
 
-    def _delta(self, state: Array) -> Array:
-        """The trainable correction."""
+    def _delta_of_state(self, state: Array) -> Array:
+        """Raw MLP delta as a function of state (overridden by subclasses)."""
         return self.mlp(state)
+
+    def _delta(self, state: Array) -> Array:
+        """The trainable correction, optionally BK-pinned at the steady state.
+
+        When ``bk_pin`` is enabled, removes the delta's value AND tangent at
+        ``ss_state``, so ``pi(s*) = pi*`` and ``dpi/ds(s*) = P`` hold for
+        every parameter value (selection by construction).
+        """
+        delta = self._delta_of_state(state)
+        if self.bk_pin:
+            ss_state = self.ss_state
+            d_ss, d_tan = jax.jvp(
+                self._delta_of_state, (ss_state,), (state - ss_state,)
+            )
+            delta = delta - d_ss - d_tan
+        return delta
 
     def _finish(self, raw: Array, state: Array) -> Array:
         """Map the combined raw policy to the returned one: the hard clip."""
@@ -278,6 +296,7 @@ def create_linear_plus_mlp(
     input_shift: Optional[Array] = None,
     input_scale: Optional[Array] = None,
     output_links: Optional[Sequence[str]] = None,
+    bk_pin: bool = False,
     *,
     key: Array,
 ) -> LinearPlusMLP:
@@ -287,6 +306,9 @@ def create_linear_plus_mlp(
         output_links: per-policy parameterization. None defaults to
             all-linear. Each entry must be ``"linear"`` or ``"log"``.
             Log-output policies require ``ss_policy[i] > 0``.
+        bk_pin: if True, subtract the MLP delta's value and tangent at
+            ``ss_state`` so ``pi(s*) = pi*`` and ``dpi/ds(s*) = P`` hold
+            for every parameter value.
     """
     return LinearPlusMLP(
         **anchor_kwargs(model, output_links),
@@ -296,5 +318,6 @@ def create_linear_plus_mlp(
         init_scale=init_scale,
         input_shift=input_shift,
         input_scale=input_scale,
+        bk_pin=bk_pin,
         key=key,
     )
