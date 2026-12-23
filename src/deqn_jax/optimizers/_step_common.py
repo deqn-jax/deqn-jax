@@ -66,6 +66,13 @@ def step_variant(
         from deqn_jax.optimizers.lbfgs import CAPABILITIES, make_grad_step_lbfgs
 
         return make_grad_step_lbfgs, CAPABILITIES
+    if kind == OptimizerKind.NGD:
+        from deqn_jax.optimizers.natural_gradient import (
+            CAPABILITIES,
+            make_grad_step_ngd,
+        )
+
+        return make_grad_step_ngd, CAPABILITIES
     if kind == OptimizerKind.GN:
         from deqn_jax.optimizers.gauss_newton import CAPABILITIES, make_grad_step_gn
 

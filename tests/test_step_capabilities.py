@@ -109,7 +109,7 @@ def test_switch_to_gn_on_two_stage_model_rejected():
         _resolve_model_for_training(cfg)
 
 
-def test_step_variant_declares_all_five_variants():
+def test_step_variant_declares_all_variants():
     from deqn_jax.optimizers._step_common import StepCapabilities, step_variant
     from deqn_jax.optimizers.registry import OptimizerKind
 
@@ -119,6 +119,7 @@ def test_step_variant_declares_all_five_variants():
         (OptimizerKind.MAO, "none"),
         (OptimizerKind.LBFGS, "none"),
         (OptimizerKind.GN, "none"),
+        (OptimizerKind.NGD, "none"),
     ):
         factory, caps = step_variant(kind, surgery)
         assert callable(factory)

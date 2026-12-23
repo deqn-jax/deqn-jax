@@ -30,7 +30,7 @@ class OptimizerConfig(_ConfigBase):
 
     name: str = Field(
         default="adam",
-        description="Optimizer name. Options: `adam`, `sgd`, `adamw`, `lion`, `muon`, `ngd`, `shampoo`, `lbfgs`, `mao`, `gn`, `ign`, `lm`.",
+        description="Optimizer name. Options: `adam`, `sgd`, `adamw`, `lion`, `muon`, `ngd`, `rmsprop`, `shampoo`, `lbfgs`, `mao`, `gn`, `ign`, `lm`.",
     )
     learning_rate: float = Field(
         default=1e-3,
@@ -38,16 +38,18 @@ class OptimizerConfig(_ConfigBase):
     )
     grad_clip: Optional[float] = Field(
         default=None,
-        description="Global-norm clipping threshold. None disables. Chained before the update for STANDARD optimizers; MAO clips the norm of its update (Adam-normalized and already scaled by `learning_rate`) instead. Rejected for `lbfgs`, `gn`, `ign` and `lm`, whose update paths do not apply it.",
+        description="Global-norm clipping threshold. None disables. Chained before the update for STANDARD optimizers; NGD clips the scalar loss gradient before the metric solve. MAO clips its LR-scaled Adam-normalized update instead. Rejected for `lbfgs`, `gn`, `ign` and `lm`.",
     )
     beta1: float = Field(default=0.9, description="Adam / MAO first-moment decay.")
     beta2: float = Field(default=0.999, description="Adam / MAO second-moment decay.")
     epsilon: float = Field(default=1e-8, description="Adam / MAO numerical floor.")
     damping: float = Field(
         default=1e-4,
-        description="Preconditioner damping for NGD / GN / IGN / LM.",
+        description="Policy-metric damping for NGD; residual-metric damping for GN / IGN / LM; denominator epsilon for RMSProp.",
     )
-    decay: float = Field(default=0.999, description="NGD preconditioner EMA decay.")
+    decay: float = Field(
+        default=0.999, description="RMSProp squared-gradient EMA decay."
+    )
     precond_update_freq: int = Field(
         default=10,
         description="Shampoo: steps between updates of the L/R statistics (gradients in between do not enter them).",
@@ -87,6 +89,7 @@ class OptimizerConfig(_ConfigBase):
             "lion",
             "muon",
             "ngd",
+            "rmsprop",
             "shampoo",
             "lbfgs",
             "mao",

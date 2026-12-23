@@ -1,9 +1,9 @@
 # Optimizers
 
-How DEQN steps the network parameters to drive your equilibrium residuals to zero — the **inner solve** of the projection, in ML clothing. There are twelve in the registry. **You need one of them.**
+How DEQN steps the network parameters to drive your equilibrium residuals to zero — the **inner solve** of the projection, in ML clothing. The live registry lists the available methods. **You need one of them.**
 
 !!! tip "The short answer: use `adam`"
-    `adam` is the default of the **validated stack** (`adam` + `mlp`/`linear_plus_mlp` + `mse` + antithetic `mc`). Start here, look at the **errREE** distribution on the ergodic path, and only reach into the rest of this page when something concrete breaks. The other eleven are research instruments — a lead when `adam` stalls, **not** a turnkey upgrade.
+    `adam` is the default of the **validated stack** (`adam` + `mlp`/`linear_plus_mlp` + `mse` + antithetic `mc`). Start here, look at the **errREE** distribution on the ergodic path, and only reach into the rest of this page when something concrete breaks. The others are research instruments — a lead when `adam` stalls, **not** a turnkey upgrade.
 
 ```mermaid
 flowchart TD
@@ -39,8 +39,8 @@ flowchart TD
 
 </div>
 
-!!! warning "Deep-learning optimizers you can ignore: `muon`, `shampoo`, `ngd`"
-    These are orthogonalized-update, Kronecker-factored, and diagonal-Fisher optimizers, respectively from the deep-learning literature. They are exposed for completeness and trainer stress-testing — on a typical macro model **you will not need them**, and the decision tree above never routes you here. If `adam` stalls, the fix is almost always a better *network* (`linear_plus_mlp`) or a *Newton-style* solver, not a fancier first-order step rule.
+!!! warning "Deep-learning optimizers you can ignore: `muon`, `shampoo`"
+    These are orthogonalized-update and Kronecker-factored optimizers from the deep-learning literature. They are exposed for completeness and trainer stress-testing — on a typical macro model **you will not need them**, and the decision tree above never routes you here. If `adam` stalls, the fix is almost always a better *network* (`linear_plus_mlp`) or a *Newton-style* solver, not a fancier first-order step rule.
 
 Use any optimizer with one flag:
 
@@ -53,13 +53,13 @@ deqn-jax train --config configs/disaster.yaml --set optimizer.name=mao
 The canonical list always comes from the live registry — never trust a doc table over it:
 
 ```bash
-uv run deqn-jax optimizers   # the 12 registered optimizers, live
+uv run deqn-jax optimizers   # registered optimizers, live
 ```
 
 ## The full registry, one click deeper
 
-??? abstract "All 12 optimizers: name, train-step variant, status, when to use"
-    Each name maps to one of **four train-step variants** (how gradients are formed before the update), dispatched once at construction, outside JIT. (A fifth step variant, PCGRAD, is *gradient surgery*, not a registered optimizer — see below.)
+??? abstract "All optimizers: name, train-step variant, status, when to use"
+    Each name maps to a train-step variant (how gradients are formed before the update), dispatched once at construction, outside JIT. PCGRAD is *gradient surgery*, not a registered optimizer — see below.
 
     | Optimizer | Variant | Status | When to reach for it |
     |---|---|---|---|
@@ -73,7 +73,8 @@ uv run deqn-jax optimizers   # the 12 registered optimizers, live
     | `lbfgs` | LBFGS | Newton-style *(exp.)* | Quasi-Newton with line search; also the **steady-state warm-start engine**. |
     | `mao` | MAO | multi-eq *(exp.)* | **Multi-equation models.** A separate Adam moment per equation, so a loud equation can't drown a quiet one — built for the 11-equation disaster system. |
     | `muon` | STANDARD | DL — skip | Newton–Schulz orthogonalized updates. Deep-learning optimizer; you won't need it. |
-    | `ngd` | STANDARD | DL — skip | Diagonal-Fisher natural gradient. Deep-learning optimizer; you won't need it. |
+    | `ngd` | NGD | policy metric *(exp.)* | Natural gradient for the Gaussian policy: measures distance by policy changes on the batch; any configured scalar loss. |
+    | `rmsprop` | STANDARD | baseline | Running squared-gradient scaling; the numerical update formerly misnamed `ngd`. |
     | `shampoo` | STANDARD | DL — skip | Kronecker-factored second-order. Deep-learning optimizer; you won't need it. |
 
     > ML &harr; econ: "optimizer" is just *how you solve for the approximation's coefficients* — the inner solve of a projection method. `adam` is the workhorse; the `gn`/`lm`/`ign`/`lbfgs` family is the Newton-style polish from a deterministic estimation solver.
@@ -89,10 +90,13 @@ uv run deqn-jax optimizers   # the 12 registered optimizers, live
 
     Per-equation gradients are computed and conflicting ones projected off each other before summing. Reach for it on multi-equation models where equations pull the policy in competing directions — the same problem `mao` addresses, attacked at the gradient rather than the moment. Currently compatible only with STANDARD-variant optimizers. (experimental)
 
-??? abstract "The five train-step variants — why the table has a 'Variant' column"
-    The optimizer's variant determines how gradients are formed inside the JIT'd minibatch gradient step (separate from the JIT'd rollout), dispatched once at construction time. Four of the five are selected by the optimizer's registered kind; the fifth (PCGRAD) is selected by the `gradient_surgery` flag.
+`ngd` uses the exact Fisher metric of a Gaussian **policy**, with fixed output scales equal to steady-state policy magnitudes (floored at 1e-3), or one without a steady state. It applies `(F + damping I)⁻¹` to the full configured scalar-loss gradient, including composite terms, coverage, weights and penalties; `learning_rate` scales the result and `grad_clip` clips that gradient before the solve. Damping is constant. The batch-output dual system is solved by Cholesky, with matrix-free CG when small-damping cancellation makes that answer unreliable. For squared residual loss with a Gaussian model of the **residuals**, natural gradient is Gauss–Newton (`gn`/`ign`/`lm` here); `ngd` instead uses the **policy** metric and works with any scalar loss. Old saved `ngd` runs are refused: they used RMSProp and their optimizer state cannot be resumed as policy NGD; use the original code to resume, or start a new `rmsprop` run.
 
-    - **STANDARD** — `jax.grad` of the scalar loss, then `opt.update`. (`adam`, `sgd`, `adamw`, `lion`, `muon`, `ngd`, `shampoo`)
+??? abstract "The train-step variants — why the table has a 'Variant' column"
+    The optimizer's variant determines how gradients are formed inside the JIT'd minibatch gradient step (separate from the JIT'd rollout), dispatched once at construction time. PCGRAD is selected by the `gradient_surgery` flag; the others by the optimizer's registered kind.
+
+    - **STANDARD** — `jax.grad` of the scalar loss, then `opt.update`. (`adam`, `sgd`, `adamw`, `lion`, `muon`, `rmsprop`, `shampoo`)
+    - **NGD** — full scalar-loss gradient, preconditioned by the batch Gaussian-policy Fisher. (`ngd`)
     - **PCGRAD** — per-equation gradients with conflict projection, then a STANDARD update. (`gradient_surgery: pcgrad`)
     - **MAO** — per-equation Jacobian via `jax.jacrev`, then per-equation moment updates. (`mao`)
     - **LBFGS** — `optax.lbfgs` with line search; needs value, grad, and a value function. (`lbfgs`)

@@ -120,8 +120,8 @@ flowchart TD
     turnkey recommendation.
 
 ??? note "Footnote: the deep-learning optimizers you can ignore"
-    `muon`, `shampoo`, and `ngd` are **deep-learning optimizers** exposed
-    for completeness and ablation. They are orthogonalized-update, Kronecker-factored, and diagonal-Fisher
+    `muon` and `shampoo` are **deep-learning optimizers** exposed
+    for completeness and ablation. They are orthogonalized-update and Kronecker-factored
     variants respectively -- useful if you
     are stress-testing the trainer, but on a typical macro model **you will not
     need them**. The decision above never routes you here. If `adam` stalls, the
@@ -149,7 +149,7 @@ packaged API.
 <h3 id="cabinet-optimizer">Cabinet 1 -- Optimizers</h3>
 
 ??? abstract "Optimizer zoo -- the parameter-update rule (`--set optimizer.name=<name>`)"
-    Each name maps to one of four **train-step variants** (how gradients are
+    Each name maps to a **train-step variant** (how gradients are
     formed before the update), dispatched once at construction, outside JIT.
 
     | Optimizer | Variant | Status | When to reach for it |
@@ -157,7 +157,8 @@ packaged API.
     | `adam` | STANDARD | validated | **The default.** Start here; only move if it stalls. |
     | `sgd`, `adamw`, `lion` | STANDARD | baseline | Plain gradient descent, Adam with decoupled weight decay, sign-based momentum -- reference points for the others. |
     | `muon` | STANDARD | experimental | Newton-Schulz orthogonalized updates. (DL optimizer -- see footnote.) |
-    | `ngd` | STANDARD | experimental | Diagonal-Fisher natural gradient. (DL optimizer -- see footnote.) |
+    | `ngd` | NGD | experimental | Gaussian-policy Fisher metric applied to the full scalar-loss gradient. See [policy natural gradient](../optimizers/index.md). |
+    | `rmsprop` | STANDARD | baseline | Running squared-gradient scaling (the former `ngd` update). |
     | `shampoo` | STANDARD | experimental | Kronecker-factored second-order. (DL optimizer -- see footnote.) |
     | `mao` | MAO | experimental | **Multi-equation models.** A separate Adam moment per equation so a loud equation can't drown a quiet one -- built for the 11-equation disaster system. |
     | `lbfgs` | LBFGS | experimental | Quasi-Newton with line search; near-deterministic residuals, and the **steady-state warm-start engine**. |

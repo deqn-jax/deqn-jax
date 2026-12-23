@@ -1,7 +1,7 @@
 """Optimizers for DEQN-JAX.
 
 Core optax optimizers are registered in ``registry.py`` without importing
-addon optimizer modules (``ngd``, ``shampoo``, ``mao``, ``lbfgs``,
+addon optimizer modules (``natural_gradient``, ``shampoo``, ``mao``, ``lbfgs``,
 ``gauss_newton``). Addon symbols remain importable from ``deqn_jax.optimizers``
 lazily via ``__getattr__``.
 """
@@ -18,8 +18,9 @@ from deqn_jax.optimizers.registry import (
 _LAZY_EXPORTS = {
     "MAOTransform": "mao",
     "MAOState": "mao",
-    "ngd": "ngd",
-    "NGDState": "ngd",
+    "ngd": "natural_gradient",
+    "NGDState": "natural_gradient",
+    "NaturalGradient": "natural_gradient",
     "shampoo": "shampoo",
     "ShampooState": "shampoo",
     "GaussNewton": "gauss_newton",

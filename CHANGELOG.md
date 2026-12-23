@@ -12,6 +12,8 @@ in any minor version bump.
 
 ### Added
 
+- `ngd` is now a policy-metric natural gradient for any scalar loss; the former RMSProp-like update is `rmsprop`. Legacy `ngd` checkpoints are explicitly refused.
+
 - Checkpoints carry a per-snapshot `.eqx.json` record with their config,
   calibration, precision and a behavioral probe. Loading and resume refuse
   mismatched records or reconstructed behavior; legacy files warn that the

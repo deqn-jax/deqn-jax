@@ -21,7 +21,7 @@ ADDON_MODULES: tuple[str, ...] = (
     "deqn_jax.training.replay",
     "deqn_jax.training.moment_loss",
     "deqn_jax.training.composite_loss",
-    "deqn_jax.optimizers.ngd",
+    "deqn_jax.optimizers.natural_gradient",
     "deqn_jax.optimizers.shampoo",
     "deqn_jax.optimizers.mao",
     "deqn_jax.optimizers.pcgrad",

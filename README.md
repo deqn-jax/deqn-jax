@@ -107,7 +107,7 @@ This reimplementation migrates the approach to JAX + Equinox, adds architectural
 | `disaster` — NK-DSGE with financial frictions (+ capital destruction) | experimental | 13 states, 11 policies, numerical SS. The baseline and disaster blocks are implemented; solution accuracy remains under validation. |
 | Networks: `MLP`, `LSTMPolicy`, `TransformerPolicy` | varying | MLP is the validated default. Sequence training is experimental; memoryless evaluation refuses sequence networks. |
 | Network: `LinearPlusMLP` (residual over the Blanchard–Kahn solution) | stable | Recommended for medium-scale DSGE — `networks/linear_plus_mlp.py`. |
-| Optimizers: `adam`, `adamw`, `sgd`, `lion`, `muon`, `ngd`, `shampoo`, `mao`, `lbfgs`, `gn`, `ign`, `lm` (`deqn-jax optimizers`) | varying | `adam` is the validated first-order method. Second-order (`gn`/`ign`/`lm`, `shampoo`, `ngd`, `mao`) work but are less tested. |
+| Optimizers: `adam`, `adamw`, `sgd`, `lion`, `muon`, `ngd`, `rmsprop`, `shampoo`, `mao`, `lbfgs`, `gn`, `ign`, `lm` (`deqn-jax optimizers`) | varying | `adam` is the validated first-order method. Second-order (`gn`/`ign`/`lm`, `shampoo`, `ngd`, `mao`) work but are less tested. |
 | Composite loss (anchor + Jacobian + barrier + Newton) | stable | Optional supervised priors toward the linearized policy. |
 | Warm start | stable | L-BFGS fit to steady state, or Dynare/Blanchard–Kahn linearization import. |
 | Curriculum on shock magnitude | stable | Ramp shocks from small to full over N episodes. |
@@ -245,7 +245,7 @@ src/deqn_jax/
 
   optimizers/
     registry.py           @register_optimizer, OptimizerKind, factory
-    standard.py / pcgrad.py / mao.py / lbfgs.py / gauss_newton.py / ngd.py / shampoo.py (+ _step_common.py, the shared loss call and finalize step)
+    standard.py / pcgrad.py / mao.py / lbfgs.py / gauss_newton.py / natural_gradient.py / shampoo.py (+ _step_common.py, the shared loss call and finalize step)
 
   training/
     trainer.py            Main loop (slim orchestrator; 5 train-step variants STANDARD, PCGRAD, MAO, LBFGS, GN dispatched by make_train_step in assemble.py; validate.py checks contracts)
