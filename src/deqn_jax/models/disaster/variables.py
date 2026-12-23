@@ -46,11 +46,7 @@ CONSTANTS = {
     "delta": 0.025,
     "kappa": 2.0,
     "Phi": 0.606,
-    # Price/wage setting
-    # NOTE: xi=0.6 is load-bearing for Blanchard-Kahn determinacy under this
-    # calibration. Attempted xi=0.5 to widen the Calvo validity edge; broke
-    # determinacy (14 stable eigenvalues vs expected 13). ξ cannot be lowered
-    # without recalibrating other constants simultaneously.
+    # Price/wage setting (xi=0.6 is required for BK determinacy here: 13 stable eigenvalues)
     "lambda_f": 1.2,
     "lambda_w": 1.2,
     "xi_p": 0.6,
@@ -62,15 +58,7 @@ CONSTANTS = {
     "rho_p": 0.85,
     "alpha_pi": 1.5,
     "alpha_y": 0.36,
-    # Effective lower bound on gross nominal rate. Default 1.0 = 0% nominal,
-    # the textbook ZLB. Realistic ELBs are often slightly below 1: the SNB
-    # held a ~-0.75% annual policy rate for seven years (Jan 2015 - Sep 2022),
-    # equivalent to ~R_lb = 0.998 at quarterly frequency.
-    # Taylor-rule output R is soft-floored to R_lb in definitions() via a
-    # high-sharpness softplus so SS distortion is negligible (~1e-7 at
-    # sharpness=500). To disable the floor, set R_lb very low (e.g. 0.5).
-    # Raising sharpness tightens the floor at the cost of sharper gradient
-    # transition around R_lb.
+    # Effective lower bound on gross nominal rate (1.0 = 0% ZLB), soft-floored in definitions().
     "R_lb": 1.0,
     "R_lb_sharpness": 500.0,
     # Taxes
@@ -86,12 +74,7 @@ CONSTANTS = {
     # Steady states
     "pi_ss": 1.006,
     "mu_z_ss": 1.0041,
-    # Taylor-rule targets. Derived, not chosen: the values that
-    # steady_state.consistent_targets returns for this calibration, so the
-    # steady state sits at pi_ss (a test holds the two together; the
-    # training hook re-derives them when a run changes the calibration).
-    # R_ss is a hair below the steady-state rate 1.011642 because the rule
-    # is passed through the lower-bound soft floor.
+    # Derived Taylor targets from steady_state.consistent_targets so SS sits at pi_ss.
     "R_ss": 1.0116024777734063,
     "y_ss": 3.0177148930958593,
     "g_ss": 0.616,
@@ -105,20 +88,13 @@ CONSTANTS = {
     "rho_g": 0.94,
     "sigma_g": 0.023,
     "sigma_mp": 0.0049,
-    # Disaster parameters
-    # p_disaster: per-period disaster probability. 0 = baseline CMR (no disasters).
-    # theta_disaster: capital destruction magnitude (fraction destroyed = 1 - exp(-theta)).
-    # Default 0 → acts as identity, no disaster code path activates.
+    # Disaster parameters: prob per quarter; capital multiplied by exp(-theta_disaster).
     "p_disaster": 0.0,
     "theta_disaster": 0.05,
 }
 
 STEADY_STATE = {
-    # Six-digit summary of the numerically solved steady state at CONSTANTS
-    # above (the unrounded fp64 solution has max |residual| < 2e-15; these
-    # rounded values give max |residual| ~ 1.7e-6). Policy entries serve as
-    # the initial guess of steady_state._solve_steady_state (with pi seeded
-    # from constants["pi_ss"]); state entries are for reference only.
+    # 6-digit reference SS at CONSTANTS; policy entries seed steady_state._solve_steady_state.
     "pi_lag": 1.006,
     "k_lag": 27.577678,
     "c_lag": 1.602481,
@@ -148,22 +124,8 @@ STEADY_STATE = {
 # omega_bar SS value (computed analytically from bank participation constraint)
 OMEGA_BAR_SS = 0.488466
 
-# Per-variable bounding.
-#
-# CRITICAL: pi upper bound is PINNED AT CALVO VALIDITY EDGE. With xi_p=0.6
-# and lambda_f=1.2, the Calvo price dispersion formula
-#   K_p_inner = (1 - xi_p * (pi_tilda/pi)^-5) / (1 - xi_p)
-# requires pi < ~1.1*pi_tilda for K_p_inner > 0 (i.e., for the equations
-# to admit a nonlinear solution). Widening pi upper is UNSAFE — network
-# will enter regions where eq2a/eq2b have no valid solution, triggering
-# gradient explosion through the soft_floor at 0.01.
-#
-# Policy:     lambda_z  i     pi    c     w_tilda  h     F_w   F_p   q     K_p   K_w
-# SS:         0.599     0.799 1.006 1.602 1.923    0.946 0.895 4.530 1.000 4.53  2.23
-# Bounding:   softplus  soft  sigm  soft  softplus soft  soft  soft  soft  soft  soft
-#
-# numpy float64, not jnp: a jnp array built here takes the precision in force
-# at import, so an fp64 run imported before x64 would bound at float32 values.
+# pi upper=1.1 is pinned at the Calvo validity edge (K_p_inner > 0 requires pi < ~1.1*pi_tilda).
+# NumPy float64 so bounds are not truncated to float32 before x64 is enabled.
 POLICY_LOWER = np.array([0.2, 0.4, 0.95, 0.3, 1.0, 0.6, 0.3, 2.0, 0.5, 1.0, 0.5])
 _inf = float("inf")
 POLICY_UPPER = np.array(

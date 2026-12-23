@@ -1,14 +1,8 @@
-"""Phase-0 policy network for the RSS three-country trade model.
+"""Checkpoint-parity policy network for the RSS (2019) three-country trade model.
 
-The architecture is kept separate from the economic model because its purpose
-is checkpoint parity: an eight-unit tanh ansatz is added to a bounded correction
-from a two-layer sigmoid MLP.  The final policy transform also enforces the
-world-bond clearing projection used by the reference solution of Ravikumar,
-Santacreu, and Sposi (2019).
-
-Checkpoint kernels use the dense-layer convention ``[in, out]`` while Equinox
-stores linear weights as ``[out, in]``.  ``load_tf_weight_dict`` is the single,
-explicit conversion boundary between the two layouts.
+8-unit tanh ansatz + bounded 2-layer sigmoid MLP correction, followed by world-bond
+clearing projection (``sum_i A_i L_i = 0``). ``load_tf_weight_dict`` transposes
+``[in, out]`` dense kernels to Equinox's ``[out, in]`` layout.
 """
 
 import math
@@ -30,9 +24,7 @@ EPS_CORR = 3.0
 K_MASK = 0.1
 A_MASK = 0.01
 
-# Canonical names written by the checkpoint exporter.  Keeping this map
-# explicit prevents a layer-order coincidence from silently loading a kernel
-# into the wrong part of the composite network.
+# Exporter layer name -> (attribute, index).
 TF_LAYER_NAME_MAP = {
     "base_nn/dense": ("base_layers", 0),
     "base_nn/dense_1": ("base_layers", 1),
@@ -89,17 +81,7 @@ def _labor_tuple(labor) -> tuple[float, ...]:
 
 
 class RSSMarketClearingNet(eqx.Module):
-    """Ansatz-plus-MLP policy with exact bond-market clearing.
-
-    The raw composite output is
-
-    ``ansatz(state) + 3 * tanh(base(state))``.
-
-    Country-level next-capital outputs receive ``0.1 * softplus``.  Raw bond
-    positions are projected onto ``sum_i A_i L_i = 0`` and scaled by ``0.01``.
-    Every other Phase-0 policy receives the reference softplus activation.
-    Reference hard policy clips live in the model accessor layer, not this net.
-    """
+    """``ansatz(s) + 3 * tanh(base(s))`` with ``0.01`` bond-clearing projection on ``A_i``, ``0.1 * softplus`` on ``K_i``, and ``softplus`` elsewhere."""
 
     base_layers: tuple[eqx.nn.Linear, ...]
     ansatz_layers: tuple[eqx.nn.Linear, ...]
@@ -111,9 +93,7 @@ class RSSMarketClearingNet(eqx.Module):
     eps_corr: float = eqx.field(static=True)
     k_mask: float = eqx.field(static=True)
     a_mask: float = eqx.field(static=True)
-    # Checkpoint parity uses raw state inputs; keep the normalization metadata
-    # fields so policy inspection (e.g. checkpoint_record.policy_fields) sees
-    # a uniform interface.
+    # Exposed as None for uniform checkpoint_record.policy_fields inspection.
     input_shift: Optional[tuple] = eqx.field(static=True)
     input_scale: Optional[tuple] = eqx.field(static=True)
 
@@ -229,8 +209,7 @@ def create_rss_market_clearing_net(
     key: Array,
     base_hidden_sizes: Sequence[int] = BASE_HIDDEN_SIZES,
 ) -> RSSMarketClearingNet:
-    """Build the Phase-0 RSS architecture (``BASE_HIDDEN_SIZES`` = the
-    reference checkpoint's widths; smaller widths only for smokes)."""
+    """Build ``RSSMarketClearingNet`` from ``model`` (``BASE_HIDDEN_SIZES`` matches the reference checkpoint)."""
     labor = model.constants.get("L")
     if labor is None:
         raise ValueError("rss_market_clearing_net requires model.constants['L']")
@@ -259,12 +238,7 @@ def load_tf_weight_dict(
     network: RSSMarketClearingNet,
     weights: Mapping[str, np.ndarray],
 ) -> RSSMarketClearingNet:
-    """Load a canonical dense-layer weight dictionary into ``network``.
-
-    Kernels are transposed from ``[in, out]`` to Equinox's ``[out, in]``.
-    Missing keys and shape mismatches fail loudly; unrelated metadata arrays
-    in an ``npz`` export are ignored.
-    """
+    """Load dense-layer weights into ``network``, transposing ``[in, out]`` kernels to ``[out, in]``."""
     source = _canonical_weight_dict(weights)
     missing = sorted(set(TF_WEIGHT_NAME_MAP) - set(source))
     if missing:

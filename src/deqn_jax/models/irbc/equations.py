@@ -1,39 +1,11 @@
-"""Equilibrium equations for 2-country IRBC.
+"""Equilibrium residuals for 2-country IRBC (raw MC-safe forms; Fischer & Burmeister 1997).
 
-Five residuals for the N=2 model:
+    euler_j = mu_j + beta * E[lam' * M_j' - (1 - delta) * mu_j'] - lam * (1 + d_adj/dk'_j)
+    M_j'    = 1 - delta + mpk_j' - d_adj/dk_j'  (evaluated at k'_j, k''_j)
+    arc     = sum_j (y_j + (1 - delta) k_j - k'_j - adj_cost_j - c_j)
+    fb_j    = mu_j + i_j - sqrt(mu_j^2 + i_j^2 + fb_eps),   i_j = k'_j - (1 - delta) k_j
 
-    euler_j     (2x)  intertemporal, one per country
-    arc         (1x)  intratemporal aggregate resource constraint
-    fb_j        (2x)  Fischer-Burmeister complementarity on (mu_j, i_j)
-
-Economic structure:
-
-- Each country produces y_j = A_tfp * exp(z_j) * k_j^zeta.
-- Gross investment: i_j = k_j_next - (1-delta) k_j (the irreversibility
-  constraint i_j >= 0 is on this plain object; its k'/k derivatives match
-  the Euler's mu coefficients). The adjustment cost
-  adj_cost_j = (kappa/2) * (k_j_next/k_j - 1)^2 * k_j (zero at SS) enters
-  the aggregate resource constraint separately, NOT inside i_j.
-- Consumption is NOT a policy output. It's pinned by the Pareto-
-  weighted FOC c_j = (lambda / tau_j)^(-1/gamma_j): marginal utility
-  equalization under complete markets.
-- lambda is the shared aggregate-resource shadow price; mu_j is the
-  KKT multiplier on the irreversibility constraint i_j >= 0.
-
-Residual forms (all raw; no LHS/RHS ratios, so MC-safe):
-
-    euler_j = mu_j + beta * E[lambda' * M_j' - (1 - delta) * mu_j']
-              - lambda * (1 + d_adj_cost_dk_next_j)
-    M_j'    = 1 - delta + mpk_j' - d_adj_cost_dk_j'   (at k_j', k_j'')
-    arc     = sum_j (y_j + (1-delta) k_j - k_j_next - adj_cost_j - c_j)
-    fb_j    = mu_j + i_j - sqrt(mu_j^2 + i_j^2 + fb_eps)
-
-At equilibrium:
-- euler_j = 0 (capital FOC for country j; expectation taken by the
-  framework via MC or quadrature over shocks).
-- arc = 0 (market clearing).
-- fb_j = 0 (complementary slackness on irreversibility). See
-  Fischer & Burmeister (1997): fb(a,b)=0 iff a>=0, b>=0, ab=0.
+Consumption is pinned by complete-markets risk sharing ``c_j = (lam / tau_j)^(-1/gamma_j)``.
 """
 
 from typing import Dict
@@ -100,13 +72,7 @@ def definitions(state: Array, policy: Array, constants: Dict) -> Dict[str, Array
         zeta * A_tfp * Z[j] * jnp.power(ks[j], zeta - 1.0) for j in range(N_COUNTRIES)
     ]
     adj_cost = [_adj_cost(ks[j], ks_next[j], kappa) for j in range(N_COUNTRIES)]
-    # Gross investment EXCLUDES the adjustment cost. The irreversibility
-    # constraint (FB slack) is on this plain i, whose derivatives w.r.t.
-    # k' and k are exactly the mu coefficients the capital Euler carries
-    # (mu*1 and (1-delta)*mu'). An earlier version folded adj_cost into i,
-    # which made the Euler and the FB complementarity describe two slightly
-    # different KKT systems -- inconsistent precisely where the constraint
-    # binds. The adjustment cost enters the resource constraint separately.
+    # Plain gross investment (excludes adj_cost) so d(i)/dk' = 1 and d(i)/dk = -(1-delta) match Euler mu terms.
     i = [ks_next[j] - (1.0 - delta) * ks[j] for j in range(N_COUNTRIES)]
 
     defs = {"lam": lam}
@@ -128,12 +94,7 @@ def equations(
     next_policy: Array,
     constants: Dict,
 ) -> Dict[str, Array]:
-    """Five equilibrium residuals.
-
-    Uses definitions() at both t and t+1 to get per-country derived
-    quantities. The framework's loss module averages per-shock residuals
-    into the expectation, so the raw form here is MC-safe.
-    """
+    """Compute ``euler_0, euler_1, arc, fb_0, fb_1``."""
     beta = constants["beta"]
     delta = constants["delta"]
     kappa = constants["kappa"]
@@ -154,22 +115,13 @@ def equations(
     mus_next = [p_next.mu_0, p_next.mu_1]
     mpk_next = [defs_next[f"mpk_{j}"] for j in range(N_COUNTRIES)]
 
-    # Reconstruct k_{t+2} via a zero-shock step so the Euler's future-period
-    # adjustment-cost derivative can be evaluated at (k_{t+1}, k_{t+2}).
-    # We use step_fn(next_state, next_policy, zero_shock) for this, mirroring
-    # the pattern in training/autodiff.euler_from_period_return.
+    # Reconstruct k_{t+2} via zero-shock step for next-period d(adj_cost)/dk_{t+1}.
     zero_shock = jnp.zeros((state.shape[0], N_SHOCKS))
     next_next_state = irbc_step(next_state, next_policy, zero_shock, constants)
     ks_nextnext = [next_next_state[:, 0], next_next_state[:, 1]]
 
     out: Dict[str, Array] = {}
 
-    # Capital Euler, per country. Gross return to capital (Simon's "MPK") is
-    #     M_j' = (1 - delta) + mpk_j' - dGamma/dk_{t+1} at (k_{t+1}, k_{t+2})
-    # so that the FOC reads
-    #     mu_j + beta * E[lambda' * M_j' - (1 - delta) * mu_j']
-    #       = lambda * (1 + dGamma/dk_{t+1} at (k_t, k_{t+1}))
-    # Residual = LHS - RHS.
     for j in range(N_COUNTRIES):
         d_adj_today = _d_adj_cost_dk_next(ks[j], ks_next[j], kappa)
         d_adj_next = _d_adj_cost_dk(ks_next[j], ks_nextnext[j], kappa)
@@ -189,10 +141,6 @@ def equations(
         )
     out["arc"] = arc
 
-    # Fischer-Burmeister complementarity: fb(a,b) = a + b - sqrt(a^2 + b^2 + eps).
-    # With eps = 0, fb(mu_j, i_j) = 0 iff mu_j >= 0, i_j >= 0, mu_j * i_j = 0.
-    # The eps keeps the sqrt smooth at (0,0) and moves the zero to
-    # mu_j * i_j = eps / 2, a negligible relaxation at eps = 1e-8.
     for j in range(N_COUNTRIES):
         i_j = defs[f"i_{j}"]
         out[f"fb_{j}"] = mus[j] + i_j - jnp.sqrt(mus[j] * mus[j] + i_j * i_j + fb_eps)

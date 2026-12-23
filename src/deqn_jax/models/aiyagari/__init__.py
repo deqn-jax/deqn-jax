@@ -1,24 +1,7 @@
-"""Aiyagari (1994) incomplete-markets savings model.
+"""Unregistered partial-equilibrium Aiyagari (1994) savings model (state ``(k, a)``, policy ``c_share``, ``k >= 0``).
 
-INTERNAL / NOT PUBLICLY REGISTERED as of v0.1.0. This module exists in
-source but is intentionally not exposed through the public model
-registry (``deqn_jax.models.load_model``). It has no test coverage yet
-and should not be relied upon for release-quality results.
-
-Partial-equilibrium individual problem:
-- State: (k, a) = (individual capital, log idiosyncratic productivity)
-- Policy: c_share (consumption share of cash-on-hand)
-- One Euler equation with borrowing constraint
-- Prices fixed at representative-agent steady-state levels
-
-Testbed for DEQN on a model with:
-- Borrowing constraint (k >= 0)
-- Idiosyncratic risk (precautionary savings motive)
-- Nonlinear optimal policy (savings rate depends on wealth)
-
-To promote to a public model: add a ``DESCRIPTION`` to ``variables.py``
-(the registry reads it), add the model name to the ``_BUILTIN_MODELS`` tuple in
-``deqn_jax/models/__init__.py``, and add smoke tests under ``tests/``.
+To register: add ``DESCRIPTION`` in ``variables.py``, add ``"aiyagari"`` to
+``_BUILTIN_MODELS`` in ``deqn_jax/models/__init__.py``, and add tests.
 """
 
 from deqn_jax.models.aiyagari.dynamics import step

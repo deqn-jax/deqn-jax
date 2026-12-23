@@ -1,14 +1,4 @@
-"""Shared eval-rollout loop and memoryless-policy guard.
-
-Every evaluation-side simulation (Euler residuals, simulated moments,
-stability, the deterministic IRF path) is the same loop: draw a shock, step,
-record, clip, repeat. The loop lives here once; callers supply the per-step
-function (still JIT-compiled on their side) and a ``record`` callback.
-
-Shock dispatch, discrete-chain detection and disaster branches come directly
-from ``deqn_jax.training.shocks`` so the evaluator samples from the same
-primitives the trainer does.
-"""
+"""Shared evaluation rollout loop (using ``training.shocks``) and memoryless-policy guard."""
 
 from typing import Any, Callable, Optional, Tuple
 
@@ -23,21 +13,12 @@ from deqn_jax.training.shocks import (
     maybe_draw_disaster,
 )
 
-# ``step_fn(state, shock, d_disaster) -> outputs``; ``outputs[0]`` must be the
-# next state, the rest is whatever the caller wants to record.
 StepFn = Callable[[Any, Any, Optional[Any]], Tuple]
-# ``record(t, outputs) -> bool``; return truthy to stop the rollout early.
 RecordFn = Callable[[int, Tuple], Any]
 
 
 def reject_sequence_policy(policy_net: Any, caller: str) -> None:
-    """Refuse sequence networks on memoryless evaluation paths.
-
-    Sequence policies (LSTM, Transformer — identified by a ``history_len``
-    attribute) treat a 2D ``[T, n_states]`` input as a single unbatched history
-    window rather than a batch of memoryless states, so passing ``[1, n_states]``
-    silently scores a 1-step window instead of the trained sequence policy.
-    """
+    """Raise ``NotImplementedError`` if ``policy_net`` is a sequence policy (has ``history_len``)."""
     if hasattr(policy_net, "history_len"):
         raise NotImplementedError(
             f"{caller} evaluates a memoryless policy on [1, n_states] states and "
@@ -72,33 +53,13 @@ def eval_rollout(
     record: RecordFn,
     after_step: Optional[Callable[[int, Any], None]] = None,
 ):
-    """Run a stochastic single-path rollout, recording each period.
+    """Run a stochastic ``[1, n_states]`` rollout for ``n_periods`` and return the final state.
 
-    Args:
-        model: ModelSpec (used for ``n_shocks``, the discrete chain, the
-            disaster draw, and ``clip_state_fn``).
-        state: ``[1, n_states]`` start state.
-        key: PRNG key. Split per period — ``split(key, 3)`` when the model
-            has disaster risk (key, shock, disaster), ``split(key)``
-            otherwise. This order is the historical one and is what makes
-            reported numbers reproducible across releases.
-        n_periods: number of steps.
-        step_fn: ``(state, shock, d_disaster) -> outputs`` with
-            ``outputs[0]`` the next state. Callers pass their own JIT'd
-            step; ``d_disaster`` is ``None`` when the model has no disaster
-            branch (``p_disaster <= 0``), and a per-step Bernoulli(p_disaster)
-            indicator array otherwise.
-        record: ``(t, outputs) -> bool``; called after the step, before
-            the clip. Return truthy to stop (the rollout then leaves
-            ``state`` at the *pre*-step value, as the hand-rolled loops did).
-        after_step: optional ``(t, state)`` hook called after the clip.
-
-    Returns:
-        The final state.
-
-    Raises:
-        NotImplementedError: for a model that is both a discrete chain and
-            disaster-capable.
+    Splits ``key`` per step as ``(key, shock, disaster)`` when ``p_disaster > 0``
+    and ``(key, shock)`` otherwise. ``step_fn(state, shock, d_disaster)`` returns
+    ``(next_state, ...)`` with ``d_disaster=None`` when ``p_disaster <= 0``.
+    ``record(t, outputs)`` runs before ``clip_state_fn``; returning truthy stops
+    with the pre-step state.
     """
     has_disaster = len(disaster_branches(model)) > 1
     if has_disaster and has_discrete_chain(model):

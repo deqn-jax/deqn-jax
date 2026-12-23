@@ -1,23 +1,6 @@
-"""Autodiff-synthesized equations for Brock-Mirman with endogenous labor.
+"""Autodiff-synthesized FOCs for ``bm_labor`` from ``Pi = u(C_t) - psi*L^(1+theta)/(1+theta)``.
 
-Two FOCs, both drop out of differentiating a single scalar Pi:
-
-    Pi(K_t, K_{t+1}, z_t, policy_t) = u(C_t) - psi * L_t^(1+theta) / (1+theta)
-
-where C_t is implied by the budget constraint
-``C_t = Y(K_t, L_t, z_t) - (K_{t+1} - (1 - delta) K_t)``, Y is Cobb-
-Douglas in (K, L), and policy_t = (sav_rate, L). Only L enters Pi's
-intratemporal argument list -- sav_rate is absorbed into K_{t+1} via
-the law of motion, exactly as in the no-labor autodiff variant.
-
-The helper produces:
-- ``euler`` = capital Euler ``-(dPi/dK_{t+1} + beta * dPi/dK at t+1)``.
-- ``labor_foc`` = intratemporal labor FOC ``-dPi/d(policy[1])``, evaluated
-  pointwise (no expectation); the sign matches the hand-derived
-  ``psi * L^theta - w * u'(c)`` of ``bm_labor``.
-
-Parity against the hand-derived ``bm_labor`` is verified in
-``tests/test_autodiff_equations.py``.
+Produces ``euler = -(dPi/dK' + beta * dPi/dK_next)`` and ``labor_foc = -dPi/dL``.
 """
 
 from typing import Dict
@@ -39,13 +22,7 @@ def period_return(
     policy: Array,
     constants: Dict,
 ) -> Array:
-    """Pi(K, K_next, z, policy) = u(C(K, K_next, L, z)) - psi L^(1+theta)/(1+theta).
-
-    ``u`` is CRRA with exponent ``gamma`` (``ln C`` at the default gamma = 1).
-
-    Budget: C = Z * L^(1-alpha) * K^alpha - (K_next - (1-delta) K).
-    Savings rate is absorbed into K_next; only L enters Pi explicitly.
-    """
+    """``u(Z L^(1-alpha) K^alpha - (K_next - (1-delta) K)) - psi L^(1+theta)/(1+theta)``."""
     alpha = constants["alpha"]
     delta = constants["delta"]
     gamma = constants["gamma"]

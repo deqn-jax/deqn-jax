@@ -1,17 +1,4 @@
-"""Euler residual for the deterministic Brock-Mirman model.
-
-We use the dimensionless relative Euler error from the reference:
-
-    rel_ee = 1 - (C_{t+1} / C_t)^gamma / (beta * (R_{t+1} + 1 - delta))
-
-At equilibrium the Euler FOC is (C_{t+1}/C_t)^gamma = beta (R' + 1 - delta),
-so rel_ee = 0. Using this form (rather than raw u'(c) units) keeps the
-loss magnitude consistent across the sampling range -- the MSE then
-weights states near the edges of the domain similarly to states near
-the steady state, which is what we want for a pointwise solve.
-
-For gamma = 1 the consumption-growth factor is just C_{t+1}/C_t.
-"""
+"""Dimensionless relative Euler error for deterministic Brock-Mirman: ``1 - (C'/C)^gamma / (beta * (R' + 1 - delta))``."""
 
 from typing import Dict
 

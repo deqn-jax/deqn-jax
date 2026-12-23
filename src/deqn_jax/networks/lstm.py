@@ -1,11 +1,4 @@
-"""Multi-layer LSTM policy network using Equinox.
-
-Takes a history window of states [B, H, D] and outputs policy [B, P]
-for the current (last) timestep. Supports:
-- Multi-layer stacked LSTM with configurable depth
-- Input normalization (frozen via stop_gradient)
-- Mixed softplus/sigmoid output bounding (via common._apply_bounds)
-"""
+"""Stacked LSTM policy network mapping state histories ``[B, H, D]`` to ``[B, P]``."""
 
 from typing import Optional, Sequence
 
@@ -23,19 +16,10 @@ from deqn_jax.networks.common import (
 
 
 class LSTMPolicy(eqx.Module):
-    """Multi-layer LSTM for history-dependent policy approximation.
-
-    Input: [batch, history_len, n_states] or [history_len, n_states]
-    Output: [batch, n_policies] or [n_policies]
-
-    Architecture:
-        input [D] -> normalize -> Linear -> tanh -> hidden_sizes[0]
-        -> LSTMCell layer 1 -> ... -> LSTMCell layer L
-        -> final hidden state -> Linear -> n_policies -> bounds
-    """
+    """Stacked LSTM policy: normalize -> Linear+tanh -> L LSTMCells -> Linear -> bounds."""
 
     input_proj: eqx.nn.Linear
-    cells: list  # list of eqx.nn.LSTMCell
+    cells: list
     output_proj: eqx.nn.Linear
     hidden_size: int = eqx.field(static=True)
     n_layers: int = eqx.field(static=True)
@@ -74,41 +58,27 @@ class LSTMPolicy(eqx.Module):
         self.hidden_size = hidden_sizes[0]
         self.n_layers = len(hidden_sizes)
 
-        # Split keys: input_proj, each LSTM cell, output_proj
         keys = jax.random.split(key, self.n_layers + 2)
-
-        # Input projection: n_states -> hidden_size
         self.input_proj = eqx.nn.Linear(in_features, hidden_sizes[0], key=keys[0])  # pyright: ignore[reportAssignmentType]  # ty: ignore[invalid-assignment]
 
-        # Stacked LSTM cells
         self.cells = []
         for i in range(self.n_layers):
-            cell_in = hidden_sizes[i]  # first cell takes from input_proj
+            cell_in = hidden_sizes[i]
             cell_hidden = hidden_sizes[i]
             if i > 0:
                 cell_in = hidden_sizes[i - 1]
-            # LSTMCell(input_size, hidden_size)
-            # For layer 0: input is hidden_sizes[0] (from input_proj)
-            # For layer i>0: input is hidden_sizes[i-1] (from previous layer's h)
             self.cells.append(eqx.nn.LSTMCell(cell_in, cell_hidden, key=keys[i + 1]))
 
-        # Output projection: last hidden_size -> n_policies
         self.output_proj = eqx.nn.Linear(hidden_sizes[-1], out_features, key=keys[-1])  # pyright: ignore[reportAssignmentType]  # ty: ignore[invalid-assignment]
 
     def _forward_single(self, x: Array) -> Array:
-        """Forward pass for single sequence [history_len, n_states]."""
-
-        # Normalize each timestep's input
         def norm_step(x_t):
             return _normalize_input(x_t, self.input_shift, self.input_scale)
 
-        x = jax.vmap(norm_step)(x)  # [H, D]
-
-        # Project input: [H, D] -> [H, hidden_size]
+        x = jax.vmap(norm_step)(x)
         x = jax.vmap(lambda x_t: jax.nn.tanh(self.input_proj(x_t)))(x)
 
-        # Scan through each layer sequentially
-        layer_input = x  # [H, hidden_sizes[0]]
+        layer_input = x
         for layer_idx in range(self.n_layers):
             cell = self.cells[layer_idx]
             h_size = cell.hidden_size
@@ -120,23 +90,13 @@ class LSTMPolicy(eqx.Module):
                 return (h, c), h
 
             (final_h, _), all_h = jax.lax.scan(scan_fn, init_state, layer_input)
+            layer_input = all_h
 
-            # Next layer takes this layer's hidden states as input
-            layer_input = all_h  # [H, hidden_sizes[layer_idx]]
-
-        # Use final hidden state from last layer
         raw = self.output_proj(final_h)
         return _apply_bounds(raw, self.output_lower, self.output_upper, self._has_upper)
 
     def __call__(self, x: Array) -> Array:
-        """Forward pass.
-
-        Args:
-            x: [batch, history_len, n_states] or [history_len, n_states]
-
-        Returns:
-            [batch, n_policies] or [n_policies]
-        """
+        """Evaluate on ``[batch, history_len, n_states]`` or ``[history_len, n_states]``."""
         if x.ndim == 2:
             return self._forward_single(x)
         else:
@@ -155,22 +115,7 @@ def create_lstm(
     *,
     key: Array,
 ) -> LSTMPolicy:
-    """Factory function to create multi-layer LSTM policy network.
-
-    Args:
-        n_states: Number of state variables
-        n_policies: Number of policy variables
-        hidden_sizes: Tuple of hidden sizes (one per LSTM layer)
-        history_len: Length of history window
-        policy_lower: Lower bounds for outputs
-        policy_upper: Upper bounds for outputs
-        input_shift: Input normalization shift
-        input_scale: Input normalization scale
-        key: PRNG key
-
-    Returns:
-        Initialized LSTMPolicy
-    """
+    """Build an ``LSTMPolicy`` with one LSTM cell per entry of ``hidden_sizes``."""
     return LSTMPolicy(
         in_features=n_states,
         out_features=n_policies,

@@ -1,19 +1,9 @@
-"""A model kept in its own folder, outside the package.
+"""External model-folder loader and run-directory manager.
 
-    <folder>/
-        model.md      the model in words and equations (optional, shown in the report)
-        model.py      defines ``MODEL``, a ``ModelSpec``
-        train.yaml    training settings (``TrainConfig`` fields; ``model`` is filled in)
-        exact.py      optional: ``exact_policy(state, constants)``, a known solution
-        runs/01/, runs/02/, ...   one per ``deqn-jax train <folder>``, each with a frozen
-                      copy of the files above, ``history.csv``, ``checkpoints/``
-                      (checkpoints, sidecars, and ``config.yaml``), and after
-                      ``deqn-jax verify`` ``check.json``, ``figures/``, and ``report.html``
-
-``model.py`` may set ``SHOCK_NODES_PER_DIM`` when its shocks take a few discrete
-values (e.g. 2 for a shock that is +-1 with equal probability); the solution
-check then integrates over exactly those values. The simulation still draws
-normal shocks, so such a model's ``step_fn`` reads ``jnp.sign(shock)``.
+Layout: ``model.py`` (defines ``MODEL``), ``train.yaml``, optional ``model.md``
+and ``exact.py`` (``exact_policy(state, constants)``), plus ``runs/NN/`` with
+frozen copies, ``history.csv``, ``checkpoints/``, and verify outputs. Optional
+``SHOCK_NODES_PER_DIM`` in ``model.py`` configures quadrature nodes for ``verify``.
 """
 
 from __future__ import annotations

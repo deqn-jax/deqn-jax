@@ -22,10 +22,6 @@ from deqn_jax.evaluate.dynare import (
 )
 from deqn_jax.training.checkpointing import load_policy_from_checkpoint
 
-# ---------------------------------------------------------------------------
-# CLI entry point
-# ---------------------------------------------------------------------------
-
 
 def run_evaluate_cli(args):
     """CLI handler for 'deqn-jax evaluate'; exits 1 if the simulation produces NaN."""
@@ -49,13 +45,9 @@ def run_evaluate_cli(args):
     label = args.label or Path(args.checkpoint).parent.name
     expectation_kwargs = {
         "expectation_type": cfg.get("expectation_type", "mc"),
-        # None -> the evaluator's own default (16 nodes for one shock; otherwise
-        # 3 for two-stage models and 5 for conditional expectations), also for
-        # MC-trained checkpoints.
         "n_quadrature_points": cfg.get("n_quadrature_points"),
     }
 
-    # 1. Stability check
     print("\n[1/4] Stability check...")
     stab = stability_check(policy_net, model, n_periods=args.periods, seed=args.seed)
     print(f"  NaN-free:          {'YES' if stab['nan_free'] else 'NO'}")
@@ -67,9 +59,6 @@ def run_evaluate_cli(args):
         print("\n  FATAL: Simulation produced NaN. Cannot continue evaluation.")
         sys.exit(1)
 
-    # 2. Euler equation errors, graded on E[residual | state] where the model
-    # supports it (single draws overstate the error by the forecast noise);
-    # the table names the measure it used.
     print(f"\n[2/4] Euler equation errors ({args.periods} periods)...")
     ee_result = euler_equation_errors(
         policy_net,
@@ -81,7 +70,6 @@ def run_evaluate_cli(args):
     )
     print_euler_errors(ee_result, label=label)
 
-    # 3. Market clearing
     print("[3/4] Market clearing...")
     mc = market_clearing_errors(
         policy_net,
@@ -97,7 +85,6 @@ def run_evaluate_cli(args):
         )
         print(f"    Max  |error|:  {mc['max_abs']:.2e} (log10: {mc['max_log10']:.2f})")
 
-    # 4. Simulated moments
     n_steps = 5 if getattr(args, "dynare_dir", None) else 4
     print(f"\n[4/{n_steps}] Simulated moments...")
     moments = simulated_moments(
@@ -105,7 +92,6 @@ def run_evaluate_cli(args):
     )
     print_moments(moments, label=label, n_periods=args.periods)
 
-    # 5. Dynare comparison (optional)
     if getattr(args, "dynare_dir", None):
         print(f"\n[5/{n_steps}] Dynare comparison...")
         moments_diff = compare_to_dynare_moments(

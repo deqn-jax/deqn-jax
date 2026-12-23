@@ -10,10 +10,6 @@ from deqn_jax.evaluate.diagnostics import (
     simulated_moments,
 )
 
-# ---------------------------------------------------------------------------
-# Comparison to Dynare reference (perturbation solution)
-# ---------------------------------------------------------------------------
-
 
 def compare_to_dynare_moments(
     policy_net: eqx.Module,
@@ -22,15 +18,7 @@ def compare_to_dynare_moments(
     n_periods: int = 10_000,
     seed: int = 123,
 ) -> Dict[str, Any]:
-    """Diff the network's ergodic policy moments against Dynare's.
-
-    Loads ``dynare_moments.csv`` and runs a long simulation under the
-    network. For each DEQN policy whose name (after aliasing) appears in
-    the Dynare output, reports both means and stds and their relative
-    differences. The headline number is ``median_abs_std_diff_pct`` —
-    "are policies moving the right amount" is the cleanest single check
-    for non-degeneracy near the ergodic distribution.
-    """
+    """Compare simulated policy means and stds against ``dynare_moments.csv``."""
     from deqn_jax.evaluate.dynare_io import deqn_policy_to_dynare, load_dynare_moments
 
     dyn_moments = load_dynare_moments(dynare_dir)
@@ -46,8 +34,6 @@ def compare_to_dynare_moments(
             continue
         d = dyn_moments[dvar]
         n = net_moments[pname]
-        # Relative diff in pct, guarded against division by zero (use abs of
-        # the dynare value as the scale; if it's tiny, fall back to absolute).
         d_mean = float(d["mean"])
         d_std = float(d["std"])
         n_mean = float(n["mean"])
@@ -92,43 +78,16 @@ def compare_to_dynare_ghx(
     n_perturbs: int = 4,
     seed: int = 0,
 ) -> Dict[str, Any]:
-    """Diff the network's policy Jacobian at SS against Dynare's perturbation.
+    """Compare ``jacrev(policy_net)`` near SS against Dynare's ``ghx``/``ghu`` Jacobian.
 
-    Computes ``J_net`` by averaging ``jacrev(policy_net)`` at small
-    perturbations of SS, then loads Dynare's perturbation matrix via
-    ``dynare_io.load_dynare_jacobian``. Outputs Frobenius-norm difference
-    plus per-policy row L2 and max-abs deviation. Sharp local-correctness
-    test: if the policy gradient at SS doesn't match the linearization,
-    the network's behaviour for small shocks is also off — even if
-    ergodic means agree by coincidence.
-
-    Why perturb instead of evaluating at exact SS:
-        Policies that bound outputs via sigmoid / softplus / soft-floor
-        regularizers can sit *exactly* at a saturating boundary at SS
-        for some entries. The forward is finite there but the gradient
-        can hit a derivative discontinuity (e.g. soft_floor's softplus
-        having near-zero derivative just below the floor). For a
-        well-posed network the behaviour is continuous off-SS, so
-        averaging jacrev at ``SS + ε·N(0, I)`` over a few seeds gives
-        a numerically clean estimate of the local linearization without
-        moving meaningfully off the steady state. ``perturb_sigma=1e-3``
-        is small enough that nonlinearity is negligible (linear policy
-        recovers exactly within float roundoff in tests).
-
-    Args:
-        perturb_sigma: Std of the Gaussian perturbation around SS. Set
-            to 0 to evaluate at exact SS (legacy behaviour).
-        n_perturbs: Number of perturbed evaluations to average. Ignored
-            when ``perturb_sigma == 0``.
-        seed: PRNG seed for the perturbations (deterministic for
-            reproducibility across eval runs).
+    Averages ``n_perturbs`` Gaussian perturbations of width ``perturb_sigma``
+    around SS to avoid exact-boundary kinks; set ``perturb_sigma=0`` for exact SS.
     """
     from deqn_jax.evaluate.dynare_io import load_dynare_jacobian
 
     assert model.steady_state_fn is not None
     ss_state, _ = model.steady_state_fn(model.constants)
 
-    # Wrap the policy so jacrev sees a 1D-state → 1D-policy function.
     def _policy_at_state(s):
         out = policy_net(s)  # pyright: ignore[reportCallIssue]  # ty: ignore[call-non-callable]
         if out.ndim == 2:
@@ -150,10 +109,6 @@ def compare_to_dynare_ghx(
         J_net = jax.jacrev(_policy_at_state)(ss_state)
     J_dyn = load_dynare_jacobian(model, dynare_dir)
 
-    # Soft-floor / sigmoid-bound code paths in the policy can produce NaN
-    # or Inf gradients at exact-SS inputs (zero argument to log, derivative
-    # of softplus at large negative input, etc). Detect this so the report
-    # can flag it rather than silently propagating NaN to the diff norms.
     n_bad = int(jnp.sum(~jnp.isfinite(J_net)))
     has_nan = n_bad > 0
 
@@ -187,27 +142,16 @@ def compare_to_dynare_irfs(
     horizon: int = 40,
     use_girf: bool = False,
 ) -> Dict[str, Any]:
-    """Diff network IRFs against Dynare's per-shock IRFs.
-
-    For each shock with a matching ``irf_e_<shock>.csv`` in ``dynare_dir``,
-    runs our ``run_irf`` (or ``run_girf`` if ``use_girf=True``) and computes
-    per-variable max-abs and L2 deviation over the horizon. Variables that
-    appear in both Dynare's CSV and our IRF output (= states ∪ policies ∪
-    definitions) are compared; the rest are skipped.
-    """
+    """Compare ``run_irf`` / ``run_girf`` against ``irf_e_<shock>.csv`` over overlapping variables."""
     from deqn_jax.evaluate.dynare_io import deqn_policy_to_dynare, load_dynare_irf
     from deqn_jax.evaluate.irf import run_girf, run_irf
 
     if not model.shock_names:
         return {"per_shock": {}, "shocks_skipped": []}
 
-    # Reverse alias: Dynare var name → DEQN name (so we can look up our IRF
-    # output dict by Dynare's column header).
     dynare_to_deqn: Dict[str, str] = {}
     for pname in model.policy_names:
         dynare_to_deqn[deqn_policy_to_dynare(pname)] = pname
-    # States, definitions, equations all keep their DEQN names in run_irf
-    # output, so identity is fine for non-policy variables.
 
     per_shock: Dict[str, Dict] = {}
     shocks_skipped: List[str] = []
@@ -236,8 +180,6 @@ def compare_to_dynare_irfs(
             d_arr = jnp.asarray(dyn_series[:H])
             n_arr = jnp.asarray(net_series[:H])
             diff = n_arr - d_arr
-            # Network IRFs can NaN out for unstable policies; scrub for the
-            # diff norms but report the nonfinite count so the user knows.
             n_bad = int(jnp.sum(~jnp.isfinite(diff)))
             diff_finite = jnp.where(jnp.isfinite(diff), diff, 0.0)
             n_finite = jnp.where(jnp.isfinite(n_arr), n_arr, 0.0)
@@ -272,7 +214,6 @@ def print_dynare_comparison(
     print(f"Dynare comparison{' — ' + label if label else ''}")
     print(f"{'=' * 76}")
 
-    # Moments
     n_compared = moments_diff.get("n_compared", 0)
     print(f"\n[moments]  {n_compared} overlapping policies")
     if n_compared:
@@ -292,7 +233,6 @@ def print_dynare_comparison(
                 f"{row['std_diff_pct']:>+8.2f}"
             )
 
-    # ghx
     fro_rel = ghx_diff["frobenius_relative"]
     fro = ghx_diff["frobenius"]
     n_bad = ghx_diff.get("j_net_nonfinite_entries", 0)
@@ -317,7 +257,6 @@ def print_dynare_comparison(
             f"{pp['dynare_row_l2']:>10.4f}  {pp.get('row_nonfinite', 0):>9d}"
         )
 
-    # IRFs
     per_shock = irf_diff.get("per_shock", {})
     skipped = irf_diff.get("shocks_skipped", [])
     print(f"\n[IRFs]  {len(per_shock)} shocks compared, {len(skipped)} skipped")

@@ -1,18 +1,4 @@
-"""Training-time diagnostic hooks for deterministic Brock-Mirman.
-
-Provides ``make_cycle_hook(figures_dir)`` — a factory that returns a
-function matching ``ModelSpec.cycle_hook``'s signature. The returned
-hook plots the trained savings-rate policy against the analytic
-s* = alpha * beta and writes the result to
-``{figures_dir}/policy_ep{episode:05d}.png`` every time the trainer fires
-it (controlled by ``config.log_every``).
-
-Pattern: the model owns "what diagnostics are useful for this economic
-problem"; rendering primitives live in ``deqn_jax.plots`` (pure
-functions, data in / Figure out); the trainer just invokes the hook at
-the right moment. This matches the DEQN-MAO upstream per-model
-``Hooks.py`` idiom.
-"""
+"""Cycle hook plotting ``sav_rate(K)`` against analytic ``alpha * beta`` every ``log_every`` cycles."""
 
 from __future__ import annotations
 
@@ -30,17 +16,7 @@ def make_cycle_hook(
     figures_dir: Optional[str] = "figures/bm_deterministic",
     n_grid: int = 200,
 ) -> Callable:
-    """Build a cycle hook closed over its output directory.
-
-    Args:
-        figures_dir: where to save plots. Created on first call. If
-            ``None``, the hook is a no-op (useful for silent runs).
-        n_grid: number of K values on which to evaluate the policy for
-            the diagnostic plot.
-
-    Returns:
-        ``hook(state, model, episode) -> None``.
-    """
+    """Return ``hook(state, model, episode) -> None`` writing policy plots to ``figures_dir`` (no-op if ``None``)."""
     if figures_dir is None:
 
         def _noop(state, model, episode):

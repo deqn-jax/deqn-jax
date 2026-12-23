@@ -1,27 +1,8 @@
-"""Variables and calibration for the RSS three-country trade DSGE (Epstein–Zin).
+"""Variables, calibration, and ``Layout`` for the RSS (2019) trade DSGE (Epstein–Zin, Eaton–Kortum).
 
-Ravikumar, Santacreu & Sposi (2019), *Understanding the aggregate effects of
-trade policy uncertainty*-style dynamic Eaton–Kortum economy with capital: three
-countries, three sectors per country (consumption C, intermediate M, investment
-X), trade in the intermediate good only, one world bond, tariff level and
-tariff-volatility shocks, and Epstein–Zin households. Equation numbers cited
-in ``equations.py`` refer to the maintainer's model writeup (kept in the
-private notes repo).
-
-Phase-0 **faithful replica layout** (``rss_trade_ez_ref``): the state carries,
-besides the economic states, the reference solution's training scaffolding
-columns — the homotopy weights ``homo``/``homo_1`` (calibration and trade-cost
-continuation), the transversality gate ``A_min``, the bond mask ``a_mask`` and
-the EZ discount accumulators ``U_store_i`` — because the reference checkpoint's
-policy is a function of all 31 columns. The sampler starts them at their
-converged values (``homo = homo_1 = A_min = U_store = 1``, ``a_mask = 0``).
-``homo``, ``homo_1``, ``A_min`` and ``a_mask`` are never advanced by the
-dynamics; ``U_store_i`` advances from the ``U_store`` policy. The planned
-Phase-1 variant drops them.
-
-Names are the reference's without its ``_x``/``_y`` suffixes; the parity map
-(private repo) matches by name. Every function in this package indexes by
-``n = len(constants["L"])`` so a 2-country constants dict runs end to end.
+3 countries, 3 sectors (C, M, X; trade in M only), 1 world bond, tariff level
+and volatility shocks, plus converged scaffolding states (``homo``, ``homo_1``,
+``A_min``, ``a_mask``, ``U_store_i``) for checkpoint parity. Indexed by ``n = len(L)``.
 """
 
 from __future__ import annotations
@@ -33,9 +14,7 @@ from scipy.special import gamma as _gamma_fn
 
 N_COUNTRIES = 3
 
-# --------------------------------------------------------------------------
-# Calibration (RSS 2019, three countries). Country order 1, 2, 3.
-# --------------------------------------------------------------------------
+# RSS (2019) 3-country calibration (order 1, 2, 3).
 _L = (1.484633941650391e-01, 7.983677978515625e-01, 2.237836154457182e00)
 _NU_C = (0.620416139427803, 0.502346836928490, 0.575983255667071)
 _NU_M = (0.372052751869639, 0.269693771251962, 0.346613943540632)
@@ -134,10 +113,6 @@ def build_constants(
 
 
 CONSTANTS = build_constants()
-
-# --------------------------------------------------------------------------
-# State / policy layout (reference order)
-# --------------------------------------------------------------------------
 
 
 def state_names(n: int) -> Tuple[str, ...]:

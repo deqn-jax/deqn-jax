@@ -1,17 +1,4 @@
-"""56-generation life-cycle OLG with borrowing constraints (annual frequency).
-
-The dimensionality-scale companion of ``olg_lifecycle``: same economics, same
-two-stage Fischer-Burmeister loss, H = 56 cohorts -> 57-dim state, 55-dim
-policy, 55 Euler complementarities. All computational machinery is imported
-from ``olg_lifecycle`` (its functions derive H from ``len(l_cycle)``); this
-package only supplies the H=56 layout, the annual calibration, and the
-interpolated age-efficiency profile (see ``variables.py``).
-
-No closed-form steady state (``steady_state_fn=None``): trained over the
-ergodic distribution from a random init, certified by held-out residuals,
-long-horizon simulation, and cross-sectional market-clearing checks — never by
-the training loss alone.
-"""
+"""56-generation annual life-cycle OLG (57 states, 55 policies, 55 two-stage FB Eulers; ``steady_state_fn=None``; reuses ``olg_lifecycle``)."""
 
 from deqn_jax.models.olg_lifecycle.dynamics import step
 from deqn_jax.models.olg_lifecycle.equations import (

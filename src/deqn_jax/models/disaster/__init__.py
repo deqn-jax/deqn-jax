@@ -1,17 +1,8 @@
-"""CMR-style NK-DSGE with Financial Frictions ("Disaster Model").
+"""CMR-style NK-DSGE with financial frictions (13 states, 11 policies, 11 equations).
 
-A medium-scale New Keynesian model with:
-- 13 state variables (8 endogenous + 5 exogenous)
-- 11 policy variables (network outputs; see ``SPEC.policy_names``)
-- 11 equilibrium equations (see ``EQUATION_NAMES``)
-- Financial frictions (costly state verification banking)
-
-Analytical eliminations (14 unknowns -> 11): three quantities and their
-three equations are solved inside ``definitions()`` rather than by the
-network: s (cost minimisation) and L (balance sheet) in closed form,
-omega_bar (bank participation) by a fixed-iteration projected Newton.
-What remains is the 11-policy / 11-residual system the solver actually
-trains on.
+3 of 14 unknowns are eliminated inside ``definitions()``: marginal cost ``s``
+and leverage ``L`` in closed form, default threshold ``omega_bar`` by
+projected Newton.
 """
 
 import warnings
@@ -45,33 +36,7 @@ from deqn_jax.types import ModelSpec
 
 
 def _setup(model: ModelSpec, config) -> ModelSpec:
-    """Pre-train hook for the disaster model.
-
-    Two adaptations to the run's calibration.
-
-    The Taylor-rule targets ``R_ss`` and ``y_ss`` follow the calibration:
-    a run that overrides constants has them re-derived by
-    ``consistent_targets``, so changing, say, ``beta`` still leaves the
-    steady state at ``pi_ss``. A run that sets either target in
-    ``config.constants`` keeps both as given; a run with no overrides uses
-    the shipped values, which are the derived ones for the shipped
-    calibration.
-
-    When ``p_disaster > 0`` the equilibrium contains a discrete
-    capital-destruction branch and the deterministic steady state is
-    no longer the relevant anchor. Composite-loss anchors and
-    Blanchard-Kahn linearization should target the *risky* steady
-    state instead -- the SS that solves ``E_d[F] = 0`` under the
-    disaster mixture. The hook swaps ``steady_state_fn`` to
-    ``risky_steady_state`` when both ``constants['p_disaster'] > 0`` and
-    ``config.use_risky_steady_state`` is True (the default). Setting
-    the flag False forces the deterministic SS even under disaster
-    risk -- used for ablating the anchor/residual disagreement.
-
-    Lives here, not in trainer.py, so the framework core stays model-
-    agnostic. Triggered via ``ModelSpec.setup_fn`` from
-    ``calibrate_model``, which training and the checkpoint loader share.
-    """
+    """Calibration hook: re-derive Taylor targets ``(R_ss, y_ss)`` when constants change without explicit targets, and swap ``steady_state_fn`` to ``risky_steady_state`` when ``p_disaster > 0`` and ``use_risky_steady_state`` is True."""
     overrides = getattr(config, "constants", None) or {}
     set_targets = [name for name in TARGET_NAMES if name in overrides]
     if len(set_targets) == 1:
@@ -125,16 +90,10 @@ MODEL = ModelSpec(
     init_state_fn=init_state,
     definitions_fn=definitions,
     policy_lower=POLICY_LOWER,
-    policy_upper=POLICY_UPPER,  # inf → softplus bounding; finite (pi) → sigmoid
-    # default_output_links left None: existing disaster.yaml configs use the
-    # legacy additive-linear ansatz unchanged. Opt in to the log ansatz
-    # explicitly via NetworkConfig.output_links: [log, log, ..., log] (see
-    # configs/disaster_log.yaml). All 11 disaster policies are positive so
-    # log-link is mathematically valid; the default is conservative.
+    policy_upper=POLICY_UPPER,
     default_output_links=None,
-    clip_state_fn=clip_state,  # Hard clip for eval/irf only
-    state_barrier_fn=compute_state_barrier,  # Box penalty for loss
-    # Order MUST match dynamics.step()'s shock[:, i] unpacking order.
+    clip_state_fn=clip_state,
+    state_barrier_fn=compute_state_barrier,
     shock_names=("eps", "mu_ups", "mu_z", "g", "m_p"),
     setup_fn=_setup,
     scalar_diagnostics_fn=scalar_diagnostics,

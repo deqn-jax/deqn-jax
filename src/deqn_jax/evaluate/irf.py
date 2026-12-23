@@ -1,13 +1,4 @@
-"""Impulse Response Function (IRF) computation for DEQN-JAX.
-
-Loads a trained checkpoint and simulates the economy's response to shocks.
-This is the real quality metric — MSE loss doesn't tell you if the policy
-functions produce economically sensible dynamics.
-
-Usage:
-    deqn-jax irf path/to/checkpoint.eqx [--shock <name>] [--horizon 40]
-    (shock names: ``deqn-jax info <model>``)
-"""
+"""Impulse Response Function (IRF / GIRF) simulation, CSV export, and CLI handler."""
 
 import csv
 import os
@@ -22,10 +13,6 @@ from jax import Array
 
 from deqn_jax.training.checkpointing import load_policy_from_checkpoint
 
-# ---------------------------------------------------------------------------
-# Core IRF simulation
-# ---------------------------------------------------------------------------
-
 
 def run_irf(
     policy_net: eqx.Module,
@@ -34,27 +21,12 @@ def run_irf(
     shock_size: float = 1.0,
     horizon: int = 40,
 ) -> Dict[str, Any]:
-    """Run impulse response from steady state.
+    """Simulate a ``shock_size``-std impulse to ``shock_name`` from steady state over ``horizon`` periods.
 
-    Args:
-        policy_net: Trained policy network
-        model: ModelSpec with dynamics, equations, etc.
-        shock_name: Which shock to hit (a name from ``model.shock_names``)
-        shock_size: Shock magnitude in std devs (default: 1σ)
-        horizon: Number of periods to simulate after shock
-
-    Returns:
-        Dict mapping variable names to time series lists.
-        Keys: "period", state names, policy names, definition names, equation
-        names, plus the metadata key ``_equation_names`` (which series are
-        equation residuals). Residuals start at t=1: the period-t residual
-        uses the transition t -> t+1, and the transition out of t=0 is the
-        shock itself, so t=0 holds NaN ("not computed").
-
-    Raises:
-        ValueError: the model has no closed-form steady state
-            (``steady_state_fn is None``) to start the IRF from.
-        NotImplementedError: the model's shock is a discrete chain.
+    Returns ``{period, <states>, <policies>, <defs>, <equations>, _equation_names}``
+    of length ``horizon + 1`` (residuals at ``t=0`` are ``NaN``). Raises
+    ``ValueError`` if ``steady_state_fn is None`` and ``NotImplementedError``
+    for discrete-chain models.
     """
     if model.steady_state_fn is None:
         raise ValueError(
@@ -66,10 +38,6 @@ def run_irf(
     constants = model.constants
     ss_state, ss_policy = model.steady_state_fn(constants)
 
-    # Discrete-chain models: a Gaussian "1σ shock" doesn't apply because
-    # the shock support is categorical. Refuse cleanly with a pointer to
-    # the planned target_z extension; users wanting impulse-response-like
-    # diagnostics on a discrete model should hand-roll a forced-z trajectory.
     if (
         getattr(model, "transition_matrix", None) is not None
         and getattr(model, "z_state_idx", None) is not None
@@ -83,11 +51,9 @@ def run_irf(
             "added in a future release."
         )
 
-    # State is [1, n_states] for batched dynamics
     state = ss_state[None, :] if ss_state.ndim == 1 else ss_state
     n_shocks = model.n_shocks
 
-    # Shock index mapping
     shock_names = (
         list(model.shock_names)
         if model.shock_names
@@ -97,21 +63,17 @@ def run_irf(
         raise ValueError(f"Unknown shock '{shock_name}'. Choose from: {shock_names}")
     shock_idx = shock_names.index(shock_name)
 
-    # Collect results
     results: Dict[str, Any] = {"period": []}
 
-    # State/policy/equation names
     state_names = list(model.state_names)
     policy_names = list(model.policy_names)
     eq_names = list(model.equation_names) if model.equation_names else []
     for name in state_names + policy_names + eq_names:
         results[name] = []
 
-    # Pre-compute definition names if available
     has_defs = model.definitions_fn is not None
     def_names: List[str] = []
     if has_defs:
-        # Probe definitions to get the keys
         _probe_defs = model.definitions_fn(state, policy_net(state), constants)  # pyright: ignore[reportCallIssue]  # ty: ignore[call-non-callable]
         def_names = list(_probe_defs.keys())
         for name in def_names:
@@ -149,7 +111,6 @@ def run_irf(
             else:
                 results[name].append(float("nan"))
 
-    # ---- Period 0: record pre-shock state ----
     policy = policy_net(state)  # pyright: ignore[reportCallIssue]  # ty: ignore[call-non-callable]
     if policy.ndim == 1:
         policy = policy[None, :]
@@ -160,7 +121,7 @@ def run_irf(
 
     record(0, state, policy, defs)
 
-    # ---- Period 1: apply shock ----
+    # Apply impulse on the t=0 -> t=1 transition, then roll out t=1..horizon with zero shocks.
     shock = jnp.zeros((1, n_shocks))
     shock = shock.at[0, shock_idx].set(shock_size)
     next_state = model.step_fn(state, policy, shock, constants)
@@ -170,11 +131,6 @@ def run_irf(
         else next_state
     )
 
-    # ---- Periods 1..horizon: record shocked path under zero future shocks ----
-    # Shares the rollout loop with the stochastic eval paths; the
-    # deterministic variant consumes no PRNG and feeds a zero shock.
-    # Imported here rather than at module scope; nothing in the evaluate
-    # package imports this module at import time, so either placement works.
     from deqn_jax.evaluate.simulate import deterministic_rollout
 
     def step(state, zero_shock, _d):
@@ -182,13 +138,11 @@ def run_irf(
         if policy.ndim == 1:
             policy = policy[None, :]
 
-        # Compute definitions and residuals
         defs = None
         residuals = None
         if has_defs:
             defs = model.definitions_fn(state, policy, constants)
 
-        # For residuals, we need next state + next policy
         next_state = model.step_fn(state, policy, zero_shock, constants)
         next_policy = policy_net(next_state)  # pyright: ignore[reportCallIssue]  # ty: ignore[call-non-callable]
         if next_policy.ndim == 1:
@@ -216,32 +170,11 @@ def run_girf(
     shock_size: float = 1.0,
     horizon: int = 40,
 ) -> Dict[str, List[float]]:
-    """Generalized IRF: response = shocked path − no-shock path, same start state.
+    """Generalized IRF (``shocked - no-shock`` path) to remove drift around a risky SS.
 
-    ``run_irf`` alone compares the shocked trajectory against the initial SS.
-    When the SS in use is the **risky** SS, the no-shock
-    trajectory drifts away from SS on its own because risky_SS is defined by
-    ``E_d[F] = 0`` under the disaster mixture, not by
-    ``step(SS, 0, d=0) = SS``. The plain-IRF output conflates that drift with
-    the shock response. GIRF subtracts a matched no-shock counterfactual so
-    only the shock response survives.
-
-    Returns a dict with the same schema as ``run_irf`` with every non-metadata
-    series other than ``period`` (states, policies, definitions, and — as
-    currently implemented, graph @aleph/deqn, node #65 — equation residuals)
-    replaced by *deviations* ``shocked − baseline``. ``period`` and
-    ``_``-prefixed metadata keys are copied unchanged.
-
-    Args:
-        policy_net, model, shock_name, shock_size, horizon: as in ``run_irf``.
-
-    Returns:
-        Dict with ``period`` and per-variable deviation series of length
-        ``horizon + 1`` (t = 0..horizon), plus the private marker
-        ``_mode = "girf"``. Keys starting with ``_`` are metadata, not
-        series: ``save_irf_csv`` turns the marker into the CSV's ``mode``
-        column and ``print_irf_summary`` skips them, so a GIRF table cannot
-        be mislabelled by a caller that forgets to say which mode it ran.
+    Returns the ``run_irf`` schema plus ``_mode = "girf"``, with every non-metadata
+    series other than ``period`` (including equation residuals as currently
+    implemented, graph @aleph/deqn, node #65) replaced by ``shocked - baseline``.
     """
     shocked = run_irf(policy_net, model, shock_name, shock_size, horizon)
     baseline = run_irf(policy_net, model, shock_name, 0.0, horizon)
@@ -253,29 +186,14 @@ def run_girf(
             continue
         base = baseline.get(key)
         if base is None or len(base) != len(series):
-            # Fall back to raw shocked value if baseline is missing.
             out[key] = list(series)
             continue
         out[key] = [s - b for s, b in zip(series, base)]
     return out
 
 
-# ---------------------------------------------------------------------------
-# Output
-# ---------------------------------------------------------------------------
-
-
 def save_irf_csv(results: Dict[str, List[float]], path: str):
-    """Save IRF results to CSV.
-
-    The mode is read off the results dict itself (``run_girf`` sets
-    ``_mode = "girf"``), never supplied by the caller, so the label cannot
-    disagree with the numbers. It lands in a trailing ``mode`` column: ``0``
-    for a plain IRF, ``1`` for a GIRF (deviations from the matched no-shock
-    baseline). The flag is numeric so readers that parse every field as a
-    float (``scripts/dev/make_plots.py``) keep working. Other ``_``-prefixed keys
-    are metadata too and are not written.
-    """
+    """Write ``results`` to CSV with a trailing numeric ``mode`` column (``0`` IRF, ``1`` GIRF); skips ``_``-prefixed keys."""
     keys = [k for k in results if not k.startswith("_")]
     n_rows = len(results["period"])
     mode_flag = 1 if results.get("_mode") == "girf" else 0
@@ -288,12 +206,7 @@ def save_irf_csv(results: Dict[str, List[float]], path: str):
 
 
 def print_irf_summary(results: Dict[str, Any], shock_name: str):
-    """Print a concise IRF summary to stdout.
-
-    Equation residuals (named by the results' ``_equation_names``) get their
-    own block; their pre-shock period prints as ``---`` because ``run_irf``
-    computes no residual there.
-    """
+    """Print selected IRF horizons (t = 0, 1, 5, 20, last) and equation residuals."""
     periods = results["period"]
     eq_keys = list(results["_equation_names"])
     var_keys = [
@@ -305,12 +218,10 @@ def print_irf_summary(results: Dict[str, Any], shock_name: str):
     print(f"\nIRF: 1σ shock to {shock_name}, {len(periods)} periods")
     print("=" * 70)
 
-    # Show key variables at t=0, t=1 (impact), t=5, t=20, t=last
     show_t = [0, 1, 5, 20, min(40, periods[-1])]
     show_t = [t for t in show_t if t in periods]
     t_indices = [periods.index(t) for t in show_t]
 
-    # Print header
     header = f"{'Variable':>25s}" + "".join(f"  t={t:>3d}" for t in show_t)
     print(header)
     print("-" * len(header))
@@ -322,13 +233,11 @@ def print_irf_summary(results: Dict[str, Any], shock_name: str):
             row += f"  {vals[idx]:>8.4f}"
         print(row)
 
-    # Print max Euler residuals
     if eq_keys:
         print(f"\n{'Euler residuals':>25s}")
         print("-" * len(header))
         for name in eq_keys:
             vals = results[name]
-            # Skip t=0 (no residual at pre-shock)
             valid = [abs(v) for i, v in enumerate(vals) if results["period"][i] > 0]
             if valid:
                 row = f"{name:>25s}"
@@ -338,11 +247,6 @@ def print_irf_summary(results: Dict[str, Any], shock_name: str):
                     else:
                         row += f"  {'---':>8s}"
                 print(row)
-
-
-# ---------------------------------------------------------------------------
-# CLI entry point
-# ---------------------------------------------------------------------------
 
 
 def run_irf_cli(args):
@@ -364,7 +268,6 @@ def run_irf_cli(args):
         f"Model: {model.name}, params: {sum(p.size for p in jax.tree.leaves(policy_net))}"
     )
 
-    # Run IRF for each shock
     if args.shocks:
         shocks = args.shocks
     elif model.shock_names:
@@ -396,16 +299,11 @@ def run_irf_cli(args):
             horizon=args.horizon,
         )
 
-        # Save CSV. Plain IRF keeps ``irf_<shock>.csv`` (the name
-        # scripts/dev/make_plots.py reads); GIRF gets its own basename so a
-        # second run in the same outdir can't silently overwrite the first.
-        # Both carry the numeric ``mode`` column.
         basename = f"irf_{shock_name}_girf.csv" if use_girf else f"irf_{shock_name}.csv"
         csv_path = os.path.join(outdir, basename)
         save_irf_csv(results, csv_path)
         print(f"Saved: {csv_path}")
 
-        # Print summary
         print_irf_summary(results, shock_name)
 
     print(f"\nAll {'GIRF' if use_girf else 'IRF'} results saved to {outdir}/")

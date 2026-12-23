@@ -1,19 +1,4 @@
-"""State transition for 6-agent OLG.
-
-Agents age up: agent h at time t holds capital k^h, chooses savings s^h
-= k'^{h+1}. So at t+1:
-
-    k^{h+1}_{t+1} = s^h_t  for h = 1..A-1
-
-Agent A dies (consumes all), agent 1 is born with k^1 = 0 (implicit; not
-part of the state vector).
-
-Shocks: eta' = eta_mid + eta_half * eps1, delta' = delta_mid + delta_half
-* eps2, where eps1, eps2 are the per-sample shock values passed from the
-expectation machinery. With Gauss-Hermite n=2 quadrature the eps's are
-+/-1 exactly, so eta' ∈ {0.95, 1.05} and delta' ∈ {0.5, 0.9} with
-uniform weights -- matching the reference's 4-state i.i.d. Markov chain.
-"""
+"""6-agent OLG transition: ``k^{h+1}_{t+1} = s^h_t`` (h=1..5), ``eta' = eta_mid + eta_half*eps_1``, ``delta' = delta_mid + delta_half*eps_2``."""
 
 from typing import Dict
 

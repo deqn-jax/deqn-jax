@@ -1,27 +1,8 @@
-"""CDICE business-as-usual: DICE-2016 economy with the re-calibrated CDICE climate.
+"""CDICE business-as-usual (Folini, Friedl, Kübler & Scheidegger, REStud 2024, Sec. 6 & App. D).
 
-Port of the business-as-usual ("gdice_baseline") model of
-
-    Folini, D., Friedl, A., Kübler, F. and Scheidegger, S. (2024).
-    "The Climate in Climate Economics". Review of Economic Studies.
-    doi:10.1093/restud/rdae011 (Section 6 and Online Appendix D).
-
-with the multi-model-mean ("mmm_mmm") calibration of the carbon cycle and the
-temperature module, annual time step. Replication package:
-https://github.com/ClimateChangeEcon/Climate_in_Climate_Economics
-(``DEQN_for_IAMs/gdice_baseline``); the economics here is re-implemented from
-the paper and that code, not copied.
-
-Non-stationary: time is a state (``tau``, a compressed clock in [0, 1)),
-and TFP, population, carbon intensity, land emissions and exogenous forcing
-are deterministic functions of it (``exogenous``). No shocks, no steady
-state; training runs simulated 500-year paths from the 2015 state
-(``initial_state``). Seven states (capital per effective worker, three
-carbon reservoirs, two temperatures, time), seven policies (next capital
-and six normalized shadow prices), seven equilibrium conditions
-(``equations``). ``definitions`` reports the paths, consumption, savings,
-emissions and the social cost of carbon. ``scripts/cert/cdice_replication.py``
-compares a trained checkpoint with the stored reference solution.
+Annual multi-model-mean (``mmm_mmm``) calibration, deterministic, non-stationary
+(no steady state; 500-year paths from 2015). 7 states (``k``, 3 carbon reservoirs,
+2 temperatures, compressed clock ``tau``), 7 policies, 7 equilibrium conditions.
 """
 
 from deqn_jax.models.cdice_bau.dynamics import step

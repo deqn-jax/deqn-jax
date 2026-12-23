@@ -59,8 +59,7 @@ def plot_equation_errors(check: SolutionCheck) -> plt.Figure:
 
 
 def _span(values: np.ndarray, rel: float = 0.05) -> tuple:
-    """Axis limits at least ``rel`` of the level wide, so a nearly constant
-    policy is not blown up into noise."""
+    """Axis limits at least ``rel`` of the level wide."""
     values = values[np.isfinite(values)]
     if not values.size:
         return 0.0, 1.0

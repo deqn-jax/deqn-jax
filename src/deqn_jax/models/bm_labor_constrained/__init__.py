@@ -1,14 +1,4 @@
-"""Brock-Mirman with endogenous labor under an upper labor cap.
-
-Geneva 2026 course, Day 2 Exercise 3. Same economics as ``bm_labor`` with labor
-capped at ``L_max``, enforced via a Fischer-Burmeister complementarity on the labor
-optimality condition (see ``equations.py``).
-
-Extend, don't fork: reuses ``bm_labor``'s dynamics, steady state, init sampler, and
-``definitions`` verbatim. Only the labor equation (now FB) and the ``L`` upper bound
-differ. The cap is slack at the deterministic SS (L_ss ~= 0.975 < L_max = 1.02), so
-``bm_labor``'s analytical steady state is also the constrained model's SS.
-"""
+"""``bm_labor`` with an upper labor cap ``L <= L_max`` via Fischer-Burmeister (reuses ``bm_labor`` dynamics, SS, and definitions)."""
 
 from deqn_jax.models.bm_labor.dynamics import step
 from deqn_jax.models.bm_labor.equations import definitions

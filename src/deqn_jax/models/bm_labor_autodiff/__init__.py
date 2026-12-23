@@ -1,13 +1,4 @@
-"""Autodiff POC for Brock-Mirman with endogenous labor.
-
-Same economics as ``bm_labor`` but both FOCs (capital Euler +
-intratemporal labor FOC) are synthesized from a single scalar Pi via
-``jax.grad``, using the framework helper ``euler_from_period_return``
-with ``intratemporal_policy_idx=(1,)``.
-
-This is the minimum test case for Simon's "write a Lagrangian, not
-hand-derived FOCs" vision extended to multi-policy models.
-"""
+"""``bm_labor`` with both FOCs (capital Euler + labor FOC) synthesized from ``Pi`` via ``euler_from_period_return``."""
 
 from deqn_jax.models.bm_labor_autodiff.dynamics import step
 from deqn_jax.models.bm_labor_autodiff.equations import (

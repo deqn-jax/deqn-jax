@@ -1,22 +1,9 @@
-"""Equilibrium equations for Brock-Mirman with endogenous labor under an upper labor cap.
+"""Equations for ``bm_labor_constrained``: capital Euler from ``bm_labor`` + FB KKT for ``L <= L_max``.
 
-Geneva 2026 course, Day 2 Exercise 3.
-
-The capital Euler is unchanged from ``bm_labor``. The labor optimality condition
-becomes a KKT/complementarity problem for the cap ``L <= L_max``, written as a single
-smooth Fischer-Burmeister residual:
-
-    fb(slack, wedge) = 0,   slack = L_max - L,   wedge = w*u'(c) / (psi*L^theta) - 1
-
-  - ``slack >= 0``  : the cap is respected (also guaranteed by the L output bound).
-  - ``wedge >= 0``  : marginal benefit of labor >= marginal cost.
-  - ``slack * wedge = 0`` : either interior (L < L_max and the FOC ``psi*L^theta =
-    w*u'(c)`` holds, wedge = 0) or binding (L = L_max with a positive wedge).
-
-Why FB rather than the plain FOC ``psi*L^theta - w*u'(c)``: when the cap binds, the
-plain FOC residual is strictly negative and can never reach zero, so MSE training
-fights an unsatisfiable target. ``fb`` makes the binding corner a genuine zero of the
-residual, so the loss can converge there.
+``labor_foc = fb(slack, wedge)`` with ``slack = L_max - L`` and
+``wedge = w * u'(c) / (psi * L^theta) - 1``. Interior: ``L < L_max`` and the labor
+FOC holds, ``wedge = 0``. Binding: ``L = L_max`` and ``wedge > 0``, the household
+would work more at this wage.
 """
 
 from typing import Dict
@@ -55,12 +42,6 @@ def equations(
 
     euler = u_c - beta * u_c_next * (1.0 + mpk_next - delta)
 
-    # KKT for L <= L_max as a Fischer-Burmeister residual.
-    #   slack a = L_max - L  >= 0
-    #   wedge b = w*u_c/(psi*L^theta) - 1  >= 0   (ratio form, matching the Geneva
-    #     Day 2 Ex 3 notebook: interior => labor FOC holds => b = 0; binding =>
-    #     marginal benefit exceeds cost => b > 0). L is bounded >= 1e-6 so the
-    #     denominator is safe.
     slack = L_max - p.L
     wedge = w * u_c / (psi * jnp.power(p.L, theta)) - 1.0
     labor_foc = fischer_burmeister(slack, wedge)
