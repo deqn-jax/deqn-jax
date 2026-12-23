@@ -17,6 +17,7 @@ class OptimizerKind(str, Enum):
     MAO = "mao"  # per-equation Jacobian
     LBFGS = "lbfgs"  # extra args for line search
     GN = "gn"  # Gauss-Newton / LM (needs residual_fn)
+    NGD = "ngd"  # scalar loss gradient, Gaussian policy metric
 
 
 # Registry: name -> (factory_fn(config) -> optimizer, kind)
@@ -173,14 +174,24 @@ def _muon(config):
     )
 
 
-@register_optimizer("ngd", kind=OptimizerKind.STANDARD)
+@register_optimizer("rmsprop")
+def _rmsprop(config):
+    return optax.rmsprop(
+        learning_rate=config.learning_rate,
+        decay=config.decay,
+        eps=config.damping,
+        eps_in_sqrt=False,
+    )
+
+
+@register_optimizer("ngd", kind=OptimizerKind.NGD)
 def _ngd(config):
-    from deqn_jax.optimizers.ngd import ngd
+    from deqn_jax.optimizers.natural_gradient import ngd
 
     return ngd(
         learning_rate=config.learning_rate,
         damping=config.damping,
-        decay=config.decay,
+        policy_radius=config.policy_radius,
     )
 
 

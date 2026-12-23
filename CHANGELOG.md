@@ -66,6 +66,10 @@ in any minor version bump.
 
 ### Changed
 
+- `ngd` is now a natural gradient in the metric of the policy, for any scalar
+  loss, with relative damping and an optional `policy_radius`; the former
+  RMSProp-like update is registered as `rmsprop`. A run saved with the old `ngd`
+  cannot be resumed; its policy still loads.
 - First-order optimizers and adaptive loss reweighting:
   - PCGrad (`gradient_surgery: pcgrad`) removes the `+1e-8` denominator bias
     with an exact zero-norm mask, averages projected gradients across equations

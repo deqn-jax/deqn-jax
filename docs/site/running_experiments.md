@@ -321,7 +321,7 @@ plot_schedule_alignment({label: (history, 100) for label, history in runs.items(
 ### Optimizer choice
 
 Baseline Adam is fine for most models. Reach for specialized optimizers when:
-- **NGD** — when the equilibrium conditions have wildly different scales across equations and Adam's diagonal preconditioner under-corrects.
+- **NGD** — to measure steps by first-order policy changes on the batch rather than coefficient changes; it uses the full configured scalar loss and a Gaussian-policy Fisher metric.
 - **MAO** — when gradient conflict across equations is measurable (per-equation gradients point in different directions).
 - **Shampoo** — large networks (100k+ params) where Kronecker-factored preconditioning outweighs its per-step cost.
 - **L-BFGS / GN / LM** — low-noise regimes near convergence (after Adam has done the bulk of the work).

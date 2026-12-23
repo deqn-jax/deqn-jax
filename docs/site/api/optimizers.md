@@ -27,7 +27,7 @@ See [Adding an optimizer](../optimizers/adding.md).
 
 ::: deqn_jax.optimizers._step_common.StepCapabilities
 
-::: deqn_jax.optimizers.ngd
+::: deqn_jax.optimizers.natural_gradient
 
 ::: deqn_jax.optimizers.mao
 

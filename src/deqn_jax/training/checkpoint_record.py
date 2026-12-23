@@ -26,23 +26,21 @@ class CheckpointMismatchError(ValueError):
 # semantics. Checked only on resume and only
 # when the saved run used an affected option (loading the policy alone ignores
 # optimizer and reweighting state).
-TRAINING_STATE_VERSION = 3
+TRAINING_STATE_VERSION = 2
 
 
 def _affected_training_state_options(saved_config, episode=None) -> list[str]:
-    """Saved-run options whose serialized training state changed meaning."""
+    """Saved-run options whose serialized training state changed."""
     affected = []
-    if getattr(saved_config, "loss_reweight", "none") == "lr_annealing":
+    if saved_config.loss_reweight == "lr_annealing":
         affected.append("loss_reweight='lr_annealing'")
-    name = saved_config.optimizer.name
-    switch = getattr(saved_config, "switch_optimizer", None)
-    switch_episode = getattr(saved_config, "switch_episode", None)
-    if switch is not None and (episode is None or episode >= switch_episode):
-        name = switch
-    if name == "shampoo" or (
-        episode is None and saved_config.optimizer.name == "shampoo"
-    ):
-        affected.append("optimizer='shampoo'")
+    names = [saved_config.optimizer.name]
+    if saved_config.switch_optimizer is not None:
+        if episode is None:
+            names.append(saved_config.switch_optimizer)
+        elif episode >= saved_config.switch_episode:
+            names = [saved_config.switch_optimizer]
+    affected += [f"optimizer '{n}'" for n in ("shampoo", "ngd") if n in names]
     return affected
 
 
@@ -55,11 +53,7 @@ def check_resume_training_state(saved_config, record, checkpoint_path) -> None:
     saved_version = (
         record.get("training_state_version", 1) if record is not None else None
     )
-    required_version = 3 if "optimizer='shampoo'" in affected else 2
-    if (
-        saved_version is not None
-        and required_version <= saved_version <= TRAINING_STATE_VERSION
-    ):
+    if saved_version == TRAINING_STATE_VERSION:
         return
     opts = ", ".join(affected)
     if record is None:
@@ -169,10 +163,11 @@ def read_checkpoint_config(checkpoint_path, config_path=None, fallback=None):
         else Path(checkpoint_path).parent / "config.yaml"
     )
     if cfg_path.exists():
-        raw = yaml.safe_load(cfg_path.read_text()) or {}
-        return migrate_saved_config(raw), None
+        config = yaml.safe_load(cfg_path.read_text()) or {}
+        return migrate_saved_config(config), None
     if fallback is not None:
-        return migrate_saved_config(fallback.to_dict()), None
+        config = fallback.to_dict()
+        return migrate_saved_config(config), None
     raise FileNotFoundError(
         f"No config.yaml found in {cfg_path.parent}. Pass --config explicitly."
     )

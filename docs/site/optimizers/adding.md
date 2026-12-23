@@ -1,8 +1,8 @@
 # Adding an optimizer
 
 1. Create `src/deqn_jax/optimizers/your_opt.py`.
-2. Either return an `optax.GradientTransformation` or implement a
-   custom class with `.init(params)` and `.update(...)` methods.
+2. Either return an `optax.GradientTransformation`, or implement a custom
+   state initializer and a matching grad-step factory (as policy NGD does).
 3. Register with `@register_optimizer("name", kind=OptimizerKind.STANDARD)`.
 4. Wire built-in factories into `src/deqn_jax/optimizers/registry.py` and the
    accepted names in `src/deqn_jax/config/optimizer.py`; import optional
@@ -34,6 +34,7 @@ only if you genuinely need a new train-step variant.
 | MAO      | per-equation Jacobian → `opt.update(eq_jac, opt_state, params)` |
 | LBFGS    | `opt.update(grads, opt_state, params, value=v, value_fn=f)`     |
 | GN       | residual Jacobian → custom step                                 |
+| NGD      | full scalar-loss gradient + Gaussian-policy Fisher → custom step |
 
 See `src/deqn_jax/optimizers/_step_common.py` for step dispatch and
 `StepCapabilities`. The factories take a `StepConfig`; declare only features

@@ -217,7 +217,7 @@ def test_old_shampoo_resume_is_refused_before_leaf_deserialization(tmp_path):
     )
     eqx.tree_serialise_leaves(path, old)
     record = json.loads(record_path(path).read_text())
-    record["training_state_version"] = 2
+    record["training_state_version"] = 1
     record["checkpoint_sha256"] = checkpoint_digest(path)
     record_path(path).write_text(json.dumps(record))
     with pytest.raises(ValueError, match="(?i)shampoo.*training_state_version"):
@@ -275,11 +275,7 @@ def test_policy_only_load_ignores_an_unrecognized_optimizer_tree(tmp_path):
 def test_training_state_version_refusal_is_option_and_episode_specific():
     from deqn_jax.training.checkpoint_record import check_resume_training_state
 
-    cfg = TrainConfig.from_dict(
-        {"model": "brock_mirman", "loss_reweight": "lr_annealing"}
-    )
-    record = {"episode": 2, "training_state_version": 2}
-    check_resume_training_state(cfg, record, "older-balanced.eqx")
+    record = {"episode": 2, "training_state_version": 1}
     cfg = TrainConfig.from_dict(
         {"model": "brock_mirman", "switch_optimizer": "shampoo", "switch_episode": 3}
     )

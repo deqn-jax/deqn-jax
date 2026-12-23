@@ -26,7 +26,7 @@ Top-level training configuration.
 | `seed` | `int` | `42` | Top-level PRNG seed. Controls network init and the rollout/loss shock streams. |
 | `network` | `NetworkConfig` | `NetworkConfig()` | Policy network architecture; see NetworkConfig. |
 | `optimizer` | `OptimizerConfig` | `OptimizerConfig()` | Optimizer and LR schedule; see OptimizerConfig. |
-| `loss_type` | `str` | `'mse'` | `mse` = base residual MSE. `composite` = base + anchor + Jacobian + barriers + Newton (disaster-style). Composite is rejected at startup with MAO / GN / IGN / LM (LBFGS and PCGrad compose with it). |
+| `loss_type` | `str` | `'mse'` | `mse` = base residual MSE. `composite` = base + anchor + Jacobian + barriers + Newton (disaster-style). Composite is rejected at startup with MAO / GN / IGN / LM; STANDARD, NGD, LBFGS and PCGrad compose with it. |
 | `composite_loss` | `CompositeLossConfig` | `CompositeLossConfig()` | Composite-loss weights; only active when `loss_type='composite'`. |
 | `replay_buffer` | `ReplayBufferConfig` | `ReplayBufferConfig()` | Prioritized state-replay buffer; only active when `replay_buffer.enabled=true`. |
 | `coverage` | `CoverageConfig` | `CoverageConfig()` | EWM coverage sampling (base + stress + local pools); only active when `coverage.enabled=true`. |
@@ -79,14 +79,15 @@ Optimizer choice and hyperparameters; nested under ``optimizer:`` in YAML.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `name` | `str` | `'adam'` | Optimizer name. Options: `adam`, `sgd`, `adamw`, `lion`, `muon`, `ngd`, `shampoo`, `lbfgs`, `mao`, `gn`, `ign`, `lm`. |
+| `name` | `str` | `'adam'` | Optimizer name. Options: `adam`, `sgd`, `adamw`, `lion`, `muon`, `ngd`, `rmsprop`, `shampoo`, `lbfgs`, `mao`, `gn`, `ign`, `lm`. |
 | `learning_rate` | `float` | `0.001` | Peak learning rate (or constant LR when `lr_schedule='constant'`). |
-| `grad_clip` | `Union[float, None]` | `None` | Global-norm clipping threshold. None disables. Chained before the update for STANDARD optimizers; MAO clips each equation's gradient independently before updating its moments. Logged `grad_norm` reports the unclipped scalar-gradient norm. Rejected for `lbfgs`, `gn`, `ign` and `lm`, whose update paths do not apply it. |
+| `grad_clip` | `Union[float, None]` | `None` | Global-norm clipping threshold. None disables. Chained before the update for STANDARD optimizers; MAO clips each equation's gradient independently before updating its moments; NGD clips the scalar loss gradient before the metric solve. Logged `grad_norm` reports the unclipped scalar-gradient norm. Rejected for `lbfgs`, `gn`, `ign` and `lm`, whose update paths do not apply it. |
 | `beta1` | `float` | `0.9` | Adam / MAO first-moment decay. |
 | `beta2` | `float` | `0.999` | Adam / MAO second-moment decay. |
 | `epsilon` | `float` | `1e-08` | Adam / MAO numerical floor. |
-| `damping` | `float` | `0.0001` | Preconditioner damping for NGD / GN / IGN / LM. GN-family damping is in weighted-MSE units. LM clips initial/restored damping to [1e-8, 1e8], including damping=0. fp32 GN-family solves may raise and record an explicit 32-ulp relative curvature safety ridge. |
-| `decay` | `float` | `0.999` | NGD preconditioner EMA decay. |
+| `damping` | `float` | `0.0001` | NGD: relative damping, lambda = damping * trace(F); try 1e-2 to 1e-1. GN / IGN / LM: absolute damping in weighted-MSE units; LM clips it to [1e-8, 1e8], and in fp32 a solve may raise it to a recorded safety ridge. RMSProp: denominator epsilon. |
+| `policy_radius` | `Union[float, None]` | `None` | NGD only: optional bound on the predicted RMS policy-level change on the batch in steady-state-scale units, including learning_rate and lr_scale. Does not bound policy slopes or cumulative drift. |
+| `decay` | `float` | `0.999` | RMSProp squared-gradient EMA decay. |
 | `precond_update_freq` | `int` | `10` | Shampoo: refresh inverse roots every step through this many warm-up steps, then at multiples of this interval. L/R statistics accumulate every gradient; cached roots are reused between refreshes. Relative eigenvalue floors are 1e-4 (fp64) and 1e-3 (fp32), with zero-statistic blocks left unpreconditioned. |
 | `memory_size` | `int` | `10` | L-BFGS history size. |
 | `ns_steps` | `int` | `5` | Muon Newton-Schulz iteration count. |

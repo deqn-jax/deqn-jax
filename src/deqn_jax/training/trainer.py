@@ -2,7 +2,7 @@
 
 Key design: each cycle is a Python-level loop composing two separately-JIT'd
 pieces — one rollout call plus a minibatch sweep of grad_step calls (see
-training/cycle.py). Five grad-step variants dispatched at construction time
+training/cycle.py). Six grad-step variants dispatched at construction time
 (before JIT), each owned by its optimizer family under ``optimizers/``. The
 optimizer's ``OptimizerKind`` picks the variant (``deqn-jax optimizers``
 lists each registered name with its kind); PCGRAD is selected by
@@ -14,6 +14,7 @@ lists each registered name with its kind); PCGRAD is selected by
 - LBFGS: optax.lbfgs (GradientTransformationExtraArgs) -- needs value +
   value_fn for line search
 - GN: Gauss-Newton / Levenberg-Marquardt on the residual Jacobian
+- NGD: full scalar-loss gradient in the Gaussian-policy Fisher metric
 """
 
 import functools

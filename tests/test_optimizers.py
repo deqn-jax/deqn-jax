@@ -2,7 +2,6 @@
 
 import jax
 import jax.numpy as jnp
-import optax
 import pytest
 
 
@@ -15,6 +14,7 @@ class TestRegistry:
         opts = list_optimizers()
         assert "adam" in opts
         assert "ngd" in opts
+        assert "rmsprop" in opts
         assert "mao" in opts
         assert "shampoo" in opts
         assert "lbfgs" in opts
@@ -64,33 +64,17 @@ class TestRegistry:
 
 
 class TestNGD:
-    """Test Natural Gradient Descent."""
+    """Policy NGD owns its train-step variant (algebra in test_natural_gradient)."""
 
-    def test_init_and_update(self):
-        from deqn_jax.optimizers.ngd import ngd
+    def test_factory_and_state(self):
+        from deqn_jax.config import OptimizerConfig
+        from deqn_jax.optimizers import OptimizerKind, create_optimizer
 
-        opt = ngd(learning_rate=0.1, damping=1e-4)
-        params = {"w": jnp.ones((3, 2))}
-        state = opt.init(params)
-        grads = jax.tree.map(jnp.ones_like, params)
-        updates, new_state = opt.update(grads, state, params)
-        assert updates["w"].shape == (3, 2)
-        assert jnp.all(jnp.isfinite(updates["w"]))
-
-    def test_reduces_loss(self):
-        """NGD reduces a simple quadratic loss."""
-        from deqn_jax.optimizers.ngd import ngd
-
-        opt = ngd(learning_rate=0.01)
-        params = jnp.array([1.0, 2.0, 3.0])
-        state = opt.init(params)
-
-        for _ in range(10):
-            grads = 2 * params  # grad of ||x||^2
-            updates, state = opt.update(grads, state, params)
-            params = optax.apply_updates(params, updates)
-
-        assert jnp.sum(params**2) < 14.0  # Should decrease from 14
+        opt, kind = create_optimizer(OptimizerConfig(name="ngd"))
+        assert kind == OptimizerKind.NGD
+        state = opt.init({"w": jnp.ones((3, 2))})
+        assert int(state.policy_metric_version) == 1
+        assert int(state.count) == 0
 
 
 class TestMAO:

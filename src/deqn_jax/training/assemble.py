@@ -188,7 +188,7 @@ def make_train_step(
 
     Args:
         model: Model specification
-        opt: Optimizer (optax or MAOTransform)
+        opt: Selected optimizer or custom state initializer
         episode_length: Steps per episode
         mc_samples: MC samples for loss
         batch_size: Batch size
@@ -196,7 +196,8 @@ def make_train_step(
         reweight_alpha: EMA decay
         kind: OptimizerKind determining step variant
         gradient_surgery: "none" or "pcgrad"
-        grad_clip: Global norm clipping for MAO (STANDARD handles via optax.chain)
+        grad_clip: NGD clips the scalar-loss gradient; MAO clips its update.
+            STANDARD handles clipping via optax.chain.
         quad_nodes: Quadrature nodes [n_nodes, shock_dim] (None -> use MC)
         quad_weights: Quadrature weights [n_nodes] (None -> use MC)
         history_len: History window size (1=MLP, >1=LSTM/Transformer)
@@ -209,7 +210,7 @@ def make_train_step(
     # Per outer iteration: 1 rollout (fills state_episode) + n_epochs ×
     # n_minibatches gradient updates over the full trajectory. The kind
     # determines only the per-batch grad step (standard / pcgrad / mao /
-    # lbfgs / gn); the rollout + sweep wrapper is shared.
+    # lbfgs / gn / ngd); the rollout + sweep wrapper is shared.
     rollout_fn = _make_rollout_fn(
         model,
         episode_length,
