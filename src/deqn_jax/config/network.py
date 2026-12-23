@@ -138,7 +138,13 @@ class NetworkConfig(_ConfigBase):
     )
     input_scale_mode: str = Field(
         default="ss",
-        description="Input normalization scale for `mlp`, `linear_plus_mlp` and `disaster_policy_net`: `ss` (default: `max(|ss_state|, 0.01)`) or `ergodic_std` (square-root diagonal of the linearized ergodic state covariance from `compute_ergodic_covariance`, floored at `1e-6`, so every state enters the MLP at O(1) scale).",
+        description=(
+            "Input normalization scale for `mlp`, `linear_plus_mlp` and "
+            "`disaster_policy_net`: `ss` (default: `max(|ss_state|, 0.01)`) or "
+            "`ergodic_std` (square-root diagonal of the linearized ergodic state "
+            "covariance from `ergodic_state_std`, rejecting zero or near-zero "
+            "stds (`<= 1e-6`), so every state enters the MLP at O(1) scale)."
+        ),
     )
 
     @field_validator("output_links", mode="before")

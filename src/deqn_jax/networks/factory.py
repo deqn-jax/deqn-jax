@@ -16,6 +16,7 @@ time. ``transformer`` reads only the first entry of ``hidden_sizes``,
 """
 
 import jax.numpy as jnp
+import numpy as np
 
 from deqn_jax.networks.linear_plus_mlp import create_linear_plus_mlp
 from deqn_jax.networks.lstm import create_lstm
@@ -74,21 +75,26 @@ def build_policy_net(model: ModelSpec, net_key, hidden_sizes, network_config):
     input_shift = None
     input_scale = None
     if input_scale_mode == "ergodic_std":
-        if model.steady_state_fn is None:
-            raise ValueError(
-                f"network.input_scale_mode='ergodic_std' requires model "
-                f"'{model.name}' to define steady_state_fn"
+        from deqn_jax.training.linearize import ergodic_state_std
+
+        erg_std = ergodic_state_std(model)
+        std_np = np.asarray(erg_std)
+        near_zero = np.flatnonzero(std_np <= 1e-6)
+        if near_zero.size > 0:
+            state_names = model.state_names or tuple(
+                f"state_{i}" for i in range(model.n_states)
             )
-        from deqn_jax.training.linearize import (
-            compute_ergodic_covariance,
-            linearize_model,
-        )
+            bad = ", ".join(f"{state_names[i]}={std_np[i]:.3e}" for i in near_zero)
+            raise ValueError(
+                f"network.input_scale_mode='ergodic_std' cannot normalize model "
+                f"'{model.name}': ergodic std is zero or near-zero (<= 1e-6) for "
+                f"state(s) {bad}; dividing by a tiny scale would turn the network "
+                "into a step function. Use input_scale_mode='ss' instead."
+            )
 
         ss_state, _ = model.steady_state_fn(model.constants)
-        _, Q = linearize_model(model, verbose=False)
-        sigma = compute_ergodic_covariance(Q, model, verbose=False)
         input_shift = ss_state
-        input_scale = jnp.maximum(jnp.sqrt(jnp.maximum(jnp.diag(sigma), 0.0)), 1e-6)
+        input_scale = erg_std
     elif model.steady_state_fn is not None:
         ss_state, _ = model.steady_state_fn(model.constants)
         input_shift = ss_state

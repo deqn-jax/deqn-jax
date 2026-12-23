@@ -37,6 +37,11 @@ in any minor version bump.
   known exact policy.
 - `deqn_jax.plots.solution`: equation-error histograms, policies on the
   simulated path, network against the exact solution, simulated states.
+- Ergodic-scale input normalization (`network.input_scale_mode: ergodic_std`
+  for `mlp`, `linear_plus_mlp` and `disaster_policy_net`) and steady-state
+  seeding/resets (`ss_reset_mode: ergodic_std`, ±1.0 std initial batch and
+  ±1.5 std resets), backed by `ergodic_state_std` in
+  `deqn_jax.training.linearize`; defaults (`ss`, `relative`) are unchanged.
 
 ### Removed
 

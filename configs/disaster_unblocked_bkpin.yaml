@@ -1,11 +1,15 @@
 # Disaster model — unblocked BK-pin arm (ergodic scaling + ergodic resets + no anchor + free K/F).
 #
 # Tests the 5 mechanical fixes identified by the 2026-11-25 solver diagnostic:
-#   1. bk_pin: true         — structural BK selection at s* (no anchor needed for stability)
+#   1. bk_pin: true         — level and slope at s* fixed to the BK rule (away from s* nothing is guaranteed)
 #   2. anchor/jac_weight: 0 — frees nonlinear curvature beyond first order
 #   3. kf_names: []         — frees F_p, K_p, F_w, K_w to bend nonlinearly
 #   4. input_scale_mode: ergodic_std — fixes the 68x input scale distortion in tanh
 #   5. ss_reset_mode: ergodic_std    — removes 6-7 sigma multiplicative reset spikes
+#
+# Also differs from configs/disaster_gated_pcgrad_bkpin.yaml in two other respects:
+#   - optimizer.learning_rate: 1e-4 -> 3e-4
+#   - gradient_surgery: pcgrad dropped (reverts to default none; anchor_gate also dropped as anchor_weight=0)
 model: disaster
 episodes: 3000
 batch_size: 64

@@ -203,7 +203,16 @@ class TrainConfig(_ConfigBase):
     )
     ss_reset_mode: str = Field(
         default="relative",
-        description="Perturbation shape used by `ss_reset_frac` (and initial batch seeding when `ergodic_std`): `relative` (default: `ss_state * (1 + U[-0.05, 0.05])`) or `ergodic_std` (`ss_state + U[-1.5, 1.5] * erg_std`, scaled to the linearized ergodic state stds so zero-SS states like `m_p` are perturbed and tight states like `mu_z` are not thrown 6-7σ).",
+        description=(
+            "Perturbation shape used by `ss_reset_frac` and initial batch seeding: "
+            "`relative` (default: resets draw `ss_state * (1 + U[-0.05, 0.05])`, "
+            "initial batch uses `init_state_fn`) or `ergodic_std` (initial batch "
+            "draws `ss_state + U[-1.0, 1.0] * erg_std` and resets draw "
+            "`ss_state + U[-1.5, 1.5] * erg_std`, scaled to the linearized ergodic "
+            "state stds so zero-SS states like `m_p` are perturbed and tight states "
+            "like `mu_z` are not thrown 6-7σ; with `ss_reset_frac=0` only the "
+            "initial batch is affected)."
+        ),
     )
 
     initialize_each_episode: bool = Field(
