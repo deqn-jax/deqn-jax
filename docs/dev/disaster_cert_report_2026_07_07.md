@@ -799,6 +799,9 @@ JAX_ENABLE_X64=1 uv run python scripts/cert/disaster_ss_probe.py \
 
 ## Bounded training rollouts on the unblocked arm (2026-12-24)
 
+> **Superseded in part the same day: 7 of 8 seeds, not "always".** Seeds `4–7` were then
+> trained with and without the bound, nothing else changed; see *Paired runs* below.
+
 **Arm.** `configs/experiments/disaster_unblocked_bkpin_bounded.yaml`: the unblocked
 `bk_pin` arm plus `rollout_max_sigma: 4.0`, which restarts a training path near the
 steady state once it runs beyond 4 RMS ergodic standard deviations. The residual and
@@ -829,3 +832,29 @@ Reproduce: `scripts/cert/disaster_ss_probe.py`, `scripts/cert/ewm_stress_table.p
 (`--stress-config configs/experiments/disaster_elbcov.yaml --linear-baseline`) and
 `scripts/cert/ergodic_residuals.py` on the four checkpoints. The first-order residual at
 the rest point comes from the same solve applied to the linear rule.
+
+### Paired runs, seeds `4–7`: the bound helps and is not enough
+
+Own-path RMS over the first-order rule's (2,000 quarters, median of 5 shock seeds,
+`ergodic_residuals.py`; below 1 is better than first order):
+
+| seed | without the bound | with the bound | paths restarted in training |
+|---|---|---|---|
+| 4 | **182, failed** | 0.35 | 88 |
+| 5 | **211, failed** | **137, failed** | 81,192 |
+| 6 | 0.14 | 0.13 | 1 |
+| 7 | **155, failed** | 0.16 | 16 |
+
+- **Rule, fixed before the runs were scored:** a run fails if one of 32 paths of 10,000
+  quarters ends beyond 4 RMS ergodic standard deviations, or its own-path error is not
+  below first order's. In every failed run 31 or 32 of the 32 paths end out there. In bounded
+  seed `4`, 3 of 32 paths cross the line briefly and return.
+- **Verdict:** "the bound always holds" is refuted. Pooled with the earlier runs (which
+  count seed `1` twice without the bound), 1 failure in 8 with it against 5 in 8 without:
+  one-sided Fisher p = 0.059, suggestive and short of the stated threshold.
+- **A small loss does not show the failure.** Bounded seed `5` ends at a loss of 1.0e-6, like
+  the healthy runs, because runaway paths are restarted before they are scored. Its restarts
+  never die out: about 44 per episode over the last 250 episodes. In the healthy runs they
+  fall to at most 4 per 250 episodes.
+- **The low-investment check misses these failures:** on its 5 paths of 10,000 quarters none reaches `i ≤ 0.42` at `R ≤ 1.001`.
+  Judge by the own-path error.
