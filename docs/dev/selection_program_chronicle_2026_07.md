@@ -453,6 +453,8 @@ that training found anything.
 
 **Corrected 2026-12-23: 2/3.** On long paths seed `1` falls into a permanent low-investment state at the rate floor (5 of 5 shock seeds); seeds `0` and `2` hold. Numbers in the certificate report.
 
+**Update 2026-12-24: 4/4 with bounded training rollouts.** Restarting training paths beyond 4 ergodic standard deviations (`rollout_max_sigma: 4.0`), seeds `0–3` all hold on long paths; see the certificate report for what this does and does not show.
+
 Diagnosed why the corrected disaster arm stayed pinned to `π_BK`: `input_scale = max(|ss|, 0.01)` distorted normalized `1σ` inputs by `67.8×` (`mu_z` `0.0072` vs `m_p` `0.49`), multiplicative `±5%` `ss_reset` threw `mu_z`/`eps` `6–7σ` (`87×` loss jump), `kf_names` froze the Calvo heads, and `anchor_weight = 1.0` (`aux_anchor = 3.42e-3` vs `base_loss = 4.57e-7` at the nonlinear solution) locked the optimum onto `π_BK`.
 
 Removing all five bottlenecks (`configs/disaster_unblocked_bkpin.yaml`: `bk_pin: true`, `anchor/jac_weight = 0`, `kf_names: []`, `network.input_scale_mode: ergodic_std`, `ss_reset_mode: ergodic_std`, 3000 episodes, `GH-243`, `fp64`, DGX GB10, seeds `0–2`):

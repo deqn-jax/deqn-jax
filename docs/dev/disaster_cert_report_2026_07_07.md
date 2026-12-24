@@ -796,3 +796,36 @@ JAX_ENABLE_X64=1 uv run python scripts/cert/disaster_ss_probe.py \
 - **Cross-seed agreement:** nonlinear shift `|π − π_BK|` median `0.69–1.00%` (max `8.11%`); cross-seed gap median `0.23–0.55%`; cosine similarity of `(π_s0 − π_BK)` vs `(π_s1 − π_BK)` = `+0.9394`.
 - **Held-out ELB stress grid (`ewm_stress_table.py`, `configs/experiments/disaster_elbcov.yaml`, `(E[r])²` units):** `stress max(all eqs)` `1.905e-5 / 1.430e-5 / 1.306e-4` (median `1.905e-5`) vs `1.229e-2` for `linear_bk`; `base total` `1.143e-3 / 2.698e-3 / 1.697e-3` (median `1.697e-3`) vs `4.288e-2` for `linear_bk`.
 - **Falsifier (`bk_pin_slope_only`, freeing `δ(s*)`):** improved `max|E[r(ŝ)]|` on seed `0` (`3.86e-4`) but drifted `12.56%` (`drift@100 = 20.06%`, own RMS `2.64e-1`) on seed `1`; rejected in favor of full `bk_pin`.
+
+## Bounded training rollouts on the unblocked arm (2026-12-24)
+
+**Arm.** `configs/experiments/disaster_unblocked_bkpin_bounded.yaml`: the unblocked
+`bk_pin` arm plus `rollout_max_sigma: 4.0`, which restarts a training path near the
+steady state once it runs beyond 4 RMS ergodic standard deviations. The residual and
+the evaluation are unchanged. Corrected equations, `p_disaster = 0`, 3000 episodes,
+training seeds `0–3`, `checkpoint_003000.eqx`, `fp64`.
+
+| | s0 | s1 | s2 | s3 | first order |
+|---|---|---|---|---|---|
+| paths restarted in training | 0 | 581 | 26 | 3 | – |
+| low-investment quarters, 5 paths of 10,000 | 0 | 0 | 0 | 0 | 0 |
+| own-path RMS over first order's, 2,000 quarters, median [min, max] | 0.161 [0.151, 0.181] | 0.121 [0.100, 0.141] | 0.160 [0.145, 0.177] | 0.136 [0.113, 0.140] | 1 |
+| stress grid, max per-equation `(E[r])²` | 1.90e-5 | 5.07e-5 | 9.43e-5 | 1.28e-4 | 1.23e-2 |
+| `max abs(E[r])` at the solved rest point | 1.07e-3 | 1.10e-3 | 1.24e-3 | 1.14e-3 | 1.22e-3 |
+
+- **Earned:** the long paths and the stress grid. No run enters the low-investment
+  state; own-path errors are 5.5 to 10 times below first order.
+- **Not earned:** `ρ(s*) = 0.9870`, `max|dSS| = 0` and `‖ŝ − s*‖ = 0.055%` hold for the
+  first-order rule too. At the rest point itself the networks are no more accurate
+  than first order, because `bk_pin` fixes the level there.
+- **Cause, not proven:** without the bound, seeds `0` and `2` held and seed `1` failed in
+  both of its runs. Two failures in four against none in four is weak evidence by count
+  alone. The mechanism is visible in seed `1`, whose 581 restarts come in bursts and stop
+  after episode 1519.
+- **Seeds differ:** the cosine between two seeds' corrections to first order is 0.70 to
+  0.98; seed `2` is the outlier.
+
+Reproduce: `scripts/cert/disaster_ss_probe.py`, `scripts/cert/ewm_stress_table.py`
+(`--stress-config configs/experiments/disaster_elbcov.yaml --linear-baseline`) and
+`scripts/cert/ergodic_residuals.py` on the four checkpoints. The first-order residual at
+the rest point comes from the same solve applied to the linear rule.

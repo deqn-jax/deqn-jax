@@ -268,7 +268,7 @@ def print_tables(result):
     )
     print("|---|---:|---|---:|---|---:|---:|")
     for r in result["episodes"]:
-        if r["policy"] == result["labels"][2]:
+        if r["policy"] != "bk":
             for e in r["events"]:
                 v = e["residuals_gh3"]
                 print(
@@ -316,9 +316,9 @@ def main():
         ap.error(
             "positive lengths/batches required; long path must cover every path length"
         )
-    if len(seeds) != len(set(seeds)) or len(args.checkpoints) != 3:
+    if len(seeds) != len(set(seeds)) or len(args.checkpoints) < 2:
         ap.error(
-            "provide distinct simulation seeds and exactly three checkpoints (training seeds 0,1,2 in order)"
+            "provide distinct simulation seeds and at least two checkpoints (training seeds 0,1,... in order)"
         )
     args.output_dir.mkdir(parents=True, exist_ok=True)
     if (args.output_dir / "ergodic_residuals.json").exists():
@@ -352,7 +352,7 @@ def main():
     policies = [jax.jit(bk)] + [
         jax.jit(lambda states, net=net: net(states)) for net in networks
     ]
-    labels = ["bk"] + [f"network_s{i}" for i in range(3)]
+    labels = ["bk"] + [f"network_s{i}" for i in range(len(networks))]
     names = model.equation_names
     ev3 = [expected_magnitudes(model, p, 3, args.batch_size) for p in policies]
     ev5 = [expected_magnitudes(model, p, 5, min(4, args.batch_size)) for p in policies]
@@ -439,10 +439,10 @@ def main():
         states = [p["states"][args.burn_in : args.burn_in + n] for p in paths]
         # Cache each required policy/source pairing once for both horizons.
         errors = {(0, s): ev3[0](x) for s, x in enumerate(states)}
-        for k in range(1, 4):
+        for k in range(1, len(policies)):
             for s in (0, k):
                 errors[k, s] = ev3[k](states[s])
-        for k in range(1, 4):
+        for k in range(1, len(policies)):
             total_net[k - 1].append(np.concatenate([errors[k, 0], errors[k, k]]))
             total_bk[k - 1].append(np.concatenate([errors[0, 0], errors[0, k]]))
             for length in lengths:
@@ -549,7 +549,7 @@ def main():
                 np.concatenate(total_net[k]), np.concatenate(total_bk[k]), names
             ),
         )
-        for k in range(3)
+        for k in range(len(networks))
     ]
     result["directions_pooled"] = direction_stats(
         np.concatenate(pooled_corrections, axis=1),
@@ -558,7 +558,7 @@ def main():
     )
     result["episode_common_windows"] = []
     for row in result["episodes"]:
-        if row["policy"] != "network_s1":
+        if row["policy"] == "bk":
             continue
         seed = row["simulation_seed"]
         for event in row["events"]:
@@ -575,7 +575,13 @@ def main():
                     min_R=float(rate.min()),
                 )
             result["episode_common_windows"].append(
-                dict(simulation_seed=seed, start=start, end=end, policies=others)
+                dict(
+                    policy=row["policy"],
+                    simulation_seed=seed,
+                    start=start,
+                    end=end,
+                    policies=others,
+                )
             )
     np.savez_compressed(args.output_dir / "paths_and_residuals.npz", **arrays)
     result["raw_arrays"] = (
