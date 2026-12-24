@@ -49,6 +49,7 @@ in any minor version bump.
 
 ### Removed
 
+- Python 3.10 support: the package requires Python 3.11+ and JAX 0.9.0+.
 - The disaster network's three output reparametrizations (`reparam_*` options);
   no shipped config enabled them. A saved run that did is refused on load.
 - The unused `ModelSpec.state_bounds` field. Use `definition_bounds` for

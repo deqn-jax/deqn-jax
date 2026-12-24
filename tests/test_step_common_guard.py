@@ -21,9 +21,9 @@ platform the test compares exactly: loss histories bit-for-bit and
 parameter-leaf hashes.
 
 Anywhere else the case is **skipped before it trains**, with a message naming
-both platform keys. A tolerance was tried and does not save it: ubuntu CI runs
-jax 0.6.2 with x64 enabled process-wide by an earlier test, and the same two
-episodes land three times away (0.0077 vs 0.0026 on ``bm_standard``) — a
+both platform keys. A tolerance was tried and does not save it: on ubuntu with
+jax 0.6.2 and x64 enabled process-wide by an earlier test, the same two
+episodes landed three times away (0.0077 vs 0.0026 on ``bm_standard``) — a
 different trajectory, not last-bit drift. So this is a maintainer-side net for
 refactors of the five variants, not a CI assertion: run it locally before and
 after touching them, and it costs CI nothing.
@@ -151,9 +151,7 @@ def test_train_step_variant_matches_reference(case_name):
 
     # Checked BEFORE training: off the recording platform the recorded numbers
     # carry no signal, and running anyway would only burn CI minutes. The gap
-    # is not last-bit noise a tolerance could absorb — ubuntu CI runs jax 0.6.2
-    # with x64 enabled process-wide by an earlier test, and the same two
-    # episodes land 3x away (0.0077 vs 0.0026 on bm_standard).
+    # is not last-bit noise a tolerance could absorb (see the module docstring).
     if here != ref_platform:
         pytest.skip(
             f"{case_name}: recorded reference does not apply here — running "

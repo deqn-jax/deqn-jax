@@ -7,7 +7,7 @@ for the research program certifying those solutions.
 - **Nature**: research. Relaxed, per tool: pyright stays `basic` and advisory, outside the gate (strict mode drowns in JAX/Equinox partial stubs); no coverage threshold; ruff selects `E,F,I,W` — tightening to `B,N,UP,RUF` is deferred to its own lane with two exemptions (economics variable names, Greek in docstrings); no pre-commit hook. Everything else: production discipline.
 - **Cost of breakage**: public research code — wrong conclusions and lost collaborator trust, worse than a crash. Solver claims are gated by certificates, never by green tests alone.
 - **Consumers**: collaborators and course students reading the public repo and the docs site; the research program consuming the certificates. Breakage surfaces as a wrong research conclusion, caught by the certificate stack or by a reader, not by a crash.
-- **Stack**: Python ≥3.10; JAX ≥0.4.20 + Equinox ≥0.11 + Optax ≥0.2; Pydantic v2 configs; uv. No TensorFlow, no PyTorch, no Keras.
+- **Stack**: Python ≥3.11; JAX ≥0.9.0 + Equinox ≥0.11 + Optax ≥0.2; Pydantic v2 configs; uv. No TensorFlow, no PyTorch, no Keras.
 - **Gate**: `make check` (`make check-fast` skips the `slow` tests).
 - **Layout**: code map — one line per component in *Project structure* (no component READMEs yet; the first to add one moves the line there); gotchas — the graph, as rules on contour `#1`.
 - **Feedback reflection**: yes.

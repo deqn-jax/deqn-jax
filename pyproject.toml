@@ -3,7 +3,7 @@ name = "deqn-jax"
 version = "0.2.0"
 description = "Pure JAX implementation of Deep Equilibrium Networks for economics"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = {text = "MIT"}
 authors = [
     {name = "Anna Smirnova", email = "anna.smirnova@unil.ch"},
@@ -17,8 +17,8 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "jax>=0.4.20",
-    "jaxlib>=0.4.20",
+    "jax>=0.9.0",
+    "jaxlib>=0.9.0",
     "equinox>=0.11.0",
     "optax>=0.2.0",
     "numpy>=1.24.0",
@@ -29,7 +29,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-cuda = ["jax[cuda12]>=0.4.20"]
+cuda = ["jax[cuda12]>=0.9.0"]
 wandb = ["wandb>=0.15.0"]
 docs = [
     "mkdocs>=1.6",
@@ -112,7 +112,7 @@ markers = [
 [tool.ruff]
 extend-exclude = ["scripts/local"]
 line-length = 88
-target-version = "py310"
+target-version = "py311"
 
 [tool.pyright]
 # Pylance reads this section automatically; no .vscode/settings.json
@@ -134,7 +134,7 @@ exclude = [
     "dynare/",
     "docs/",
 ]
-pythonVersion = "3.10"
+pythonVersion = "3.11"
 typeCheckingMode = "basic"
 reportMissingTypeStubs = false
 reportPrivateImportUsage = false

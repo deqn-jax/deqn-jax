@@ -254,13 +254,7 @@ def _load_checkpoint(checkpoint_path, cfg, record, *, allow_mismatch, policy_onl
     episode = _checkpoint_episode(checkpoint_path, record)
     # Match recorded dtype locally without mutating the caller's global x64 flag.
     use_x64 = record["dtype"] == "float64" if record else jax.config.x64_enabled
-    if hasattr(jax, "enable_x64"):
-        precision_context = jax.enable_x64(use_x64)
-    else:  # JAX < 0.8
-        from jax.experimental import enable_x64
-
-        precision_context = enable_x64(use_x64)
-    with precision_context, jax.default_matmul_precision("highest"):
+    with jax.enable_x64(use_x64), jax.default_matmul_precision("highest"):
         from deqn_jax.models.folder import register_checkpoint_model
 
         register_checkpoint_model(checkpoint_path, config.model)
