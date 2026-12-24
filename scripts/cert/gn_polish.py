@@ -118,6 +118,8 @@ def main() -> None:
         # reparam flags, kf_names, output_links) change the forward graph, and
         # a hand-picked kwargs subset silently produced a structurally
         # different net — the same template class of bug as the irf.py loader.
+        # Read the resolved run-local config, never a recipe/experiment arm:
+        # moving configs/ YAMLs must not change the checkpoint's forward graph.
         with open(Path(args.ckpt).parent / "config.yaml") as f:
             run_cfg = yaml.safe_load(f)
         wide_cfg_dict = dict(run_cfg.get("network", {}))

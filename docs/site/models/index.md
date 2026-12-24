@@ -3,16 +3,7 @@
 A model is one object: a **`ModelSpec`**. You supply the states, the equilibrium
 conditions in residual form, the transition law, the calibration, and a steady
 state; the framework supplies the network, the solver, and the diagnostics. The
-[Method Zoo](../method-zoo/index.md) parts plug into any conforming `ModelSpec`
-unchanged.
-
-```python
-from deqn_jax.api import ModelSpec, register_model, TrainConfig, train_from_config
-
-MODEL = ModelSpec(name="my_model", ...)   # states, equations, dynamics, SS, calibration
-register_model(MODEL, description="my custom model")
-policy_net, history = train_from_config(TrainConfig(model="my_model", episodes=2000))
-```
+[Method Zoo](../method-zoo/index.md) parts can be selected subject to their validated compatibility constraints.
 
 ## Two ways in
 
@@ -51,8 +42,8 @@ the autodiff page covers the autodiff POCs.
     `deqn_jax.api` are the stable contract; everything imported from internal
     submodules may be refactored without notice.
 
-## Automating it
+## Automation
 
-If your model lives in a paper rather than your head, the
-[deqn-agent stack](../ecosystem/deqn-agent.md) turns a `ModelSpec`-conforming
-`model.py` (or a full paper) into a trained, verified policy.
+External integrations can use `deqn_jax.api`; see
+[the integration note](../ecosystem/deqn-agent.md). They still need independent
+checks of the supplied economics.

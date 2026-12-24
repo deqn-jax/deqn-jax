@@ -1,6 +1,10 @@
-"""``deqn-jax verify``: is a model folder's run a solution? Writes report.html."""
+"""Check a model-folder run and write report.html; --exact checks without a report.
+
+Exit 0 when check_solution reports solved, otherwise 1.
+"""
 
 import sys
+from pathlib import Path
 
 
 def add_parser(subparsers):
@@ -20,6 +24,10 @@ def add_parser(subparsers):
 
 
 def _verify_exact(folder):
+    from deqn_jax.runtime import resolve_runtime
+
+    resolve_runtime(config_path=Path(folder) / "train.yaml")
+
     from deqn_jax.evaluate.solution import check_solution, print_solution_check
     from deqn_jax.models.folder import (
         folder_model_name,
@@ -45,11 +53,18 @@ def _verify_exact(folder):
 def run(args):
     if args.exact:
         _verify_exact(args.folder)
-    from deqn_jax.evaluate.report import check_run, write_report
-    from deqn_jax.evaluate.solution import print_solution_check
     from deqn_jax.models.folder import find_run
+    from deqn_jax.runtime import resolve_runtime
 
     run_dir = find_run(args.folder, args.run)
+    ckpt_cfg = run_dir / "checkpoints" / "config.yaml"
+    resolve_runtime(
+        config_path=ckpt_cfg if ckpt_cfg.exists() else Path(run_dir) / "train.yaml"
+    )
+
+    from deqn_jax.evaluate.report import check_run, write_report
+    from deqn_jax.evaluate.solution import print_solution_check
+
     check, net, model = check_run(run_dir)
     report = write_report(run_dir, check, net, model)
     print(f"Run: {run_dir}")

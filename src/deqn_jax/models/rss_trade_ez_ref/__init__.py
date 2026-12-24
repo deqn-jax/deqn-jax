@@ -1,17 +1,7 @@
-"""RSS-2019 three-country trade DSGE with Epstein–Zin preferences.
+"""RSS (2019) 3-country trade DSGE with Epstein–Zin preferences (reference layout: 31 states, 73 policies, 82 residuals).
 
-``rss_trade_ez_ref`` is the Phase-0 **faithful replica** of the reference
-solution's function: 31 states (economic states plus the reference's training
-scaffolding held at converged values), 73 policies in the reference's order,
-82 residuals with the reference's names. It exists so that a trained
-reference checkpoint can be loaded into ``network.type: rss_market_clearing_net``
-and its policies reproduced exactly (the port's gate A); a Phase-1 variant
-with a cleaned layout is to be built on top of it, one flagged change at a
-time.
-
-Two-stage loss hooks carry the three expectation-bearing blocks (certainty
-equivalent, bond Euler, capital Euler); the standard ``equations_fn`` path is
-equivalent because each is linear in its expectation.
+Two-stage hooks carry the three expectation blocks (certainty equivalent, bond
+Euler, capital Euler); ``rss_market_clearing_net`` reproduces reference checkpoints.
 """
 
 from deqn_jax.models.rss_trade_ez_ref.definitions import make_definitions

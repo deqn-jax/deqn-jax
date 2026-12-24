@@ -1,6 +1,6 @@
 # Installation
 
-DEQN-JAX requires Python 3.10+.
+DEQN-JAX requires Python 3.11+ and JAX 0.9.0+.
 
 ## From source (alpha)
 

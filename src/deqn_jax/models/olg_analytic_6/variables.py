@@ -1,28 +1,11 @@
-"""6-agent OLG with analytic closed-form solution (Krueger & Kubler 2004).
+"""Variables for 6-agent OLG (Krueger & Kubler 2004): ``k'^h = beta_h * inc^h``.
 
-Six overlapping generations, log utility, Cobb-Douglas production, i.i.d.
-shocks on TFP (eta) and depreciation (delta). Only agent 1 works. Agents
-1..A-1 save; agent A consumes all income. Borrowing constraint k' >= 0
-enforced via softplus output on the policy network.
-
-Closed form:
-    k'^h = beta_h * inc^h,
-    beta_h = beta * (1 - beta^(A-h)) / (1 - beta^(A-h+1))
-
-independent of shock realisation. Used as the oracle for validating the
-trained DEQN.
-
-State representation (minimal): [k^2, k^3, k^4, k^5, k^6, eta, delta].
-Agent 1 is newborn with k^1 = 0, so k^1 is implicit. (eta, delta) carry
-the current-period shock realisation.
-
-Shock structure: 2 independent binary shocks. Framework-side, we use
-Gauss-Hermite with n=2 points per shock (nodes at +-1 with weight 0.5).
-The 2D tensor product gives 4 nodes at the corners of +-1 x +-1, with
-uniform weights 0.25 -- exactly Simon's 4-state uniform expectation.
+States ``(k2..k6, eta, delta)`` (newborn ``k1 = 0`` implicit); policies ``(s1..s5)``
+(non-negative via softplus; agent 6 consumes all). 2 binary shocks integrated
+exactly by 2-point Gauss-Hermite (4 uniform corners ``+-1 x +-1``).
 """
 
-import jax.numpy as jnp
+import numpy as np
 
 from deqn_jax.models.variable_spec import VariableSpec
 
@@ -49,8 +32,8 @@ CONSTANTS = {
 }
 
 # Savings are non-negative; softplus output via inf upper bound.
-POLICY_LOWER = jnp.zeros(A - 1)
-POLICY_UPPER = jnp.full(A - 1, jnp.inf)
+POLICY_LOWER = np.zeros(A - 1, dtype=np.float64)
+POLICY_UPPER = np.full(A - 1, np.inf, dtype=np.float64)
 
 N_SHOCKS = 2
 

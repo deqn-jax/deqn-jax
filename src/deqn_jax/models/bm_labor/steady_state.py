@@ -1,27 +1,8 @@
-"""Steady state and init-state sampler for Brock-Mirman with endogenous labor.
+"""Closed-form steady state (log utility, ``gamma=1``) and uniform init sampler for ``bm_labor``.
 
-Analytical derivation at z=0 (Z=1). From:
-
-    Euler:    1 = beta * (1 - delta + alpha * K^{alpha-1} * L^{1-alpha})
-    Resource: C = Y - delta K = K^alpha L^{1-alpha} - delta K
-    Labor:    psi * L^theta = w / C = (1 - alpha) (K/L)^alpha / C
-
-Let kappa = K/L. Euler gives
-
-    kappa = ((1/beta - 1 + delta) / alpha)^(1/(alpha - 1))
-
-(independent of L -- standard Cobb-Douglas result). Resource constraint
-gives C = L (kappa^alpha - delta kappa). Substituting into the labor FOC
-and collecting,
-
-    L^(theta + 1) = (1 - alpha) / [psi * (1 - delta * kappa^{1-alpha})]
-
-which pins down L_ss. Then K_ss = kappa * L_ss. The labor FOC above uses
-log utility (u'(C) = 1/C), and ``steady_state`` does not read ``gamma``:
-for gamma != 1 the returned point is not the steady state.
-
-Init sampling: uniform rect covering the brock_mirman-matching training
-domain (easier side-by-side comparison).
+With ``kappa = K/L = ((1/beta - 1 + delta) / alpha) ** (1/(alpha - 1))``:
+``L_ss = ((1 - alpha) / (psi * (1 - delta * kappa**(1 - alpha)))) ** (1/(theta + 1))``,
+``K_ss = kappa * L_ss``. (Does not read ``gamma``.)
 """
 
 import math

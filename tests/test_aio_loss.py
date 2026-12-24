@@ -132,21 +132,12 @@ def test_aio_estimator_beats_mse_bias():
 
 
 # ---------------------------------------------------------------------------
-# Statistical properties (two-stage combine_fn path)
+# Two-stage models require a linearity declaration that ModelSpec does not carry
 # ---------------------------------------------------------------------------
 
 
 def _two_stage_setup():
-    """Synthetic two-stage model with a LINEAR combine_fn.
-
-    inside g = p + x*eps + eps^2 with eps ~ N(0,1)  =>  E[g] = p + 1
-    combine r = 2*E[g] + 1                          =>  r = 2p + 3
-
-    Linear combine isolates the aio grouping/product wiring from the
-    (separate, documented) Jensen bias of a nonlinear combine_fn. The
-    eps^2 term gives Var(ghat) > 0 even under antithetic pairing, so
-    the mse path is measurably biased here too.
-    """
+    """An affine combine_fn is still undeclared and must not bypass the AiO gate."""
 
     def step_fn(state, policy, shock, constants):
         return shock  # next_state IS the shock
@@ -179,27 +170,17 @@ def _two_stage_setup():
     return model, states, policy_fn
 
 
-def test_aio_two_stage_unbiased():
+def test_aio_two_stage_requires_declared_linearity():
     model, states, policy_fn = _two_stage_setup()
-    # r = 2p + 3 exactly (linear combine, E[g] = p + 1)
-    exact = float(jnp.mean((2.0 * 0.33 + 3.0) ** 2))
-
-    keys = jax.random.split(jax.random.PRNGKey(2), N_KEYS)
-
-    def one(k, choice):
-        loss, _ = compute_loss(
-            model, policy_fn, states, k, mc_samples=MC_SAMPLES, loss_choice=choice
+    with pytest.raises(ValueError, match="two-stage.*combine_fn"):
+        compute_loss(
+            model,
+            policy_fn,
+            states,
+            jax.random.PRNGKey(2),
+            mc_samples=MC_SAMPLES,
+            loss_choice="aio",
         )
-        return loss
-
-    aio = np.asarray(jax.jit(jax.vmap(lambda k: one(k, "aio")))(keys))
-    mse = np.asarray(jax.jit(jax.vmap(lambda k: one(k, "mse")))(keys))
-
-    se_aio = aio.std(ddof=1) / np.sqrt(N_KEYS)
-    se_mse = mse.std(ddof=1) / np.sqrt(N_KEYS)
-
-    assert mse.mean() - exact > 5 * se_mse, "two-stage mse bias not detectable"
-    assert abs(aio.mean() - exact) < 4 * se_aio
 
 
 # ---------------------------------------------------------------------------
@@ -252,9 +233,12 @@ def test_config_rejects_aio_with_quadrature():
         )
 
 
-def test_config_rejects_aio_with_one_sample():
+def test_setup_rejects_gaussian_aio_with_one_sample():
+    from deqn_jax.training.validate import _resolve_model_for_training
+
+    config = TrainConfig(model="brock_mirman", loss_choice="aio", mc_samples=1)
     with pytest.raises(ValueError, match="aio"):
-        TrainConfig(model="brock_mirman", loss_choice="aio", mc_samples=1)
+        _resolve_model_for_training(config)
 
 
 # ---------------------------------------------------------------------------

@@ -1,32 +1,4 @@
-"""I/O for Dynare reference artifacts (steady state, moments, IRFs, perturbation).
-
-Dynare ships a `.mod` model + a perturbation solver; running it produces a small
-set of CSV files that we treat as ground truth. This module loads those files
-and applies the DEQN ↔ Dynare name mapping so downstream eval / warm-start code
-can talk to either side without re-doing the parsing each time.
-
-Files we read:
-    dynare_ss.csv       — steady-state values (variable, value)
-    dynare_moments.csv  — ergodic mean & std (variable, mean, std)
-    dynare_ghx.csv      — perturbation policy Jacobian on lagged states
-                          (rows = variables, cols = `R(-1)`, …, `mu_z(-1)`)
-    dynare_ghu.csv      — perturbation policy Jacobian on shocks (rows = vars,
-                          cols = e_<shock>)
-    irf_e_<shock>.csv   — period × variable IRF to a 1σ shock impulse
-
-Two name conventions:
-    Dynare uses current-period names without `_lag` (e.g. `c`, `pi`, `i_var`).
-    DEQN policies use shorter aliases (`i` → Dynare `i_var`); states are
-    `_lag`-suffixed (`c_lag` ↔ Dynare `c(-1)` column / current `c` row).
-
-Public:
-    read_csv_matrix(path) → (col_names, rows_dict)
-    load_dynare_moments(dynare_dir) → Dict[var, {mean, std}]
-    load_dynare_jacobian(model, dynare_dir) → Array [n_policies, n_states]
-    load_dynare_irf(dynare_dir, shock_name) → Dict[var, List[float]]
-    deqn_policy_to_dynare(policy_name) → str
-    deqn_state_col_to_dynare(state_name) → str | None  (m_p has no ghx column)
-"""
+"""Load Dynare CSV outputs (moments, ``ghx``/``ghu``, IRFs) with DEQN name mapping."""
 
 from __future__ import annotations
 
@@ -37,19 +9,11 @@ from typing import Dict, List, Tuple
 import jax.numpy as jnp
 from jax import Array
 
-# ---------------------------------------------------------------------------
-# Name mapping
-# ---------------------------------------------------------------------------
-
-# DEQN policy name → Dynare variable name. Identity when not listed.
 _POLICY_ALIASES: Dict[str, str] = {
     "i": "i_var",
 }
 
-# DEQN state name → Dynare ghx column name (lagged endogenous label).
-# m_p is intentionally absent: it's an i.i.d. shock, has no ghx column, and
-# enters Dynare via ghu's e_mp column instead. Callers must handle m_p
-# specially (see load_dynare_jacobian).
+# DEQN state -> Dynare ghx column (m_p is i.i.d. and read from ghu's e_mp).
 _STATE_COL_MAP: Dict[str, str] = {
     "pi_lag": "pi(-1)",
     "k_lag": "k(-1)",
@@ -76,19 +40,8 @@ def deqn_state_col_to_dynare(state_name: str) -> str | None:
     return _STATE_COL_MAP.get(state_name)
 
 
-# ---------------------------------------------------------------------------
-# Raw CSV readers
-# ---------------------------------------------------------------------------
-
-
 def read_csv_matrix(path: str | Path) -> Tuple[List[str], Dict[str, List[float]]]:
-    """Read a Dynare-style CSV with one row per variable.
-
-    Returns:
-        ``(col_names, rows)`` where ``col_names`` is the header excluding the
-        leading variable column, and ``rows`` maps each row's variable name to
-        a list of floats (one per column).
-    """
+    """Read a variable-per-row CSV into ``(col_names, {var: [floats]})``."""
     path = Path(path)
     with open(path) as f:
         reader = csv.reader(f)
@@ -102,16 +55,8 @@ def read_csv_matrix(path: str | Path) -> Tuple[List[str], Dict[str, List[float]]
     return col_names, rows
 
 
-# ---------------------------------------------------------------------------
-# High-level loaders
-# ---------------------------------------------------------------------------
-
-
 def load_dynare_moments(dynare_dir: str | Path) -> Dict[str, Dict[str, float]]:
-    """Read ``dynare_moments.csv`` into ``{variable: {mean, std}}``.
-
-    Variable names are Dynare's (e.g. ``i_var``, ``c``, ``pi``).
-    """
+    """Read ``dynare_moments.csv`` into ``{dynare_var: {"mean", "std"}}``."""
     path = Path(dynare_dir) / "dynare_moments.csv"
     cols, rows = read_csv_matrix(path)
     if cols != ["mean", "std"]:
@@ -122,14 +67,7 @@ def load_dynare_moments(dynare_dir: str | Path) -> Dict[str, Dict[str, float]]:
 
 
 def load_dynare_jacobian(model, dynare_dir: str | Path) -> Array:
-    """Build a ``[n_policies × n_states]`` Jacobian from Dynare's ghx + ghu.
-
-    Used by ``warm_start_from_dynare`` and ``compare_to_dynare_ghx``. Each row is the
-    linearized response of one DEQN policy (mapped via ``_POLICY_ALIASES``) to
-    one DEQN state (mapped via ``_STATE_COL_MAP``). The exception is the
-    monetary-policy shock state ``m_p`` which is i.i.d.; its column is filled
-    from ``ghu``'s ``e_mp`` divided by ``model.constants["sigma_mp"]``.
-    """
+    """Build ``[n_policies, n_states]`` Jacobian from ``dynare_ghx.csv`` and ``dynare_ghu.csv`` (``m_p`` = ``e_mp / sigma_mp``)."""
     dynare_path = Path(dynare_dir)
     ghx_cols, ghx_rows = read_csv_matrix(dynare_path / "dynare_ghx.csv")
     ghu_cols, ghu_rows = read_csv_matrix(dynare_path / "dynare_ghu.csv")
@@ -165,7 +103,7 @@ def load_dynare_jacobian(model, dynare_dir: str | Path) -> Array:
             else:
                 col_name = deqn_state_col_to_dynare(sname)
                 if col_name is None:
-                    # Unknown state; leave row at 0.
+                    # Unknown state; leave column at 0.
                     continue
                 col_idx = ghx_cols.index(col_name)
                 J = J.at[pi, si].set(ghx_row[col_idx])
@@ -173,18 +111,13 @@ def load_dynare_jacobian(model, dynare_dir: str | Path) -> Array:
 
 
 def load_dynare_irf(dynare_dir: str | Path, shock_name: str) -> Dict[str, List[float]]:
-    """Load Dynare's IRF for a single shock.
-
-    Looks for ``irf_e_<shock_name>.csv`` (the ``e_`` prefix is Dynare's). The
-    file is period-major (rows = periods, columns = variables). Returns a dict
-    keyed by Dynare variable name with a list of floats per variable.
-    """
+    """Read ``irf_e_<shock_name>.csv`` into ``{dynare_var: [values_by_period]}``."""
     fname = f"irf_e_{shock_name}.csv"
     path = Path(dynare_dir) / fname
     with open(path) as f:
         reader = csv.reader(f)
         header = next(reader)
-        var_names = header[1:]  # skip the period column
+        var_names = header[1:]
         series: Dict[str, List[float]] = {v: [] for v in var_names}
         for row in reader:
             if not row:

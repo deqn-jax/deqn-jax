@@ -1,15 +1,6 @@
-"""CoverageConfig: EWM coverage-sampling settings.
+"""Coverage-only EWM sampling settings; no learned continuation surrogate.
 
-Off by default. When enabled, the residual loss is imposed on a mixture
-measure (base + stress + local pools) instead of the base batch alone.
-Stress seeds are drawn from ``stress_ranges`` and rolled ``rollout_horizon``
-steps through the exact transition; generated states are repaired (clipped)
-into ``repair_ranges`` before the residual is evaluated. The learned
-continuation surrogate is out of scope in v1 (irbc's expectation is cheap
-quadrature).
-
-Reference: Scheidegger & Schaab (2026), "Equilibrium World Models",
-arXiv:2606.23463 — the surrogate-free coverage arm.
+Scheidegger & Schaab (2026), Equilibrium World Models, arXiv:2606.23463.
 """
 
 from __future__ import annotations

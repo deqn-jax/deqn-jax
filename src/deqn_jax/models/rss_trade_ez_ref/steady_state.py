@@ -1,13 +1,4 @@
-"""Initial-state sampler for the RSS trade DSGE replica.
-
-No closed-form steady state exists for the asymmetric three-country economy
-(``steady_state_fn = None``). The sampler starts every path near the
-calibrated economy's deterministic rest point: capital at the reference
-steady-state stocks jittered multiplicatively, zero net foreign assets, zero
-tariffs, log-volatility at its unconditional mean, and the scaffolding columns
-at their converged values (``homo = homo_1 = A_min = U_store = 1``,
-``a_mask = 0``).
-"""
+"""Init sampler for RSS trade DSGE (``steady_state_fn=None``): jittered ``K_SS_REFERENCE``, ``A = tau = 0``, ``sigma_tau = bar_sigma_tau``, converged scaffolding."""
 
 from __future__ import annotations
 

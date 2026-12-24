@@ -1,46 +1,7 @@
-"""Equilibrium equations for the stochastic Brock-Mirman model.
+"""Euler residual for stochastic Brock-Mirman: ``u'(c) - beta * u'(c') * (1 + mpk' - delta)``.
 
-Residual form: raw Euler FOC,
-
-    resid = u'(c) - beta * u'(c') * (1 + mpk' - delta)
-
-which is MC-safe (linear in the shock-dependent quantity
-``u'(c') (1 + mpk' - delta)``) and at equilibrium has
-``E_eps[resid] = 0``. The framework's "average residuals over shocks,
-then square" aggregation applies directly.
-
-Why not a dimensionless ``resid / u'(c)``? It is MC-safe too, but at
-bad policies that drive consumption to zero it *shrinks* the residual
-magnitude (divides by ``u'(c)`` which blows up for small c), removing
-the gradient pressure that would otherwise push the policy away from
-the low-consumption region. Raw form keeps that pressure. The
-evaluation module reports log10|residual| of this raw residual, so its
-grades are in marginal-utility units, not the dimensionless Euler error
-of the standard DEQN diagnostic (Azinovic et al. 2022).
-
-Why not the RHS-normalized ``1 - u'(c) / (beta E[u'(c')(1+r'-delta)])``?
-That form requires computing the expectation *inside* the residual
-before taking MC samples (Simon's Gauss-Hermite notebook does
-this). With per-shock residual averaging the per-shock form becomes
-``1 - u'(c) / (beta u'(c'(eps))(1+r'(eps)-delta))``, which is biased
-under ``E[1/X] != 1/E[X]`` (Jensen). Good for deterministic or
-analytic-quadrature solvers, unsafe under MC.
-
-Parameterization note -- capital accumulation law.
-   Ours:       k' = (1 - delta) * k + s * Y(k, z)       [dynamics.py]
-   DEQN-MAO:   k' = sav_rate * (Y + (1 - delta) * k)    [their Variables.py]
-
-   Expanding DEQN-MAO: k' = s*Z*k^alpha + s*(1-delta)*k, whereas ours
-   has an unscaled (1 - delta)*k retention term. The two agree only at
-   delta = 1 (full depreciation) or s = 1, not in general. Our form is
-   the economically standard "savings rate out of net output plus
-   retained undepreciated capital"; DEQN-MAO's absorbs retained capital
-   into the savings decision. For the calibration used here (delta=0.1)
-   the two implementations visit different ergodic distributions even
-   with identical network + optimizer + shock setup, and cross-comparing
-   ergodic Euler error magnitudes against DEQN-MAO's brock_mirman
-   requires accounting for this difference. This port mirrors Simon's
-   Day-2 notebook, which uses the standard form.
+Linear in next-period quantities (MC-safe, in marginal-utility units). Capital
+follows ``k' = (1 - delta) * k + sav_rate * Y(k, z)`` (savings out of gross output).
 """
 
 from typing import Dict

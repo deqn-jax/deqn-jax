@@ -1,12 +1,4 @@
-"""Per-episode runtime controllers for the DEQN-JAX training loop.
-
-The small, Python-side (non-JIT) controllers that ``_run_training_loop``
-orchestrates each episode -- mid-training optimizer switch, LR / curriculum
-scaling, target-network update, NaN rollback, and early stop -- plus the three
-mutable runtime-state dataclasses they read/write. Kept out of trainer.py so
-the orchestrator body reads as the algorithm in order; trainer.py re-imports
-these under the same names.
-"""
+"""Python-side optimizer switching, schedules, target updates and recovery controls."""
 
 import math
 from dataclasses import dataclass
@@ -18,19 +10,14 @@ import jax.numpy as jnp
 from jax import Array
 
 from deqn_jax.optimizers.registry import OptimizerKind
-from deqn_jax.training.state_init import build_optimizer, switch_optimizer_config
+from deqn_jax.training.assemble import build_optimizer
+from deqn_jax.training.validate import switch_optimizer_config
 from deqn_jax.types import TrainState
 
 
 @dataclass
 class _OptimizerRuntime:
-    """Optimizer state that can be swapped mid-training.
-
-    Mutated in place by ``_maybe_switch_optimizer``; everything else
-    reads from it. Lives separately from ``TrainState`` because the
-    optimizer object itself, the train_step closure, and the schedule
-    function are Python-side (not part of the JIT-traced state).
-    """
+    """Mutable optimizer/step/schedule objects kept outside the JIT-traced TrainState."""
 
     opt: Any
     kind: OptimizerKind
@@ -41,11 +28,8 @@ class _OptimizerRuntime:
 
 @dataclass
 class _NanRollback:
-    """NaN recovery counters + last-known-good snapshot.
-
-    ``last_good_state`` is refreshed at every periodic checkpoint and
-    consumed by ``_handle_nan`` (roll-back path) and the end-of-training
-    fallback save-best.
+    """Recovery counters and snapshot; refreshed at finite periodic checkpoints
+    and optimizer switches, consumed by rollback and final save-best fallback.
     """
 
     enabled: bool
@@ -64,6 +48,11 @@ class _SaveBestTracker:
     grace: int = 0
 
 
+def _params_are_finite(params: Any) -> bool:
+    leaves = jax.tree.leaves(eqx.filter(params, eqx.is_array))
+    return all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in leaves)
+
+
 def _maybe_switch_optimizer(
     config,
     n_equations: int,
@@ -71,14 +60,13 @@ def _maybe_switch_optimizer(
     state: TrainState,
     runtime: _OptimizerRuntime,
     ep_num: int,
+    nan: Optional[_NanRollback] = None,
 ) -> Tuple[TrainState, bool]:
-    """Swap optimizer + train_step at config.switch_episode.
+    """At switch_episode, replace optimizer state and cycle; disable the LR schedule.
 
-    The new optimizer is built from ``switch_optimizer_config(config)``
-    (validated at setup) and the new step by ``build_step(opt, kind)``, the
-    constructor of the initial step. Returns ``(state, did_switch)``.
-    Mutates ``runtime`` in place. The caller resets early-stop counters when
-    did_switch is True.
+    Mutate runtime and return (state, did_switch); caller resets early stopping.
+    Refresh/clear nan.last_good_state by parameter finiteness so rollback cannot
+    restore a pre-switch optimizer layout into the new step.
     """
     if (
         runtime.switched
@@ -91,14 +79,19 @@ def _maybe_switch_optimizer(
     switch_cfg = switch_optimizer_config(config)
     new_opt, new_kind = build_optimizer(switch_cfg, n_equations)
     new_opt_state = new_opt.init(eqx.filter(state.params, eqx.is_array))
-    state = state._replace(opt_state=new_opt_state)
+    state = state._replace(opt_state=new_opt_state, episode=ep_num)
 
     runtime.opt = new_opt
     runtime.kind = new_kind
-    # Disable schedule after mid-training switch (uses constant LR).
     runtime.lr_schedule_fn = None
     runtime.train_step = build_step(new_opt, new_kind)
     runtime.switched = True
+    if nan is not None:
+        if _params_are_finite(state.params):
+            nan.last_good_state = state
+            nan.last_good_episode = ep_num
+        else:
+            nan.last_good_state = None
     if config.verbose:
         print(
             f"  >> Switched to {switch_cfg.name} "
@@ -113,34 +106,28 @@ def _episode_lr_scale(
     history: Dict[str, list],
     nan: _NanRollback,
     ep_num: int,
+    switched: bool = False,
 ) -> Tuple[Array, float]:
-    """Return ``(lr_scale jnp scalar, current_lr float for logging)``.
+    """Return (dynamic LR scale, logged LR), including rollback reduction.
 
-    With a schedule, ``lr_scale`` is the scheduled LR itself (the optimizer
-    was built with LR 1.0): the schedule is called as
-    ``fn(ep_num, last_loss)``, falling back to ``fn(ep_num)`` for optax
-    schedules that take one argument. Without one, ``lr_scale`` is a pure
-    multiplier on the optimizer's own LR. NaN-rollback LR reduction is
-    folded in via ``nan.lr_scale`` either way.
+    With scheduling, optimizer base LR is 1 and scale is the scheduled LR;
+    without it, scale multiplies optimizer LR. Try fn(ep, last_loss), then
+    fn(ep) for one-argument optax schedules.
     """
     if lr_schedule_fn is not None:
         last_loss = history["loss"][-1] if history["loss"] else None
         try:
             current_lr = float(lr_schedule_fn(ep_num, last_loss)) * nan.lr_scale
         except TypeError:
-            # optax schedules accept a single positional arg; fall back.
             current_lr = float(lr_schedule_fn(ep_num)) * nan.lr_scale
         return jnp.array(current_lr), current_lr
-    current_lr = config.optimizer.learning_rate * nan.lr_scale
+    opt_cfg = switch_optimizer_config(config) if switched else config.optimizer
+    current_lr = opt_cfg.learning_rate * nan.lr_scale
     return jnp.array(nan.lr_scale), current_lr
 
 
 def _episode_shock_scale(config, ep_num: int) -> Array:
-    """Curriculum ramp + per-shock mask, fused into one shock_scale array.
-
-    Returns a scalar when shock_mask is None, otherwise a vector
-    [n_shocks]. Broadcasting in loss.py handles either shape.
-    """
+    """Multiply the curriculum ramp by shock_mask; return scalar or [n_shocks]."""
     if config.curriculum_episodes > 0 and ep_num < config.curriculum_episodes:
         t = ep_num / config.curriculum_episodes
         scale = config.curriculum_start + (1.0 - config.curriculum_start) * t
@@ -174,13 +161,12 @@ def _handle_nan(
     ep_num: int,
     loss_val: float,
 ) -> Tuple[TrainState, str]:
-    """Detect NaN/Inf loss and decide rollback vs stop vs proceed.
+    """Return (state, rollback|stop|proceed) for nonfinite loss or parameters.
 
-    Returns ``(state, action)`` where action is one of
-    ``"rollback" | "stop" | "proceed"``. State is the rolled-back snapshot
-    on rollback, otherwise unchanged. ``nan`` is mutated in place.
+    Mutate recovery counters/LR. Without an eligible snapshot, nonfinite state
+    proceeds; exhausting the rollback budget stops training.
     """
-    if not (math.isnan(loss_val) or math.isinf(loss_val)):
+    if math.isfinite(loss_val) and _params_are_finite(state.params):
         return state, "proceed"
     if (
         nan.enabled
@@ -197,14 +183,13 @@ def _handle_nan(
                 f"reducing LR to {effective_lr:.1e} "
                 f"(rollback {nan.count}/{nan.max_rollbacks})"
             )
-        return nan.last_good_state, "rollback"
+        return nan.last_good_state._replace(episode=ep_num), "rollback"
     if nan.count >= nan.max_rollbacks:
         if config.verbose:
             print(
                 f"  >> NaN at episode {ep_num} after {nan.max_rollbacks} rollbacks. Stopping."
             )
         return state, "stop"
-    # No checkpoint to roll back to — just proceed (NaN will propagate).
     return state, "proceed"
 
 
@@ -216,11 +201,7 @@ def _check_early_stop(
     loss_val: float,
     ep_num: int,
 ) -> Tuple[float, int, bool]:
-    """Update early-stop counters; return ``(best_loss, patience, should_break)``.
-
-    Only active after a configured optimizer switch has fired, or when
-    no switch is configured.
-    """
+    """Update (best_loss, patience, should_break); wait for a configured optimizer switch."""
     active = config.early_stop_patience is not None and (
         switched or config.switch_optimizer is None
     )

@@ -28,6 +28,7 @@ import numpy as np
 import optax
 import pytest
 
+from deqn_jax.optimizers._step_common import StepConfig
 from deqn_jax.optimizers.mao import MAOTransform, make_grad_step_mao
 
 LR, B1, B2, EPS = 0.01, 0.8, 0.95, 1e-8
@@ -147,9 +148,9 @@ def test_train_step_feeds_per_equation_gradients_of_the_base_loss(lr_scale):
     """
     from deqn_jax.config import OptimizerConfig
     from deqn_jax.models import load_model
+    from deqn_jax.training.assemble import create_train_state
     from deqn_jax.training.episode import sample_initial_states
     from deqn_jax.training.loss import compute_loss, eq_losses_to_array
-    from deqn_jax.training.trainer import create_train_state
 
     model = load_model("bm_labor")  # two equations: euler, labor_foc
     n_eq = len(model.equation_names)
@@ -165,9 +166,7 @@ def test_train_step_feeds_per_equation_gradients_of_the_base_loss(lr_scale):
     )
     batch = sample_initial_states(model, jax.random.PRNGKey(1), 4)
     mc = 2
-    step = make_grad_step_mao(
-        model, opt, mc, None, None, "none", 0.0, False, None, None
-    )
+    step = make_grad_step_mao(model, opt, StepConfig(mc_samples=mc, reweight_alpha=0.0))
 
     arrays, static = eqx.partition(state.params, eqx.is_array)
     theta = [np.asarray(a) for a in jax.tree.leaves(arrays)]
@@ -180,7 +179,7 @@ def test_train_step_feeds_per_equation_gradients_of_the_base_loss(lr_scale):
 
         def per_eq(a, loss_key=loss_key):
             _, eq = compute_loss(model, eqx.combine(a, static), batch, loss_key, mc)
-            return eq_losses_to_array(eq)
+            return eq_losses_to_array(eq, model.equation_names)
 
         jac = jax.jacrev(per_eq)(
             jax.tree.unflatten(treedef, [jnp.asarray(x) for x in theta])

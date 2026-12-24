@@ -202,3 +202,117 @@ def test_legacy_continuous_models_unaffected():
     assert bool(jnp.isfinite(loss))
     for k, v in eq_losses.items():
         assert bool(jnp.isfinite(v)), f"non-finite {k}: {v}"
+
+
+# ---------------------------------------------------------------------------
+# 5. Neutral shock helper, discrete-chain barrier, and checkpoint round-trip
+# ---------------------------------------------------------------------------
+
+
+def test_neutral_shock_discrete_and_gaussian():
+    from deqn_jax.models import load_model
+    from deqn_jax.training.shocks import neutral_shock
+
+    Π = np.array([[0.8, 0.2], [0.3, 0.7]])
+    chain = _make_chain_model(Π)
+    states = jnp.array([[0.0], [1.0], [1.0], [0.0]])
+    s_chain = neutral_shock(chain, states)
+    assert s_chain.dtype == jnp.int32
+    assert s_chain.shape == (4,)
+    np.testing.assert_array_equal(np.asarray(s_chain), np.array([0, 1, 1, 0]))
+
+    bm = load_model("brock_mirman")
+    bm_states = jnp.ones((5, bm.n_states), dtype=jnp.float32)
+    s_gauss = neutral_shock(bm, bm_states, dtype=bm_states.dtype)
+    assert s_gauss.dtype == jnp.float32
+    assert s_gauss.shape == (5, bm.n_shocks)
+    np.testing.assert_array_equal(np.asarray(s_gauss), np.zeros((5, bm.n_shocks)))
+
+
+def test_compute_loss_barrier_works_on_discrete_chain_model():
+    Π = np.array([[0.7, 0.3], [0.4, 0.6]])
+    base = _make_chain_model(Π)
+    model = base._replace(state_barrier_fn=lambda ns: jnp.sum(ns**2, axis=-1))
+    states = jnp.array([[0.0], [1.0], [1.0], [0.0]])
+    policy_fn = lambda s: s  # exact zero residual r = pi - z = 0
+
+    loss, eq_losses = compute_loss(
+        model, policy_fn, states, key=jr.PRNGKey(0), barrier_weight=2.0
+    )
+    # Neutral shock keeps z unchanged: next_states == states -> mean(z^2) == 0.5.
+    assert float(eq_losses["aux_state_barrier"]) == pytest.approx(0.5)
+    assert float(loss) == pytest.approx(1.0)
+
+
+def test_discrete_chain_checkpoint_save_load_verify(tmp_path, monkeypatch):
+    import json
+
+    from deqn_jax.config import NetworkConfig, TrainConfig
+    from deqn_jax.training.assemble import build_state_from_config
+    from deqn_jax.training.checkpoint_record import record_path
+    from deqn_jax.training.checkpointing import (
+        load_policy_from_checkpoint,
+        save_checkpoint,
+    )
+
+    Π = np.array([[0.7, 0.3], [0.4, 0.6]])
+    base = _make_chain_model(Π)
+    model = base._replace(
+        name="chain_ckpt_test",
+        init_state_fn=lambda key, b, c: jr.randint(key, (b, 1), 0, 2).astype(
+            jnp.float64
+        ),
+    )
+
+    monkeypatch.setattr("deqn_jax.models.load_model", lambda name: model)
+    cfg = TrainConfig(
+        model="chain_ckpt_test",
+        expectation_type="discrete",
+        batch_size=4,
+        episode_length=4,
+        warm_start=False,
+        verbose=False,
+        checkpoint_dir=str(tmp_path),
+        network=NetworkConfig(hidden_sizes=(8,)),
+    )
+    state, _, _, built_model = build_state_from_config(cfg, model=model)
+    save_checkpoint(state, str(tmp_path), episode=1, config=cfg, model=built_model)
+
+    ckpt_path = tmp_path / "checkpoint_000001.eqx"
+    record = json.loads(record_path(ckpt_path).read_text())
+    assert record["probe"] is not None
+    # Transition stays at current discrete index under neutral shock.
+    np.testing.assert_array_equal(
+        np.asarray(record["probe"]["transition"]),
+        np.asarray(record["probe"]["states"]),
+    )
+
+    loaded_net, _ = load_policy_from_checkpoint(str(ckpt_path))
+    changed = model._replace(transition_matrix=jnp.array([[0.9, 0.1], [0.2, 0.8]]))
+    monkeypatch.setattr("deqn_jax.models.load_model", lambda name: changed)
+    with pytest.raises(ValueError, match="transition_matrix"):
+        load_policy_from_checkpoint(str(ckpt_path))
+    probe_s = jnp.asarray(record["probe"]["states"])
+    np.testing.assert_allclose(
+        jax.vmap(loaded_net)(probe_s), jax.vmap(state.params)(probe_s), rtol=1e-12
+    )
+
+
+def test_discrete_report_skips_continuous_irf(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from deqn_jax.evaluate import report
+
+    model = _make_chain_model(np.array([[0.7, 0.3], [0.4, 0.6]]))
+    check = SimpleNamespace(solved=True, gates=[], errors=jnp.zeros((2, 1)))
+    for name in (
+        "plot_equation_errors",
+        "plot_against_exact",
+        "plot_policies_on_path",
+        "plot_simulated_states",
+    ):
+        monkeypatch.setattr(report, name, lambda *a: None)
+    path = report.write_report(tmp_path, check, lambda s: s, model)
+    assert "discrete" in path.read_text().lower()
+    assert "impulse response" in path.read_text().lower()
+    assert not (tmp_path / "figures" / "irf.png").exists()

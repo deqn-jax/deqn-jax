@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import ClassVar, Optional
 
 from pydantic import (
@@ -18,10 +19,6 @@ from deqn_jax.config._base import (
     _ConfigBase,
 )
 
-# ---------------------------------------------------------------------------
-# OptimizerConfig
-# ---------------------------------------------------------------------------
-
 
 class OptimizerConfig(_ConfigBase):
     """Optimizer configuration."""
@@ -30,7 +27,7 @@ class OptimizerConfig(_ConfigBase):
 
     name: str = Field(
         default="adam",
-        description="Optimizer name. Options: `adam`, `sgd`, `adamw`, `lion`, `muon`, `ngd`, `shampoo`, `lbfgs`, `mao`, `gn`, `ign`, `lm`.",
+        description="Optimizer name. Options: `adam`, `sgd`, `adamw`, `lion`, `muon`, `ngd`, `rmsprop`, `shampoo`, `lbfgs`, `mao`, `gn`, `ign`, `lm`.",
     )
     learning_rate: float = Field(
         default=1e-3,
@@ -38,19 +35,25 @@ class OptimizerConfig(_ConfigBase):
     )
     grad_clip: Optional[float] = Field(
         default=None,
-        description="Global-norm clipping threshold. None disables. Chained before the update for STANDARD optimizers; MAO clips the norm of its update (Adam-normalized and already scaled by `learning_rate`) instead. Rejected for `lbfgs`, `gn`, `ign` and `lm`, whose update paths do not apply it.",
+        description="Global-norm clipping threshold. None disables. Chained before the update for STANDARD optimizers; MAO clips each equation's gradient independently before updating its moments; NGD clips the scalar loss gradient before the metric solve. Logged `grad_norm` reports the unclipped scalar-gradient norm. Rejected for `lbfgs`, `gn`, `ign` and `lm`, whose update paths do not apply it.",
     )
     beta1: float = Field(default=0.9, description="Adam / MAO first-moment decay.")
     beta2: float = Field(default=0.999, description="Adam / MAO second-moment decay.")
     epsilon: float = Field(default=1e-8, description="Adam / MAO numerical floor.")
     damping: float = Field(
         default=1e-4,
-        description="Preconditioner damping for NGD / GN / IGN / LM.",
+        description="NGD: relative damping, lambda = damping * trace(F); try 1e-2 to 1e-1. GN / IGN / LM: absolute damping in weighted-MSE units; LM clips it to [1e-8, 1e8], and in fp32 a solve may raise it to a recorded safety ridge. RMSProp: denominator epsilon.",
     )
-    decay: float = Field(default=0.999, description="NGD preconditioner EMA decay.")
+    policy_radius: Optional[float] = Field(
+        default=None,
+        description="NGD only: optional bound on the predicted RMS policy-level change on the batch in steady-state-scale units, including learning_rate and lr_scale. Does not bound policy slopes or cumulative drift.",
+    )
+    decay: float = Field(
+        default=0.999, description="RMSProp squared-gradient EMA decay."
+    )
     precond_update_freq: int = Field(
         default=10,
-        description="Shampoo: steps between updates of the L/R statistics (gradients in between do not enter them).",
+        description="Shampoo: refresh inverse roots every step through this many warm-up steps, then at multiples of this interval. L/R statistics accumulate every gradient; cached roots are reused between refreshes. Relative eigenvalue floors are 1e-4 (fp64) and 1e-3 (fp32), with zero-statistic blocks left unpreconditioned.",
     )
     memory_size: int = Field(default=10, description="L-BFGS history size.")
     ns_steps: int = Field(default=5, description="Muon Newton-Schulz iteration count.")
@@ -72,7 +75,7 @@ class OptimizerConfig(_ConfigBase):
     )
     weight_decay: float = Field(
         default=0.0,
-        description="Decoupled weight decay for `adamw`. At 0.0, `adamw` is `adam`. Not read by any other optimizer; note that `lion` applies optax's own default decay (1e-3) whatever this field says.",
+        description="Decoupled weight decay for `adamw` and `lion`. At 0.0, `adamw` is `adam` and `lion` applies no decay. Not read by other optimizers.",
     )
     lr_min_factor: float = Field(
         default=0.0,
@@ -87,6 +90,7 @@ class OptimizerConfig(_ConfigBase):
             "lion",
             "muon",
             "ngd",
+            "rmsprop",
             "shampoo",
             "lbfgs",
             "mao",
@@ -113,7 +117,7 @@ class OptimizerConfig(_ConfigBase):
     def _coerce_float_reject_bool(cls, v, info):
         return _coerce_float(v, f"optimizer.{info.field_name}")
 
-    @field_validator("grad_clip", mode="before")
+    @field_validator("grad_clip", "policy_radius", mode="before")
     @classmethod
     def _coerce_grad_clip(cls, v, info):
         return _coerce_optional_float(v, f"optimizer.{info.field_name}")
@@ -151,6 +155,12 @@ class OptimizerConfig(_ConfigBase):
             raise ValueError(f"weight_decay must be >= 0, got {self.weight_decay}")
         if self.grad_clip is not None and self.grad_clip <= 0:
             raise ValueError(f"grad_clip must be > 0, got {self.grad_clip}")
+        if self.policy_radius is not None and (
+            not math.isfinite(self.policy_radius) or self.policy_radius <= 0
+        ):
+            raise ValueError(
+                f"policy_radius must be finite and > 0, got {self.policy_radius}"
+            )
         if not (0 < self.beta1 < 1):
             raise ValueError(f"beta1 must be in (0, 1), got {self.beta1}")
         if not (0 < self.beta2 < 1):

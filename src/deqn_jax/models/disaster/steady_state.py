@@ -18,38 +18,21 @@ from deqn_jax.models.disaster.variables import (
 
 
 def _build_ss_state(x: Array, constants: Dict) -> Array:
-    """Construct the SS state vector from the 11 policy variables.
-
-    s (marginal cost) and L (leverage) are computed analytically and
-    omega_bar (default threshold) by ``solve_omega_bar``; K_p, K_w are
-    direct policy outputs. Shared by the
-    deterministic and the risky SS solvers — both evaluate the same
-    zero-shock accounting identities at a candidate policy vector.
-    """
+    """Build the 13-element SS state vector from the 11 candidate policies (computing ``s``, ``R``, ``omega_bar``, ``L``)."""
     c = constants
     lambda_z, i, pi, cc, w_tilda, h, F_w, F_p, q, K_p, K_w = x
     mu_z = c["mu_z_ss"]
     k = i / (1.0 - (1.0 - c["delta"]) / mu_z)
 
-    # Marginal cost (analytical, satisfies eq10 exactly). At SS: eps = 1.0
     s = (mu_z * h / k) ** c["alpha"] * w_tilda / (1 - c["alpha"])
-
-    # R_k does NOT depend on omega_bar
     r_k = c["alpha"] * (mu_z * h / k) ** (1 - c["alpha"]) * s
     R_k = ((1 - c["tau_k"]) * r_k + (1 - c["delta"]) * q) / q * pi + c["tau_k"] * c[
         "delta"
     ]
-
-    # At SS: R_lag = R, L_lag = L, but L is unknown.
-    # We need y_gdp for the Taylor rule, and y_gdp needs c which needs
-    # omega_bar. But at SS the bond Euler pins R directly (lambda_z is
-    # constant): R = pi * mu_z / beta.
+    # Bond Euler at SS pins R = pi * mu_z / beta.
     R = pi * mu_z / c["beta"]
 
-    # omega_bar from the bank participation constraint (projected Newton,
-    # solve_omega_bar). At SS: L_lag = L, R_lag = R, so target = (L-1)/(L*R_k/R).
-    # L itself depends on omega_bar (L = q*k/n, n depends on omega_bar), so
-    # bootstrap the target from OMEGA_BAR_SS and solve once.
+    # Bootstrap L from OMEGA_BAR_SS to form target = (L - 1) / (L * R_k / R), then solve omega_bar.
     omega_bar_init = jnp.array(OMEGA_BAR_SS)
     Gamma_val_init = Gamma(omega_bar_init, c["sigma_omega"])
     n_init = (c["gamma_e"] / (pi * mu_z)) * (1.0 - Gamma_val_init) * R_k * q * k + c[
@@ -59,7 +42,6 @@ def _build_ss_state(x: Array, constants: Dict) -> Array:
     target = (L_init - 1.0) / (L_init * R_k / R + 1e-10)
     omega_bar = solve_omega_bar(target, c["sigma_omega"], c["mu_mon"])
 
-    # Now recompute with solved omega_bar
     Gamma_val = Gamma(omega_bar, c["sigma_omega"])
     n = (c["gamma_e"] / (pi * mu_z)) * (1.0 - Gamma_val) * R_k * q * k + c["w_e"]
     L = q * k / (n + 1e-8)
@@ -85,25 +67,7 @@ def _solve(
     label: str,
     resid_tol: Optional[float] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Run scipy ``root`` on a JAX residual with its analytic Jacobian.
-
-    Args:
-        resid_fn: JAX residual of the 11 policy unknowns.
-        x0: Initial guess for the 11 policies.
-        constants: Calibration, used to rebuild the SS state at the solution.
-        tol: ``root`` tolerance.
-        label: Prefix for error messages.
-        resid_tol: Maximum acceptable infinity norm of residuals. Defaults to
-            ``1e-9`` under fp64 and ``2e-6`` under fp32.
-
-    Returns:
-        ``(ss_state, ss_policy)`` as numpy arrays.
-
-    Raises:
-        RuntimeError: If the solution, residuals, or reconstructed state are
-            non-finite, or if ``max |residual|`` exceeds ``resid_tol``
-            (regardless of ``sol.success``).
-    """
+    """Solve ``resid_fn(x) = 0`` with ``scipy.optimize.root(..., method='hybr')`` and return ``(ss_state, ss_policy)``; raises ``RuntimeError`` if non-finite or ``max|r| > resid_tol``."""
     if resid_tol is None:
         resid_tol = _resid_tol()
 
@@ -148,15 +112,7 @@ def _solve(
 
 
 def _solve_steady_state(constants: Dict) -> Tuple[np.ndarray, np.ndarray]:
-    """Numerically solve for the deterministic steady state.
-
-    At SS: state = next_state, policy = next_policy, shocks = 0.
-    Unknowns: 11 policy variables (s, L, omega_bar computed inside
-    ``_build_ss_state``).
-    11 equations.
-    """
-    # Initial guess from hardcoded values, seeding inflation at the
-    # calibration's target so deflationary targets stay on the intended branch.
+    """Solve deterministic SS (11 policies, 11 equations, shocks = 0)."""
     x0 = np.array([STEADY_STATE[n] for n in SPEC.policy_names], dtype=float)
     x0[SPEC.policy_names.index("pi")] = float(constants["pi_ss"])
 
@@ -165,12 +121,6 @@ def _solve_steady_state(constants: Dict) -> Tuple[np.ndarray, np.ndarray]:
         r = equations(state, x, state, x, constants)
         return jnp.stack(list(r.values()))
 
-    # NOTE (audit JAX-SILENT-06): tol=1e-14 is only reachable under fp64
-    # (config fp64=true / jax_enable_x64). Under the DEFAULT fp32, the JAX
-    # residual/Jacobian (via jnp.array above) carry ~1e-7 machine epsilon, so
-    # the solve effectively bottoms out near ~1e-7 regardless of this tol --
-    # which is plenty, because the network anchored to this SS is also fp32.
-    # The 1e-14 becomes meaningful only when x64 is enabled.
     return _solve(
         _resid_jax,
         x0,
@@ -180,32 +130,16 @@ def _solve_steady_state(constants: Dict) -> Tuple[np.ndarray, np.ndarray]:
     )
 
 
-# Caches of solved steady states, keyed by ``_cache_key``: the calibration
-# (a caller may pass modified constants, e.g. a different p_disaster /
-# theta_disaster) and the precision in force at the call, so an fp64 run
-# gets a steady state solved in float64 even when an fp32 solve of the same
-# calibration happened earlier in the process. Nothing is solved at import:
-# the precision is only known when a run asks.
-#
-# NOTE: this solver computes the DETERMINISTIC steady state (no disaster
-# realizations). For the RISKY steady state under disaster risk, the Euler
-# equations need mixture expectations over (1-p) * no-disaster + p * disaster;
-# that is ``_solve_risky_steady_state`` below.
+# Keyed by (x64_enabled, sorted constants); solved lazily at call precision.
 _ss_cache: dict = {}
 
 
 def _cache_key(constants: Dict) -> tuple:
-    """Hashable key: x64 flag plus the constants dict, sorted for determinism."""
     return (jax.config.read("jax_enable_x64"), tuple(sorted(constants.items())))
 
 
 def steady_state(constants: Dict) -> Tuple[Array, Array]:
-    """Return (deterministic) steady state for the given calibration.
-
-    Solved at the precision in force at the call and cached per calibration
-    and precision, so repeat calls are fast, while a different calibration
-    or a switch to x64 triggers a re-solve.
-    """
+    """Return cached deterministic steady state ``(ss_state, ss_policy)`` at active JAX precision."""
     key = _cache_key(constants)
     if key not in _ss_cache:
         _ss_cache[key] = _solve_steady_state(constants)
@@ -217,20 +151,10 @@ TARGET_NAMES = ("R_ss", "y_ss")
 
 
 def consistent_targets(constants: Dict) -> Dict[str, float]:
-    """Taylor-rule targets under which the steady state has pi = pi_ss.
+    """Derive ``{"R_ss", "y_ss"}`` so the steady state sits at ``pi = pi_ss``.
 
-    ``R_ss`` and ``y_ss`` are not free parameters: the rule is centred on
-    the steady state only when ``R_ss`` is the rate the bond Euler implies
-    at target inflation and ``y_ss`` is the output of that steady state.
-    Hardcoded, they go stale whenever the model or its calibration moves,
-    and the rule then pushes inflation off target (a 0.9% output gap moved
-    it from 1.006 to 1.0123).
-
-    ``R_ss`` undoes the lower-bound soft floor, so the floored rate, not
-    the raw prescription, equals ``pi_ss*mu_z/beta``. The rule smooths on
-    the lagged floored rate, hence the ``rho_p`` exponents.
-    ``y_ss`` is read off the steady state solved with the output-gap term
-    switched off, which is the steady state the full rule then reproduces.
+    Inverts the ELB soft floor so the floored rate equals ``T = pi_ss * mu_z_ss / beta``
+    under smoothing ``rho_p``, then reads ``y_ss`` from the ``alpha_y = 0`` SS.
     """
     c = constants
     pi_ss = float(c["pi_ss"])
@@ -276,9 +200,7 @@ def consistent_targets(constants: Dict) -> Dict[str, float]:
             f"(pi_ss={pi_ss!r}, mu_z_ss={mu_z_ss!r}, beta={beta!r})"
         )
 
-    # Raw prescription whose floored value is T (inverse of equations._soft_floor),
-    # factored as exp(x) - 1 = exp(x) * (1 - exp(-x)) to avoid overflow at large
-    # sharpness, then R_ss from raw = R_ss**(1 - rho_p) * T**rho_p.
+    # Invert _soft_floor(raw) = T without overflow, then solve raw = R_ss**(1 - rho_p) * T**rho_p.
     x = sharpness * (T - R_lb)
     if x <= 0.0:
         raise ValueError(
@@ -354,26 +276,8 @@ def init_state(key: Array, batch_size: int, constants: Dict) -> Array:
     return ss_state * (1 + noise)
 
 
-# ---------------------------------------------------------------------------
-# Risky steady state
-# ---------------------------------------------------------------------------
-
-
 def _solve_risky_steady_state(constants: Dict) -> Tuple[np.ndarray, np.ndarray]:
-    """Numerically solve for the RISKY steady state under disaster risk.
-
-    At the risky SS, agents' expected-period equations hold under the
-    disaster mixture:
-
-        (1-p) · eq(s*, π*, step(s*, π*, d=0), π*)
-          + p · eq(s*, π*, step(s*, π*, d=1), π*) = 0
-
-    Both next-period policies are taken at π* (locally-flat policy
-    approximation). Capital in the disaster branch is scaled by
-    exp(-theta_disaster).
-
-    Falls back to the deterministic SS when p_disaster = 0.
-    """
+    """Solve flat-next-policy disaster mixture ``(1-p)*eq(..., d=0) + p*eq(..., d=1) = 0`` (falls back to deterministic SS if ``p_disaster <= 0``)."""
     from deqn_jax.models.disaster.dynamics import step as step_fn
 
     c = constants
@@ -382,23 +286,18 @@ def _solve_risky_steady_state(constants: Dict) -> Tuple[np.ndarray, np.ndarray]:
     if p_disaster <= 0.0:
         return _solve_steady_state(constants)
 
-    # Initial guess from deterministic SS
     _, det_policy = _solve_steady_state(constants)
     x0 = np.array(det_policy)
 
     def _resid_jax(x):
-        """Mixture-residual across disaster realizations at the candidate SS."""
         state = _build_ss_state(x, c)
         state_b = state[None, :]
         policy_b = jnp.array(x)[None, :]
         zero_shock = jnp.zeros((1, 5))
 
-        # No-disaster branch: use regular step_fn call (d_disaster defaults to 0)
         next_n = step_fn(state_b, policy_b, zero_shock, c)
-        # Disaster branch: d_disaster=1
         next_d = step_fn(state_b, policy_b, zero_shock, c, d_disaster=jnp.array(1.0))
 
-        # Policies at next states: locally-flat approximation → same π*
         r_n = equations(state_b, policy_b, next_n, policy_b, c)
         r_d = equations(state_b, policy_b, next_d, policy_b, c)
 
@@ -419,28 +318,13 @@ _risky_ss_cache: dict = {}
 
 
 def risky_steady_state(constants: Dict) -> Tuple[Array, Array]:
-    """Heuristic anchor for disaster-risk training. NOT the true risky SS.
+    """Cached flat-next-policy disaster-mixture anchor (heuristic, not the true risky SS).
 
-    Solves the fixed point ``E_d[F(s, π(s), s'(s, d), π(s'(s, d)))] = 0``
-    under the simplification that ``π(s'(s, d)) = π(s)`` in BOTH disaster
-    realisations -- i.e. next-period policy is treated as locally flat
-    around the anchor. The true risky SS would solve the same fixed point
-    against the actual nonlinear policy ``π``, which is what training is
-    learning, so we cannot evaluate it without circularity. We accept the
-    flat-next-policy approximation as a deliberate trade.
-
-    Quantitative effect of the approximation, evaluated against the
-    Blanchard-Kahn linear next-policy ``π_lin``: the mixture residual at
-    this anchor is ~3e-3 at p=0.02 (negligible) and ~1.5e-2 at p=0.10
-    (visibly material). Treat the anchor as a *good initialisation* for
-    the network, not as ground truth -- training is what should pull the
-    policy onto the actual risky-SS manifold.
-
-    Reduces to the deterministic SS when ``p_disaster = 0``. When
-    ``p_disaster > 0`` and ``config.use_risky_steady_state`` is True (the
-    default) the disaster ``setup_fn`` swaps this in for
-    ``ModelSpec.steady_state_fn`` so the composite-loss anchor and the BK
-    linearisation both target it.
+    Solves ``E_d[F(s, pi, s'(s, d), pi)] = 0`` holding next-period policy flat at
+    ``pi(s)`` in both disaster branches, because the true risky SS depends on the
+    unknown nonlinear policy being trained. Against the BK-linear next policy, the
+    mixture residual max ``|E_d[F]|`` is ``3.0e-3`` at ``p=0.02`` and ``1.5e-2`` at
+    ``p=0.10``; reduces to deterministic SS at ``p_disaster=0``.
     """
     key = _cache_key(constants)
     if key not in _risky_ss_cache:

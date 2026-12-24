@@ -65,7 +65,7 @@ record, with all amendments in place).
   **5/5 seeds stable at ρ = 0.9808 with zero seed variance**, SS-exact, best stress
   residual (+2.3× over anchor-alone). Coverage-alone: real stress gains (~1.1 decades) but
   ρ 0/5; anchor-alone beats coverage-alone off-path 13× on this box. Artifact:
-  `docs/superpowers/specs/data/ewm_composition_table_2026_07_06.json`. **irbc is closed:
+  `docs/dev/superpowers/specs/data/ewm_composition_table_2026_07_06.json`. **irbc is closed:
   anchor abolishes the seed lottery, coverage adds off-path margin.**
 - "How This All Works" written and adversarially refereed by a non-Anthropic model
   (read-only); three factual errors fixed including stale single-JIT folklore. Companion
@@ -295,7 +295,7 @@ structural.**
 **Committed docs:** `docs/dev/disaster_cert_report_2026_07_07.md` (the experiment's full
 record: final table, referee corrections, taxonomy, experiment 4, risky SS, exits);
 `docs/dev/handoff_2026_07_06.md` (spec-lets 1–4 + statuses); this chronicle;
-`docs/dev/how_it_all_works_companion.md`; `docs/superpowers/specs/…evaluator-overhaul…` and
+`docs/dev/how_it_all_works_companion.md`; `docs/dev/superpowers/specs/…evaluator-overhaul…` and
 EWM spec + `specs/data/ewm_composition_table_2026_07_06.json`; `docs/dev/disaster/disaster_corrected.tex`
 (+ errata item 12).
 **Untracked, sign-off gated:** `docs/how_it_all_works.md`, `docs/dev/disaster_house_audit.md`,
@@ -436,7 +436,7 @@ checkpoints, fp64, seeds 0–2, DGX:
   3.0–3.8e-3 → 3.8–4.2e-2. The region visited is not linear, and the network closes a
   third of the gap far out and none near s\*. The training loss does not fall: 2.5e-5 at
   episode 100, 2.4–4.8e-5 at 3000.
-- **Without the anchor terms** (`configs/disaster_noanchor.yaml`, anchor_weight = jac_weight
+- **Without the anchor terms** (`configs/experiments/disaster_noanchor.yaml`, anchor_weight = jac_weight
   = 0, same exact-linear start): loss flat at ~2e-5 for 300 episodes, then diverges
   (7e3 at episode 500, just after the shock curriculum ends at 200); final ρ(SS)
   1.62–2.60, SS error 47–97%, 0/3. The anchor is what holds the policy at the

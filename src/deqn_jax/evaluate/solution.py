@@ -1,13 +1,4 @@
-"""Is a trained policy a solution of its model? One fixed set of gates.
-
-Equation errors are taken at the states of a long simulation, with next
-period's expectation computed by quadrature
-(``euler_equation_errors(conditional_expectation=True)``), so an exact
-solution scores rounding error only. For residuals in ratio form (the
-``residuals_from_lagrangian`` default) an error of 1e-3 is 0.1% of marginal
-utility. The thresholds are fixed so that whoever trains the model cannot
-loosen them.
-"""
+"""Fixed accuracy gates for certifying a trained policy (quadrature expectations over a 10,000-period simulation)."""
 
 from __future__ import annotations
 
@@ -19,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from deqn_jax.evaluate.diagnostics import euler_equation_errors
+from deqn_jax.evaluate.simulate import reject_sequence_policy
 
 MEAN_ERROR_MAX = 1e-3  # mean |error| of each equation on the simulated path
 WORST_ERROR_MAX = 1e-2  # 99th percentile of |error|
@@ -74,6 +66,7 @@ def check_solution(
     n_quadrature_points: Optional[int] = None,
 ) -> SolutionCheck:
     """Run the gates on ``policy_net`` (batched state -> policy)."""
+    reject_sequence_policy(policy_net, "check_solution")
     diag = euler_equation_errors(
         policy_net,
         model,

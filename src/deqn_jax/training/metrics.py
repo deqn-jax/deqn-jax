@@ -1,9 +1,4 @@
-"""Metric logging backends for training monitoring.
-
-Supports TensorBoard (via tensorboardX, a core dependency) and Weights &
-Biases (the optional ``wandb`` extra). NullLogger is used when nothing is
-configured.
-"""
+"""Metric loggers: TensorBoard (core), W&B (optional), or no-op."""
 
 from typing import Dict, List, Optional, Protocol, runtime_checkable
 
@@ -11,11 +6,7 @@ import numpy as np
 
 
 class MissingDependencyError(ImportError):
-    """An optional dependency a requested feature needs is not installed.
-
-    The message is complete for a user (what is missing, how to install it);
-    the CLI prints it as a one-line error instead of a traceback.
-    """
+    """Missing optional backend; the CLI prints its installation hint without a traceback."""
 
 
 @runtime_checkable
@@ -124,11 +115,7 @@ def create_logger(
     wandb_project: Optional[str] = None,
     wandb_config: Optional[Dict] = None,
 ) -> MetricLogger:
-    """Create a metric logger from configuration.
-
-    Returns NullLogger if nothing is configured, a single backend logger
-    if one is specified, or a CompositeLogger if multiple are specified.
-    """
+    """Return no-op, single-backend or composite logging according to enabled directories/project."""
     loggers: List[MetricLogger] = []
 
     if tensorboard_dir is not None:

@@ -198,7 +198,7 @@ disaster).
 
 **Where everything lives:** `docs/how_it_all_works.md` (the formal doc);
 `docs/dev/handoff_2026_07_06.md` (spec-lets + state);
-`docs/superpowers/specs/2026-06-29-ewm-coverage-sampling-design.md` (EWM + composition
+`docs/dev/superpowers/specs/2026-06-29-ewm-coverage-sampling-design.md` (EWM + composition
 results); `docs/dev/disaster_house_audit.md` (untracked, refereed);
 `docs/dev/disaster/disaster_corrected.tex` (the model, errata 12 current); `scripts/ewm_stress_table.py`
 (the certification table); mathgraph `ergodic.html` / `ergodic2.html` (the pictures).

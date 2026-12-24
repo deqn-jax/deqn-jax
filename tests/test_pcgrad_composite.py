@@ -19,6 +19,7 @@ import numpy as np
 import optax
 import pytest
 
+from deqn_jax.optimizers._step_common import StepConfig
 from deqn_jax.optimizers.pcgrad import make_grad_step_pcgrad
 from deqn_jax.training.loss import compute_loss
 from deqn_jax.types import ModelSpec, TrainState, make_reweight_state
@@ -118,13 +119,15 @@ def _step_once(model, compute_loss_fn):
     grad_step = make_grad_step_pcgrad(
         model,
         opt,
-        mc_samples=2,
-        quad_nodes=QN,
-        quad_weights=QW,
-        loss_reweight="none",
-        reweight_alpha=0.9,
-        use_target_network=False,
-        compute_loss_fn=compute_loss_fn,
+        StepConfig(
+            mc_samples=2,
+            quad_nodes=QN,
+            quad_weights=QW,
+            loss_reweight="none",
+            reweight_alpha=0.9,
+            use_target_network=False,
+            compute_loss_fn=compute_loss_fn,
+        ),
     )
     new_state, metrics = grad_step(state, BATCH, jnp.array(1.0), jnp.array(1.0))
     return float(new_state.params.a) - A0, metrics
@@ -152,10 +155,10 @@ def test_total_conflict_leaves_exactly_the_aux_gradient():
     np.testing.assert_allclose(delta0, 0.0, atol=1e-12)
 
 
-def test_pure_pcgrad_path_unchanged():
-    # compute_loss_fn=None keeps the legacy semantics: SUM of projected
-    # grads, no mean normalization, no aux term.
-    g_expected = 2 * (A0 - 1) * M2 + 8 * (A0 - 1) * M2
+def test_pure_pcgrad_path_uses_mean_over_equations():
+    # compute_loss_fn=None uses the same mean-over-equations convention as
+    # compute_loss and the composite PCGrad path, with no aux term.
+    g_expected = (2 * (A0 - 1) * M2 + 8 * (A0 - 1) * M2) / 2
     delta, metrics = _step_once(NOCONFLICT, None)
     np.testing.assert_allclose(delta, -LR * g_expected, rtol=1e-6)
     assert "aux_phi" not in metrics.residuals
@@ -203,13 +206,15 @@ def test_real_composite_loss_runs_under_pcgrad():
     grad_step = make_grad_step_pcgrad(
         model,
         opt,
-        mc_samples=2,
-        quad_nodes=jnp.array(qn),
-        quad_weights=jnp.array(qw),
-        loss_reweight="none",
-        reweight_alpha=0.9,
-        use_target_network=False,
-        compute_loss_fn=loss_fn,
+        StepConfig(
+            mc_samples=2,
+            quad_nodes=jnp.array(qn),
+            quad_weights=jnp.array(qw),
+            loss_reweight="none",
+            reweight_alpha=0.9,
+            use_target_network=False,
+            compute_loss_fn=loss_fn,
+        ),
     )
     new_state, metrics = grad_step(state, batch, jnp.array(1.0), jnp.array(1.0))
     assert "aux_anchor" in metrics.residuals
@@ -224,7 +229,7 @@ def test_real_composite_loss_runs_under_pcgrad():
 
 def test_validator_gates():
     from deqn_jax.config import TrainConfig
-    from deqn_jax.training.state_init import _validate_train_config
+    from deqn_jax.training.validate import _validate_train_config
 
     base = {
         "model": "brock_mirman",

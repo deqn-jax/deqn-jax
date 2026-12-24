@@ -13,7 +13,7 @@ Two FOCs (capital Euler + intratemporal labor). Utility is log in C and
 convex-in-effort in L with Frisch elasticity 1/theta.
 """
 
-import jax.numpy as jnp
+import numpy as np
 
 from deqn_jax.models.variable_spec import VariableSpec
 
@@ -35,8 +35,8 @@ CONSTANTS = {
 
 # sav_rate in (0, 1); L in (0, inf). `inf` on upper bound makes the output
 # layer use softplus for that dimension (see networks/common._apply_bounds).
-POLICY_LOWER = jnp.array([1e-6, 1e-6])
-POLICY_UPPER = jnp.array([1 - 1e-6, jnp.inf])
+POLICY_LOWER = np.array([1e-6, 1e-6], dtype=np.float64)
+POLICY_UPPER = np.array([1 - 1e-6, np.inf], dtype=np.float64)
 
 N_SHOCKS = 1
 

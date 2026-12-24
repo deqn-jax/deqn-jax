@@ -1,15 +1,7 @@
-"""Plots for a single training run's `history` dict.
+"""Single-run plots for ``history`` dicts (from ``train_from_config`` or ``parse_log``).
 
-A ``history`` dict is what ``train_from_config`` returns as its second
-output, or a per-run block from ``deqn_jax.plots.compare.parse_log``.
-Expected keys:
-    - ``loss``: list[float] or np.ndarray, one per cycle (``train_from_config``
-      records every cycle; ``parse_log`` returns the logged ones).
-    - ``grad_norm``: list[float] (optional).
-    - ``episodes``: list[int] for x-axis (optional; falls back to index).
-
-Plot functions are self-contained: they apply DEQN styling internally,
-but respect any ``ax`` the caller passes in.
+Expected keys: ``loss`` (per cycle), optional ``grad_norm``, optional ``episodes``
+(falls back to 0..N-1), optional ``best`` ``(loss, episode)``.
 """
 
 from __future__ import annotations
@@ -21,11 +13,9 @@ import numpy as np
 
 from deqn_jax.plots._style import deqn_style, get_ax
 
-# ---------------------------------------------------------------------------
-
 
 def _x_axis(history: Mapping, fallback_len: int) -> np.ndarray:
-    """Use `episodes` if present, else an index [0, n)."""
+    """Return ``history['episodes']`` if length matches, else ``0..fallback_len-1``."""
     eps = history.get("episodes")
     if eps is not None and len(eps) == fallback_len:
         return np.asarray(eps)
@@ -41,19 +31,7 @@ def plot_loss_curve(
     log_y: bool = True,
     best_marker: bool = True,
 ) -> plt.Axes:
-    """Training loss vs cycle.
-
-    Args:
-        history: dict with ``loss`` (required) and optionally ``episodes``.
-        ax: existing Axes to draw into (creates new figure if None).
-        label: legend entry; if None, no label.
-        color: matplotlib colour spec.
-        log_y: log-scale y-axis (default True — losses span orders of magnitude).
-        best_marker: mark ``history['best']`` if present as a small circle.
-
-    Returns:
-        The matplotlib Axes drawn into.
-    """
+    """Plot ``history['loss']`` vs cycle, optionally marking ``history['best']``."""
     losses = np.asarray(history["loss"], dtype=float)
     x = _x_axis(history, len(losses))
 
@@ -83,11 +61,7 @@ def plot_grad_norm(
     color=None,
     log_y: bool = True,
 ) -> plt.Axes:
-    """Gradient-norm trajectory over training.
-
-    Useful for spotting gradient spikes that destabilise training, and
-    for comparing grad-clip thresholds against actual gradient behaviour.
-    """
+    """Plot ``history['grad_norm']`` vs cycle; raises ``KeyError`` if absent."""
     if "grad_norm" not in history:
         raise KeyError(
             "history is missing 'grad_norm'; plot_grad_norm needs it. "
@@ -116,23 +90,7 @@ def plot_per_equation_residuals(
     log_y: bool = True,
     max_eqs: Optional[int] = None,
 ) -> plt.Axes:
-    """Overlay per-equation residual trajectories.
-
-    Takes a dict ``{equation_name: [residual per cycle]}``. Produced
-    naturally if you accumulate ``metrics.residuals`` per cycle during
-    training, or reconstruct from TensorBoard logs.
-
-    Args:
-        residuals_by_eq: per-equation time series.
-        episodes: optional x-axis values (cycle numbers).
-        ax: existing Axes.
-        log_y: log-scale y-axis.
-        max_eqs: show only the first N equations (by insertion order). Useful
-            for the disaster model where 11 overlaid lines get cluttered.
-
-    Returns:
-        The Axes drawn into.
-    """
+    """Overlay per-equation residual series ``{eq_name: [value_per_cycle]}`` (first ``max_eqs`` if set)."""
     if not residuals_by_eq:
         raise ValueError("residuals_by_eq is empty")
 

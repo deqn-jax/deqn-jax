@@ -40,7 +40,7 @@ def test_override_reaches_every_nested_block(block):
 
 def test_set_coverage_field_reaches_the_block():
     """The 2026-09-02 repro: this raised "Unknown keys ... 'coverage.enabled'"."""
-    cfg = TrainConfig.from_yaml("configs/irbc_ewm.yaml")
+    cfg = TrainConfig.from_yaml("configs/experiments/irbc_ewm.yaml")
     assert cfg.coverage.enabled is True
     off = cfg.with_overrides({"coverage.enabled": False, "coverage.n_stress": 7})
     assert off.coverage.enabled is False

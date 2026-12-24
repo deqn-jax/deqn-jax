@@ -11,7 +11,7 @@ import pytest
 
 from deqn_jax.config import TrainConfig
 from deqn_jax.optimizers.registry import list_optimizers
-from deqn_jax.training.state_init import (
+from deqn_jax.training.validate import (
     _resolve_model_for_training,
     _validate_train_config,
 )
@@ -21,10 +21,11 @@ FEATURES = {
     "composite": {"loss_type": "composite"},
     "pcgrad": {"gradient_surgery": "pcgrad"},
     "grad_clip": {"optimizer": {"grad_clip": 1.0}},
-    "reweight": {"loss_reweight": "lr_annealing"},
+    "reweight_lr_annealing": {"loss_reweight": "lr_annealing"},
+    "reweight_relobralo": {"loss_reweight": "relobralo"},
     "weights": {"model": "bm_labor", "loss_weights": [1.0, 2.0]},
     "huber": {"loss_choice": "huber"},
-    "barrier": {"barrier_weight": 1.0},
+    "barrier": {"model": "disaster", "barrier_weight": 1.0},
     "coverage": {"coverage": {"enabled": True, "stress_ranges": {"z": [-0.1, -0.05]}}},
     # model-dependent: olg_lifecycle declares combine_fn (two-stage)
     "two_stage": {"model": "olg_lifecycle"},
@@ -36,14 +37,16 @@ REJECTED = {
     "adamw": set(),
     "lion": set(),
     "muon": set(),
-    "ngd": set(),
+    "ngd": {"pcgrad", "reweight_lr_annealing"},
+    "rmsprop": set(),
     "sgd": set(),
     "shampoo": set(),
-    "lbfgs": {"pcgrad", "grad_clip", "coverage"},
+    "lbfgs": {"pcgrad", "grad_clip", "coverage", "reweight_lr_annealing"},
     "mao": {
         "composite",
         "pcgrad",
-        "reweight",
+        "reweight_lr_annealing",
+        "reweight_relobralo",
         "weights",
         "huber",
         "barrier",
@@ -55,12 +58,11 @@ for _gn in ("gn", "ign", "lm"):
         "composite",
         "pcgrad",
         "grad_clip",
-        "reweight",
-        "weights",
+        "reweight_lr_annealing",
+        "reweight_relobralo",
         "huber",
         "barrier",
         "coverage",
-        "two_stage",
     }
 
 

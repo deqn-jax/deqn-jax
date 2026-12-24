@@ -5,7 +5,7 @@ LinearPlusMLP is a model-agnostic neural-network architecture:
     policy(state) = clip(ss_policy + P @ (state - ss_state) + δ_θ(state),
                          policy_lower, policy_upper)
 
-Per-model shape priors (K/F gauge mask, ELB feature, q-as-M reparam) live in
+Per-model shape priors (K/F gauge mask, ELB feature) live in
 the model's own ``network.py`` module, not here. See
 ``tests/test_disaster_policy_net.py`` for disaster-specific shape-prior tests.
 

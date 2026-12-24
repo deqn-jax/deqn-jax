@@ -1,18 +1,9 @@
-"""A model kept in its own folder, outside the package.
+"""External model-folder loader and run-directory manager.
 
-    <folder>/
-        model.md      the model in words and equations (optional, shown in the report)
-        model.py      defines ``MODEL``, a ``ModelSpec``
-        train.yaml    training settings (``TrainConfig`` fields; ``model`` is filled in)
-        exact.py      optional: ``exact_policy(state, constants)``, a known solution
-        runs/01/, runs/02/, ...   one per ``deqn-jax train <folder>``, each with a frozen
-                      copy of the files above, ``config.yaml``, ``history.csv``,
-                      ``checkpoints/``, and after ``deqn-jax verify`` the report
-
-``model.py`` may set ``SHOCK_NODES_PER_DIM`` when its shocks take a few discrete
-values (e.g. 2 for a shock that is +-1 with equal probability); the solution
-check then integrates over exactly those values. The simulation still draws
-normal shocks, so such a model's ``step_fn`` reads ``jnp.sign(shock)``.
+Layout: ``model.py`` (defines ``MODEL``), ``train.yaml``, optional ``model.md``
+and ``exact.py`` (``exact_policy(state, constants)``), plus ``runs/NN/`` with
+frozen copies, ``history.csv``, ``checkpoints/``, and verify outputs. Optional
+``SHOCK_NODES_PER_DIM`` in ``model.py`` configures quadrature nodes for ``verify``.
 """
 
 from __future__ import annotations
@@ -60,6 +51,18 @@ def load_model_file(source: Path, name: str) -> tuple[ModelSpec, ModuleType]:
     model = model._replace(name=name)
     register_model(model, overwrite=True)
     return model, module
+
+
+def register_checkpoint_model(checkpoint: str | Path, name: str) -> None:
+    """Register a folder run's frozen model, never the live parent folder.
+
+    Folder checkpoints live at ``runs/NN/checkpoints/*.eqx``. Prefer the
+    snapshot even when this name already exists in the process registry.
+    Built-in checkpoints have no adjacent frozen model and need no action.
+    """
+    run = Path(checkpoint).resolve().parent.parent
+    if (run / "model.py").is_file():
+        load_model_file(run, name)
 
 
 def load_exact_policy(source: Path) -> Optional[Callable]:

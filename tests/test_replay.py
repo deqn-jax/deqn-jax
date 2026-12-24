@@ -13,12 +13,43 @@ import pytest
 from deqn_jax.config import TrainConfig
 from deqn_jax.models import load_model
 from deqn_jax.training import replay
-from deqn_jax.training.trainer import create_train_state
+from deqn_jax.training.assemble import create_train_state
 from deqn_jax.types import make_replay_state
 
 # ---------------------------------------------------------------------------
 # ReplayState construction
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("shock_scale", [0.0, 1.0])
+def test_priorities_use_discrete_chain_draws(shock_scale):
+    from deqn_jax.training.loss import compute_residuals
+    from deqn_jax.training.shocks import draw_shock
+    from deqn_jax.types import ModelSpec
+
+    model = ModelSpec(
+        name="replay_chain",
+        n_states=1,
+        n_policies=1,
+        n_shocks=1,
+        constants={},
+        z_state_idx=0,
+        transition_matrix=jnp.array([[0.0, 1.0], [1.0, 0.0]]),
+        step_fn=lambda s, p, shock, c: shock[:, None].astype(s.dtype),
+        equations_fn=lambda s, p, sn, pn, c: {"eq": sn[:, 0] + 1.0},
+    )
+    states = jnp.array([[0.0], [1.0], [0.0]])
+    policy = lambda s: jnp.zeros((s.shape[0], 1))
+    key = jr.PRNGKey(7)
+    expected = (
+        compute_residuals(
+            model, policy, states, draw_shock(model, key, states, shock_scale)
+        )["eq"]
+        ** 2
+    )
+    np.testing.assert_array_equal(
+        replay.compute_priorities(model, policy, states, key, shock_scale), expected
+    )
 
 
 def test_make_replay_state_shapes():
@@ -335,7 +366,7 @@ def test_replay_disabled_state_is_none():
 
 def test_validator_rejects_replay_with_sequence_network():
     """history_len > 1 + replay enabled raises NotImplementedError."""
-    from deqn_jax.training.trainer import _validate_train_config
+    from deqn_jax.training.validate import _validate_train_config
 
     cfg = TrainConfig.model_validate(
         {
@@ -357,7 +388,7 @@ def test_validator_rejects_replay_with_sequence_network():
 
 def test_validator_rejects_replay_with_sorted_within_batch():
     """sorted_within_batch + replay enabled raises ValueError."""
-    from deqn_jax.training.trainer import _validate_train_config
+    from deqn_jax.training.validate import _validate_train_config
 
     cfg = TrainConfig.model_validate(
         {

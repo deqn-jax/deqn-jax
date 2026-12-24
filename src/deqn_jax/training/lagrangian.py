@@ -1,39 +1,4 @@
-"""Equilibrium residuals derived from a period Lagrangian by ``jax.grad``.
-
-The model author writes, per sample (unbatched),
-
-    F(state, x_next, policy, prices, constants)          period objective
-    h_k(state, x_next, policy, prices, constants) = 0    equality constraints
-    g_k(state, x_next, policy, prices, constants) >= 0   inequality constraints
-
-where ``x_next`` is the vector of endogenous next-period states (the state
-columns listed in ``endogenous``, as chosen at t) and the multipliers
-``lambda_k`` / ``mu_k`` are policy outputs. The framework forms
-
-    L = F + sum_k lambda_k h_k + sum_k mu_k g_k
-
-and derives
-
-- one Euler residual per endogenous state ``x_j``:
-  ``dL_t/dx'_j + beta * E_t[dL_{t+1}/dx_j] = 0``;
-- one first-order condition per static control ``p_c``: ``dL_t/dp_c = 0``;
-- each equality constraint ``h_k`` as its own residual;
-- each inequality constraint as ``FB(mu_k, g_k)`` (Fischer-Burmeister).
-
-Prices and aggregates the agents take as given come from ``prices_fn`` and
-enter ``L`` as an argument that is never differentiated, so a competitive
-equilibrium (OLG, heterogeneous agents) is not mistaken for a planner's
-problem. Summing the period objectives of all agents into one ``F`` gives
-each agent's own conditions as long as every endogenous state and static
-control enters only its owner's terms; any effect on another agent must go
-through ``prices_fn``, or the summed derivative becomes a planner's.
-
-The t+1 term is evaluated at the next state the trainer passed in, with
-``x_{t+2}`` rebuilt by ``step_fn`` at zero shock; the trainer averages the
-per-shock residuals, so the expectation sits where the Euler needs it. The
-residual is linear in every t+1 quantity (the ratio form divides by a
-period-t quantity only), which keeps that average unbiased.
-"""
+"""Batched equilibrium residuals from a scalar period Lagrangian via jax.grad."""
 
 from typing import Callable, Dict, NamedTuple, Optional, Sequence, Union
 
@@ -45,13 +10,9 @@ EULER_FORMS = ("ratio", "raw")
 
 
 class Constraint(NamedTuple):
-    """A constraint ``fn(...) = 0`` or ``fn(...) >= 0`` with its multiplier.
+    """Named equality fn=0 or inequality fn>=0; multiplier is a policy column.
 
-    ``fn`` has the objective's signature; ``multiplier`` is the policy
-    column carrying the constraint's Lagrange multiplier. For ``g >= 0``
-    the multiplier enters as ``+mu * g`` with ``mu >= 0`` (the objective
-    is maximized); the Fischer-Burmeister residual itself enforces
-    ``mu >= 0``.
+    For maximization, L includes +mu*g; FB(mu, g) enforces nonnegative mu.
     """
 
     name: str
@@ -67,7 +28,7 @@ def _check_names(names: Sequence[str], n: int, what: str) -> tuple:
 
 
 def _discount_fn(discount: Union[str, float, Callable]) -> Callable:
-    """Return ``beta(state, constants)`` from a constants key, a number or a callable."""
+    """Adapt a constants key, scalar or callable to beta(state, constants)."""
     if callable(discount):
         return discount
     if isinstance(discount, str):
@@ -91,46 +52,28 @@ def residuals_from_lagrangian(
     euler_form: str = "ratio",
     stop_next_policy_gradient: bool = False,
 ) -> Callable:
-    """Build ``equations_fn(state, policy, next_state, next_policy, constants)``.
+    """Build batched equations_fn(state, policy, next_state, next_policy, constants).
 
-    Args:
-        objective: ``F(state, x_next, policy, prices, constants) -> scalar``,
-            one sample, to be maximized (negate a cost). ``x_next[i]`` is next-period state column
-            ``endogenous[i]``.
-        step_fn: the model's law of motion (batched), used at zero shock to
-            rebuild ``x_{t+2}`` from ``next_state`` and ``next_policy``.
-        endogenous: state columns chosen one period ahead; one Euler each.
-            Their next-period values must not depend on the shock.
-        euler_names: one equation name per endogenous state.
-        n_shocks: shock dimension, for the zero shock.
-        prices_fn: ``prices(state, policy, constants)`` for one sample: the
-            prices and aggregates agents take as given. Any pytree; ``None``
-            passes ``None``.
-        static_controls: policy columns chosen within the period; one FOC
-            ``-dL/dp_c`` each, holding ``x_next`` fixed.
-        static_names: names for the static FOCs (default ``foc_p{c}``).
-        equalities: ``h = 0`` constraints; residual ``h``.
-        inequalities: ``g >= 0`` constraints; residual ``FB(mu, g)``.
-        discount: constants key, number, or ``beta(state, constants)`` for
-            one sample at t. A callable may read exogenous states such as
-            calendar time, not endogenous ones: the derivative of a future
-            discount factor is not part of the Euler.
-        euler_form: ``"ratio"`` divides the raw residual
-            ``-(dL_t/dx'_j + beta dL_{t+1}/dx_j)`` by the period-t marginal
-            cost ``A_j = -d(F + lambda.h)/dx'_j``, giving
-            ``1 - (M_j + beta E[dL_{t+1}/dx_j]) / A_j`` with ``M_j`` the
-            inequality-multiplier terms. ``A_j`` must be positive on the
-            training support. ``"raw"`` returns the residual in objective
-            units.
-        stop_next_policy_gradient: freeze ``next_policy`` (semi-gradient),
-            the convention of the period-return helper, which keeps it. The
-            residual value is unaffected; only the training gradient
-            changes. Off by default: the hand-written models do not freeze,
-            and on olg_analytic_6 the frozen variant trained worse.
+    Per-sample objective and constraints take (state, x_next, policy, prices,
+    constants); x_next selects endogenous state columns. step_fn is batched
+    and rebuilds x_{t+2} at zero shock. Endogenous next states must be
+    shock-independent. prices_fn supplies given prices/aggregates, held fixed
+    inside partial derivatives: summed objectives yield individual FOCs only
+    when each control/state enters its owner's terms; cross-agent effects
+    must pass through given prices, or this becomes a planner's derivative.
 
-    Returns:
-        ``equations_fn`` returning residuals in the order Euler, static
-        FOCs, equalities, inequalities.
+    L = F + sum(lambda*h) + sum(mu*g), for h=0 and g>=0.
+    Raw Euler: -(dL_t/dx_next + beta_t * dL_{t+1}/dx).
+    Ratio Euler divides by A=-d(F+lambda*h)/dx_next, which must be positive
+    on training support: 1-(inequality marginal + beta*E[dL_next/dx])/A.
+    The denominator is period-t only, so per-shock averaging estimates Eulers.
+    Static residuals are -dL/dpolicy[c], holding x_next fixed; remaining
+    residuals are h and Fischer-Burmeister FB(mu,g), in that order.
+
+    discount is a constants key, number or callable at t; a callable may read
+    exogenous states, not endogenous ones (future discount derivatives are
+    omitted). stop_next_policy_gradient freezes next_policy for semi-gradient
+    training; values are unchanged. Default names are foc_p{c} for static FOCs.
     """
     endogenous = tuple(int(j) for j in endogenous)
     if len(set(endogenous)) != len(endogenous):
@@ -152,7 +95,7 @@ def residuals_from_lagrangian(
         raise ValueError(f"equation names repeat: {names}")
     if euler_form not in EULER_FORMS:
         raise ValueError(f"euler_form must be one of {EULER_FORMS}, got {euler_form!r}")
-    # Imported here: the models package imports this module while it loads.
+    # Local import avoids the models -> Lagrangian -> models cycle.
     from deqn_jax.models._complementarity import fischer_burmeister
 
     beta_of = _discount_fn(discount)
@@ -195,7 +138,7 @@ def residuals_from_lagrangian(
         now = (state, x_tp1, policy, prices(state, policy))
         nxt = (next_state, x_tp2, next_policy, prices(next_state, next_policy))
 
-        # dL_t/dx'_j at t; dL_{t+1}/dx_j at t+1 (taken on the state vector).
+        # Partial dL_t/dx_next and dL_{t+1}/dx, not total policy derivatives.
         dL_now = grad(lagrangian, 1, *now)
         dL_next = grad(lagrangian, 0, *nxt)
         dL_next = jnp.take(dL_next, endo_idx, axis=1)

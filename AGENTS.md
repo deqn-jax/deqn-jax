@@ -1,11 +1,3 @@
----
-iskron:
-  graph: r71
-  holon: 1
-  agent_role: 9
-  contract: 41
-  stamp: 2026-11-10
----
 # deqn-jax
 Deep Equilibrium Network trainer for economic models (JAX/Equinox port of
 Azinovic–Maliar–Maliar) — for economists solving dynamic stochastic models and
@@ -15,7 +7,7 @@ for the research program certifying those solutions.
 - **Nature**: research. Relaxed, per tool: pyright stays `basic` and advisory, outside the gate (strict mode drowns in JAX/Equinox partial stubs); no coverage threshold; ruff selects `E,F,I,W` — tightening to `B,N,UP,RUF` is deferred to its own lane with two exemptions (economics variable names, Greek in docstrings); no pre-commit hook. Everything else: production discipline.
 - **Cost of breakage**: public research code — wrong conclusions and lost collaborator trust, worse than a crash. Solver claims are gated by certificates, never by green tests alone.
 - **Consumers**: collaborators and course students reading the public repo and the docs site; the research program consuming the certificates. Breakage surfaces as a wrong research conclusion, caught by the certificate stack or by a reader, not by a crash.
-- **Stack**: Python ≥3.10; JAX ≥0.4.20 + Equinox ≥0.11 + Optax ≥0.2; Pydantic v2 configs; uv. No TensorFlow, no PyTorch, no Keras.
+- **Stack**: Python ≥3.11; JAX ≥0.9.0 + Equinox ≥0.11 + Optax ≥0.2; Pydantic v2 configs; uv. No TensorFlow, no PyTorch, no Keras.
 - **Gate**: `make check` (`make check-fast` skips the `slow` tests).
 - **Layout**: code map — one line per component in *Project structure* (no component READMEs yet; the first to add one moves the line there); gotchas — the graph, as rules on contour `#1`.
 - **Feedback reflection**: yes.
@@ -162,14 +154,16 @@ A small training loss is not a certificate (best-by-loss checkpoints are certifi
 |gate|`make check` (ruff check + ruff format check + full pytest; what CI runs); `make check-fast` deselects the `slow` tests|
 |lint / format|`make lint` / `make format` (`src/ tests/ scripts/`; `scripts/local/` is excluded)|
 |typecheck (advisory)|`uv run pyright` (basic mode; not in the gate)|
-|train|`uv run deqn-jax train <model> -n 1000` (`-o ngd -q` for a smoke; arm configs via `--config configs/<arm>.yaml`)|
+|train|`uv run deqn-jax train <model> -n 1000`; smoke: `-n 3 --hidden 16 --batch-size 16 -q`; recipes: `--config configs/<model>.yaml`, arms: `--config configs/experiments/<arm>.yaml`|
 |list models / optimizers|`uv run deqn-jax list` / `uv run deqn-jax optimizers`|
 |IRFs from a checkpoint|`uv run deqn-jax irf <run>/checkpoint_003000.eqx --girf -o irf_out`|
 |certificates|`JAX_ENABLE_X64=1 uv run python scripts/cert/disaster_ss_probe.py --runs-dir runs/disaster_cert --arms <a> --seeds 0,1,2`|
 |config reference|`uv run python scripts/dev/gen_config_reference.py` (after any config-field change)|
 |DGX sync|`rsync -az --exclude .venv --exclude .git --exclude scripts/local <worktree>/ anna@130.223.169.108:~/projects/<lane-dir>/` (one directory per lane; never the main checkout — graph #45)|
-|DGX GPU sweep|`LAUNCHER=scripts/dgx/cert_sweep_container.py ./scripts/dgx/run_sweep_in_container.sh` (DONE-marker resumable)|
-|docs deploy|`mkdocs gh-deploy --remote-name pages` (the maintainer deploys)|
+|DGX GPU sweep|`LAUNCHER=scripts/dgx/cert_sweep_container.py ./scripts/dgx/run_sweep_in_container.sh [arm ...]` (DONE-marker resumable; bare names resolve in both config locations)|
+|arm lookup (no training)|`uv run python scripts/dgx/cert_sweep_container.py --dry-run [arm ...]`|
+|docs build|`uv run --extra docs mkdocs build --strict`|
+|docs deploy|`uv run --extra docs mkdocs gh-deploy --remote-name pages` (the maintainer deploys)|
 |cold review (Astra)|`codex exec -m gpt-6-astra --sandbox read-only -c model_reasoning_effort=high "<brief: branch vs origin/master, what to attack, file:line + failing input>"` from the branch's worktree (the Codex companion plugin refuses this model, the CLI does not)|
 
 Always `uv run`; never activate the venv manually. On the DGX, non-interactive shells need `export PATH=$HOME/.local/bin:$PATH` before `uv`. Compute lives on the DGX; the laptop runs ruff and short smokes only (graph #44).
@@ -180,26 +174,27 @@ Library under `src/deqn_jax/`, one line per component; `uv run deqn-jax list` na
 |---|---|
 |`api.py`|the stable public surface: load_model, TrainConfig, train, evaluate, IRFs, the checkpoint loader|
 |`types.py`|ModelSpec, TrainState, Metrics — NamedTuple pytrees|
-|`cli/`|one module per subcommand: train, models (list / info / optimizers / check), irf, evaluate, init_config|
-|`config/`|Pydantic v2: TrainConfig and nested blocks; `io.py` derives `--set` dispatch from `model_fields` and tolerates removed fields in saved run configs|
+|`cli/`|train, models (list / info / optimizers / check), irf, evaluate, init_config, verify|
+|`runtime.py`|resolve effective precision before constructing runtime arrays|
+|`config/`|Pydantic v2 TrainConfig/nested blocks; `io.py` merges YAML/CLI, `paths.py` locates repository recipes/experiment arms|
 |`models/`|registered models; each: variables, equations, dynamics, steady_state|
-|`networks/`|factory + mlp / lstm / transformer / linear_plus_mlp / rss_net; the disaster network (π_BK + δ, `bk_pin`) is `models/disaster/network.py`|
-|`optimizers/`|registry + standard / pcgrad / mao / lbfgs / gauss_newton (+ ngd, shampoo); `_step_common` shared by the step variants|
-|`training/`|trainer, state_init (dispatch + validators), cycle, loss, composite_loss, coverage, episode, shocks, linearize, warm_start, checkpointing, metrics|
-|`evaluate/`|simulate, diagnostics, dynare, irf|
+|`networks/`|factory + mlp / lstm / transformer / linear_plus_mlp (π_BK + δ, `bk_pin`) / rss_net; the disaster subclass is `models/disaster/network.py`|
+|`optimizers/`|registry + standard / pcgrad / mao / lbfgs / gauss_newton / natural_gradient (+ shampoo); `_step_common` shared by the step variants|
+|`training/`|trainer loop; assemble setup/dispatch; validate capability guards; loop_control/reporting/history; cycle, loss/composite_loss/moment_loss/reweighting, coverage/replay, episode/shocks, linearize/steady_state/warm_start, autodiff/lagrangian, checkpointing/checkpoint_record, metrics|
+|`evaluate/`|simulate, diagnostics, dynare/dynare_io, irf, solution, report|
 |`plots/`|figure helpers|
-|`configs/`|arm configs; `configs/archive/` is ignored|
-|`scripts/`|`cert/` (SS probe, stress table, risky SS, GN polish), `dgx/` (container sweeps), `dev/` (plots, config reference, module graph); `scripts/local/` is ignored scratch|
+|`configs/`|top-level model recipes; `experiments/` arms; see `configs/README.md`; `archive/` at either level is ignored|
+|`scripts/`|`cert/` diagnostics, `dgx/` sweeps, `dev/` plots/config reference/module graph and `notebooks/` builders; `local/` is ignored scratch|
 |`tests/`|smoke convention: 3 episodes, hidden=(16,), batch=16; `conftest.py` enables x64 before any import|
-|`docs/`|`dev/` — research record (cert report, chronicle, library review, `disaster/`, `audits/`); `site/` — the public docs; `docs/README.md` says which folder serves which reader|
+|`docs/`|`dev/` research (including `figures/`, `superpowers/`, historical pre-wage-correction disaster notebook); `site/` public docs and sole public notebook gallery; map: `docs/README.md`|
 
 ## Code conventions
 - **Meaning lives in the graph, code references it**: rationale, rejected alternatives, integration layout — a node; in code — `(graph @aleph/deqn, node #N)`, for the rejected too ("not cached: #N"). Mechanics — in words on the spot. Having cited, check the node says it; diverged — fix the node. Readers of this public code include people without graph access: keep references to places where *why* is otherwise unrecoverable, and keep the dev docs self-standing.
 - **Docstrings are claims about the code, and they move with it.** A change that removes, renames or alters behaviour updates, in the same commit, every docstring, comment, Pydantic field description and doc page naming it: grep the old name across `src/`, `docs/`, `README.md` before committing. Never repeat a docstring to the maintainer as fact without checking the code. A docstring enumerating a registry points to the CLI command instead, or is guarded by a test (graph #59).
-- Config precedence: `--set` overrides > CLI args > YAML file > defaults (`load_config()` in `config/io.py`; dot-notation reaches every nested block; lists cannot be set from `--set`). A hyperparameter "didn't take" — check the launcher for a `--set` before editing the YAML.
+- Config precedence: `--loss-weights` > `--set` overrides > CLI args > YAML file > defaults (`load_config()` in `config/io.py`; dot-notation reaches every nested block; comma-separated integer lists can be set from `--set`, other lists cannot). A hyperparameter "didn't take" — check the launcher for a `--set` before editing the YAML.
 - Two JIT boundaries per cycle (rollout + grad-step sweep); everything runtime-variable resolves at construction time, before tracing (graph #42).
-- Train-step variants are dispatched by `OptimizerKind`, which `optimizers.registry.create_optimizer` reads from the registry — never a name list; when adding a loss feature, extend `state_init._validate_train_config` so combinations that would silently drop it from the gradient are rejected, not ignored.
-- Loss-dict keys prefixed `aux_` are excluded from reweighting and gradient surgery by contract (`eq_losses_to_array`).
+- Five optimizer kinds: STANDARD, MAO, LBFGS, GN, NGD (`optimizers/registry.py`). PCGrad is a STANDARD surgery mode, not a kind. `_step_common.step_variant` returns the factory and `StepCapabilities`; `training/assemble.py` binds the step; `training/validate.py::_validate_train_config` rejects unsupported combinations, including switch targets.
+- `aux_` is a logging convention, not the selection rule: reweighting and surgery use explicit `model.equation_names`. PCGrad adds auxiliary gradients unprojected; MAO rejects composite loss.
 - Equinox pattern: `eqx.filter(model, eqx.is_array)` → update → `eqx.combine(arrays, model)`.
 - **Test discipline**: unit + regression; no coverage threshold. Bit-identical guards for refactors (same seed, same loss history, same parameter hash; the step-variant guard compares exactly on its recording platform and skips elsewhere); certification claims additionally need the probe stack on real checkpoints (`REALITY.md`). Precision is set once, in `tests/conftest.py`, before any test module is imported: never toggle x64 in a test module. `test_convergence.py::TestDisasterTraining::test_loss_decreases` is platform-sensitive — `xfail(strict=False)`; the module is `slow`. Tests are local to the change: a component has its own module and tests.
 - **Public-tree rules from the maintainer**: no private paths in the tree; the unpublished paper is not cited in tracked files; never the maintainer's preferred name in tracked docs — "the maintainer"; git identity for private/work repos is the official name (see the private notes repo).

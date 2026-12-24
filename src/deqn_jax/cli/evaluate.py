@@ -29,7 +29,7 @@ def add_parser(subparsers):
         "--config",
         type=str,
         default=None,
-        help="Config YAML (auto-detected from checkpoint dir if omitted)",
+        help="Explicit evaluation integration override (default: checkpoint record; legacy config.yaml if absent). Policy reconstruction always uses the record.",
     )
     eval_parser.add_argument(
         "--label",

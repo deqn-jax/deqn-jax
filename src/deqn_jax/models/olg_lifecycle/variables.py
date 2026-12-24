@@ -1,17 +1,6 @@
-"""Variables/constants for the 6-generation life-cycle OLG with borrowing constraints.
+"""Variables for 6-generation life-cycle OLG (10-year periods): state ``(Z, k0..k5)``, policy ``(s0..s4)``, ``k >= 0``."""
 
-Geneva 2026 course, Day 2 Exercise 4. Households live ``H = 6`` deterministic
-periods (ages 20-80, one model period ≈ 10 years), save in capital subject to a
-borrowing constraint ``k >= 0``, and supply exogenous age-dependent efficient
-labor. The firm side is the standard Cobb-Douglas block from the earlier
-Brock-Mirman exercises.
-
-State: TFP level ``Z`` plus the capital held by each of the ``H`` age groups.
-Policy: the saving rate out of cash-at-hand for cohorts ``0..H-2``; the last
-cohort consumes everything (``s^{H-1} ≡ 0``), so it is NOT a network output.
-"""
-
-import jax.numpy as jnp
+import numpy as np
 
 from deqn_jax.models.variable_spec import VariableSpec
 
@@ -41,13 +30,9 @@ CONSTANTS = {
     "l_cycle": L_CYCLE,
 }
 
-# Saving rates live in (0, 1). A finite upper bound makes the output layer use
-# sigmoid bounding (see networks/common._apply_bounds), so 0 < s < 1 by
-# construction => consumption c = cah*(1-s) > 0 and savings cah*s >= 0 (the
-# borrowing constraint k' >= 0 holds automatically). FB encodes the complementary
-# slackness between each Euler and its borrowing constraint.
-POLICY_LOWER = jnp.array([1e-6] * (H - 1))
-POLICY_UPPER = jnp.array([1.0 - 1e-6] * (H - 1))
+# Sigmoid bounds on saving rates enforce c > 0 and k' >= 0; FB handles complementary slackness.
+POLICY_LOWER = np.array([1e-6] * (H - 1), dtype=np.float64)
+POLICY_UPPER = np.array([1.0 - 1e-6] * (H - 1), dtype=np.float64)
 
 N_SHOCKS = 1
 

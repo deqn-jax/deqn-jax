@@ -13,19 +13,14 @@ in between).
 What the code does (``optimizers/shampoo.py``):
 
 * statistics are an EMA, ``L <- beta L + (1 - beta) G G^T`` and
-  ``R <- beta R + (1 - beta) G^T G`` (lines 88, 100), started at the identity
-  (lines 57-67), and refreshed only when ``count % precond_update_freq == 0``
-  (lines 78-79, 86-91, 98-103);
-* the inverse fourth roots are recomputed from the current statistics at every
-  step by an eigendecomposition with eigenvalues clipped from below at
-  ``epsilon`` (lines 30-36, 112-113); the update is
-  ``-lr L^{-1/4} G R^{-1/4}`` (lines 112-118);
-* a 1-D parameter is treated as a ``[1, n]`` matrix (lines 82-83, 107-108).
+  ``R <- beta R + (1 - beta) G^T G``, started at zero and updated every step;
+* inverse fourth roots use eigenvalues clipped from below at ``epsilon``;
+  they refresh on step 1 and multiples of ``precond_update_freq`` and are
+  cached in between; the update is ``-lr L^{-1/4} G R^{-1/4}``;
+* a 1-D parameter is treated as a ``[1, n]`` matrix.
 
-Independent reference: NumPy ``eigh``/``svd``. The passing tests check the
-recurrence and the root against the state the optimizer returns, so they do
-not depend on the initialisation; the two pinned failures are the deviations
-from Algorithm 1.
+Independent reference: NumPy ``eigh``/``svd``, with the same explicit eigenvalue
+floor. The tests cover the EMA recurrence and small-gradient scale invariance.
 """
 
 import jax.numpy as jnp
@@ -37,7 +32,8 @@ from deqn_jax.optimizers.shampoo import shampoo
 
 def _inv_quarter(M):
     w, V = np.linalg.eigh((M + M.T) / 2)
-    return V @ np.diag(w**-0.25) @ V.T
+    floor = max(1e-12, 1e-4 * max(w.max(), 0))
+    return V @ np.diag(np.maximum(w, floor) ** -0.25) @ V.T
 
 
 def _as_2d(g):
@@ -80,14 +76,6 @@ def test_pure_gradient_statistics_give_the_polar_factor():
     np.testing.assert_allclose(np.asarray(u), -lr * U @ Vt, rtol=1e-8, atol=1e-10)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "shampoo adds G G^T to the statistics only on refresh steps "
-        "(shampoo.py:86-91, 98-103): with precond_update_freq=k, k-1 of every k "
-        "gradients never enter L, R"
-    ),
-)
 def test_every_gradient_enters_the_statistics_between_refreshes():
     """freq=3: at every step t, L_t = beta L_{t-1} + (1-beta) G_t G_t^T, and likewise R.
 
@@ -110,16 +98,8 @@ def test_every_gradient_enters_the_statistics_between_refreshes():
         np.testing.assert_allclose(np.asarray(state.R), R, rtol=1e-10)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "shampoo starts L, R at the identity (shampoo.py:57-67), not eps*I: while "
-        "||G||^2 << 1 the identity dominates and the step is ~ -lr*G, so the update "
-        "is not invariant to the gradient's scale"
-    ),
-)
 def test_update_is_invariant_to_gradient_scale():
-    """With L_0 = eps I (eps -> 0), L^-1/4 (cG) R^-1/4 = L^-1/4 G R^-1/4 for c > 0.
+    """With zero initial statistics, L^-1/4 (cG) R^-1/4 = L^-1/4 G R^-1/4 above the floor.
 
     The exponents -1/4, -1/4 make the step homogeneous of degree 0 in G; this is
     what lets Shampoo take sensible steps on losses of any magnitude (the

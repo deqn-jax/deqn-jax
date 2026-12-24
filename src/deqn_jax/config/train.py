@@ -24,20 +24,9 @@ from deqn_jax.config.network import NetworkConfig
 from deqn_jax.config.optimizer import OptimizerConfig
 from deqn_jax.config.replay import ReplayBufferConfig
 
-# ---------------------------------------------------------------------------
-# TrainConfig
-# ---------------------------------------------------------------------------
-
 
 class TrainConfig(_ConfigBase):
-    """Complete training configuration.
-
-    Supports construction from:
-    - Direct keyword arguments
-    - YAML file via from_yaml()
-    - Dictionary via from_dict()
-    - Overrides via with_overrides()
-    """
+    """Run settings; nested blocks validate on construction."""
 
     model: str = Field(
         default="brock_mirman",
@@ -74,7 +63,7 @@ class TrainConfig(_ConfigBase):
 
     loss_type: str = Field(
         default="mse",
-        description="`mse` = base residual MSE. `composite` = base + anchor + Jacobian + barriers + Newton (disaster-style). Composite is rejected at startup with MAO / GN / IGN / LM (LBFGS and PCGrad compose with it).",
+        description="`mse` = base residual MSE. `composite` = base + anchor + Jacobian + barriers + Newton (disaster-style). Composite is rejected at startup with MAO / GN / IGN / LM; STANDARD, NGD, LBFGS and PCGrad compose with it.",
     )
     composite_loss: CompositeLossConfig = Field(
         default_factory=CompositeLossConfig,
@@ -95,11 +84,11 @@ class TrainConfig(_ConfigBase):
 
     loss_choice: str = Field(
         default="mse",
-        description="Residual aggregation: `mse` (square the shock-mean residual), `huber` (Huber of the shock-mean; caps gradient at ±huber_delta when rare pathological states dominate), or `aio` (all-in-one, Maliar-Maliar-Winant 2021: product of two independent shock-group means -- unbiased for (E[r])², removing the Var(r̄)/N bias of `mse` under MC (on two-stage models the Jensen bias of a nonlinear `combine_fn` remains); requires expectation_type='mc' and mc_samples>=2; per-eq losses can be transiently negative, so prefer loss_reweight='none').",
+        description="Residual aggregation: `mse` (square the shock-mean residual), `huber` (Huber of the shock-mean; caps gradient at ±huber_delta when rare pathological states dominate), or `aio` (all-in-one, Maliar-Maliar-Winant 2021: product of two independent shock-group means -- unbiased for (E[r])² on single-stage models, removing the Var(r̄)/N bias of `mse` under MC; two-stage models with combine_fn and discrete-chain models are rejected. Requires expectation_type='mc'; Gaussian shocks require mc_samples>=2. Without Gaussian shocks, one sample suffices for the exact residual/disaster expectation. Per-eq losses can be transiently negative, so prefer loss_reweight='none').",
     )
     huber_delta: float = Field(
         default=1.0,
-        description="Cutoff for Huber loss (`loss_choice='huber'`). Ignored for `loss_choice='mse'`.",
+        description="Cutoff for Huber loss (`loss_choice='huber'`). Ignored for `mse` and `aio`.",
     )
 
     warm_start: bool = Field(
@@ -120,11 +109,11 @@ class TrainConfig(_ConfigBase):
     )
     loss_reweight: str = Field(
         default="none",
-        description="Adaptive reweighting: `none` (default), `lr_annealing` (inverse-EMA), `relobralo` (softmax of loss ratios).",
+        description="Adaptive reweighting: `none` (default), `lr_annealing` (symmetric adaptation of Wang et al. with no reference equation and `reweight_alpha` weighing history; STANDARD optimizers only), `relobralo` (relative loss balancing with random lookback). Updated weights take effect on the next minibatch.",
     )
     reweight_alpha: float = Field(
         default=0.9,
-        description="For `lr_annealing`: EMA decay of the per-equation losses (higher = slower adaptation). For `relobralo`: weight on the balancing term built from the ratio to the previous step's losses, against the ratio to the first step's losses.",
+        description="History retention weight in the weight EMA for `lr_annealing` and `relobralo` (higher = slower adaptation).",
     )
 
     log_every: int = Field(
@@ -149,11 +138,11 @@ class TrainConfig(_ConfigBase):
     )
     checkpoint_dir: Optional[str] = Field(
         default=None,
-        description="Directory to save checkpoints (`checkpoint_<episode>.eqx` + `checkpoint_best.eqx` + `config.yaml`). None disables.",
+        description="Directory to save checkpoints (`checkpoint_<episode>.eqx` + `checkpoint_best.eqx`, each with a `.eqx.json` config/probe sidecar; `config.yaml` is a legacy fallback). None disables.",
     )
     checkpoint_every: Optional[int] = Field(
         default=None,
-        description="Episodes between periodic checkpoints. None = no periodic checkpoints (only best is saved).",
+        description="Periodic-save interval in episodes; None disables periodic saves. Best saves also require save_best_checkpoint=True.",
     )
     max_checkpoints: Optional[int] = Field(
         default=None,
@@ -166,7 +155,7 @@ class TrainConfig(_ConfigBase):
     )
     resume: Optional[str] = Field(
         default=None,
-        description="Path to a `.eqx` checkpoint to resume from. Reads the sibling `config.yaml` to rebuild the correct pytree template.",
+        description="Path to a `.eqx` checkpoint to resume from. Rebuilds and verifies from its `.eqx.json` sidecar (legacy fallback: `config.yaml` with a warning). Network/constants changes are refused; episodes, optimizer settings and output directories may change.",
     )
     switch_optimizer: Optional[str] = Field(
         default=None,
@@ -174,16 +163,16 @@ class TrainConfig(_ConfigBase):
     )
     switch_episode: Optional[int] = Field(
         default=None,
-        description="Episode at which to activate `switch_optimizer` and `switch_lr`.",
+        description="Episode at which to activate `switch_optimizer` and `switch_lr`. Rejected when `switch_optimizer` is None.",
     )
     switch_lr: Optional[float] = Field(
         default=None,
-        description="Learning rate for the switched optimizer. None = keep the original optimizer's LR.",
+        description="Learning rate for the switched optimizer. None = keep the original optimizer's LR. Rejected when `switch_optimizer` is None.",
     )
 
     early_stop_patience: Optional[int] = Field(
         default=None,
-        description="Stop training if loss hasn't improved by `early_stop_min_delta` for this many episodes. None = no early stopping.",
+        description="Stop after this many episodes without improvement > early_stop_min_delta; counting waits for any configured optimizer switch. None disables.",
     )
     early_stop_min_delta: float = Field(
         default=1e-6,
@@ -250,14 +239,15 @@ class TrainConfig(_ConfigBase):
 
     barrier_weight: float = Field(
         default=0.0,
-        description="Legacy state-barrier penalty weight. 0 disables. Applies only to models that define `state_barrier_fn`, and only under `loss_type='mse'` (rejected with `composite`). Prefer `definition_bounds` on the ModelSpec for new models.",
+        description="Legacy state-barrier penalty weight. 0 disables. Applies only to models that define `state_barrier_fn`, and only under `loss_type='mse'` (rejected on models without `state_barrier_fn` and with `composite`). Prefer `definition_bounds` on the ModelSpec for new models.",
     )
     shock_mask: Optional[List[float]] = Field(
         default=None,
         description=(
             "Per-dimension multiplicative mask over shocks (length must equal "
             "`model.n_shocks`). Values in [0, 1]; 0 zeroes that shock entirely. "
-            "Applied to BOTH the residual expectation and the rollout state path."
+            "Applied to BOTH the residual expectation and the rollout state path. "
+            "Rejected on discrete-chain models."
         ),
     )
 
@@ -320,7 +310,7 @@ class TrainConfig(_ConfigBase):
             "contiguous slice of the trajectory-major data (RL-style), which "
             "can span several trajectories when `episode_length` is not a multiple of "
             "`batch_size`; batch order shuffled, intra-batch order preserved. "
-            "MLP-only."
+            "Rejected for sequence networks and with `replay_buffer.enabled`."
         ),
     )
 
@@ -344,8 +334,6 @@ class TrainConfig(_ConfigBase):
     VALID_EXPECTATION_TYPES: ClassVar[frozenset] = frozenset(
         {"mc", "quadrature", "gh", "gauss_hermite", "monomial", "discrete"}
     )
-
-    # -- before-mode validators for type coercion --
 
     @field_validator("model", mode="before")
     @classmethod
@@ -511,11 +499,6 @@ class TrainConfig(_ConfigBase):
                     "quadrature/discrete expectation paths are exact and have "
                     f"no MC bias to remove, got '{self.expectation_type}'."
                 )
-            if self.mc_samples < 2:
-                raise ValueError(
-                    "loss_choice='aio' needs mc_samples >= 2 to form two "
-                    f"independent shock groups, got {self.mc_samples}."
-                )
         if self.loss_reweight not in self.VALID_LOSS_REWEIGHTS:
             raise ValueError(
                 f"Unknown loss_reweight '{self.loss_reweight}'. "
@@ -563,6 +546,13 @@ class TrainConfig(_ConfigBase):
             raise ValueError(
                 "switch_episode must be set when switch_optimizer is specified"
             )
+        if self.switch_optimizer is None and (
+            self.switch_episode is not None or self.switch_lr is not None
+        ):
+            raise ValueError(
+                "switch_episode and switch_lr require switch_optimizer to be set "
+                "(without switch_optimizer they have no effect)"
+            )
         if self.checkpoint_every is not None and self.checkpoint_every <= 0:
             raise ValueError(
                 f"checkpoint_every must be > 0, got {self.checkpoint_every}"
@@ -601,9 +591,6 @@ class TrainConfig(_ConfigBase):
             )
         return self
 
-    # String-shorthand key for a nested block given as a bare string, e.g.
-    # ``optimizer: "adam"`` or ``network: "mlp"``. Blocks not listed here
-    # don't support the shorthand.
     _BLOCK_SHORTHAND_KEY: ClassVar[Dict[str, str]] = {
         "optimizer": "name",
         "network": "type",
@@ -611,12 +598,10 @@ class TrainConfig(_ConfigBase):
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "TrainConfig":
-        """Create config from a flat or nested dictionary.
+        """Validate top-level fields/nested block dictionaries, not dot-notation keys.
 
-        Handles every nested ``_ConfigBase`` sub-dict on TrainConfig
-        (optimizer, network, composite_loss, replay_buffer, moment_matching,
-        coverage, ...), derived from the model so a new block needs no edits
-        here (see ``config.io._nested_blocks``).
+        Discover nested config blocks from model fields; tolerate only inert
+        removed settings in saved configs, rejecting unknown keys.
         """
         from deqn_jax.config.io import (
             _check_unknown_keys,
@@ -642,7 +627,6 @@ class TrainConfig(_ConfigBase):
                 _drop_removed_fields(name, sub) if isinstance(sub, dict) else sub
             )
 
-        # Validate: reject unknown keys (with did-you-mean suggestions)
         for name, block_cls in blocks.items():
             _check_unknown_keys(
                 set(block_dicts[name].keys()), set(block_cls.model_fields.keys()), name
@@ -669,14 +653,7 @@ class TrainConfig(_ConfigBase):
         return cls.from_dict(data)
 
     def with_overrides(self, overrides: Dict[str, Any]) -> "TrainConfig":
-        """Return a new config with dot-notation overrides applied.
-
-        ``network.options.<name>`` sets one entry of the network's options
-        block and keeps the others.
-
-        Example:
-            config.with_overrides({"optimizer.learning_rate": 0.01, "episodes": 500})
-        """
+        """Apply dot-notation overrides; network.options.<name> preserves other options."""
         from deqn_jax.config.io import (
             _config_to_flat_dict,
             _flat_dict_to_config,
@@ -701,13 +678,7 @@ class TrainConfig(_ConfigBase):
         """Write config to a YAML file."""
         import yaml
 
-        # Convert tuples to lists for YAML readability + safe_load compat:
-        # PyYAML's default dumper writes tuples as `!!python/tuple` which
-        # safe_load refuses; the round-trip path uses safe_load (correctly,
-        # since trusting arbitrary-Python deserialization on a config is
-        # bad). Recursive coercion (not a per-field whitelist) so that any
-        # tuple-valued field — including tuples nested in dict values like
-        # coverage.stress_ranges — is covered without maintenance.
+        # safe_load rejects Python tuple tags; recursively emit lists, including nested ranges.
         def _tuples_to_lists(obj):
             if isinstance(obj, (tuple, list)):
                 return [_tuples_to_lists(v) for v in obj]

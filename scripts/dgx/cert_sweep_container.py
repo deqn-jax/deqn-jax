@@ -14,10 +14,11 @@ Resumable: a tag is skipped iff its DONE marker exists (checkpoint_best.eqx
 alone is not enough — fallback saves write it mid-run).
 """
 
-import sys
+import argparse
 from pathlib import Path
 
 from deqn_jax.config import TrainConfig
+from deqn_jax.config.paths import config_path
 from deqn_jax.training.trainer import train_from_config
 
 ARMS = [
@@ -38,7 +39,22 @@ SEEDS = [0, 1, 2]
 
 
 def main() -> None:
-    for arm in sys.argv[1:] or ARMS:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "arms", nargs="*", help="Arm names from configs/ or configs/experiments/"
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Resolve arms without training"
+    )
+    args = parser.parse_args()
+    arms = args.arms or ARMS
+    # Resolve every arm before starting any run: a typo must not launch a partial sweep.
+    paths = [(arm, config_path(arm)) for arm in arms]
+    if args.dry_run:
+        for arm, path in paths:
+            print(f"{arm}: {path}")
+        return
+    for arm, path in paths:
         for seed in SEEDS:
             tag = f"{arm}_s{seed}"
             outdir = Path("runs/disaster_cert") / tag
@@ -46,7 +62,7 @@ def main() -> None:
                 print(f"=== {tag} already done, skipping ===", flush=True)
                 continue
             print(f"=== {tag} start ===", flush=True)
-            cfg = TrainConfig.from_yaml(f"configs/{arm}.yaml").with_overrides(
+            cfg = TrainConfig.from_yaml(path).with_overrides(
                 {
                     "seed": seed,
                     "checkpoint_dir": str(outdir),

@@ -1,15 +1,4 @@
-"""Warm start: fit the policy network to a target policy before training.
-
-``warm_start_network`` fits with L-BFGS to the constant steady-state policy or,
-with ``linearize=True``, to the Blanchard-Kahn linear policy.
-``warm_start_from_dynare`` fits with Adam to Dynare's first-order policy.
-This gives a much better starting point than random initialization.
-
-L-BFGS is ideal here because:
-1. Fitting to steady state is a deterministic supervised problem
-2. Second-order methods excel at this (converges in ~10-50 steps vs 500+ Adam)
-3. No mini-batching needed (full batch fits in memory)
-"""
+"""Supervised near-SS initialization: L-BFGS for SS/BK targets, Adam for Dynare."""
 
 from typing import Callable, Optional, Tuple
 
@@ -29,16 +18,14 @@ def _init_output_bias_to_ss(
     policy_lower: Optional[Array],
     policy_upper: Optional[Array],
 ) -> eqx.Module:
-    """Set the output layer bias so the network initially outputs near SS.
+    """Set a constant near-SS output by zeroing final weights and inverting bounds.
 
-    Inverts the bounding function to find the raw values that produce ss_policy,
-    then sets the last layer's bias to those values and zeros the weights.
-    This ensures the network starts outputting SS values regardless of input.
+    Clamp sigmoid fractions to [0.01,0.99] and softplus offsets to >=1e-4;
+    outputs therefore approximate SS. Composite policies change only inner_mlp.
     """
     n_policies = ss_policy.shape[0]
 
     if policy_lower is None:
-        # No bounding — raw output = ss_policy
         target_raw = ss_policy
     else:
         lo = policy_lower
@@ -46,30 +33,20 @@ def _init_output_bias_to_ss(
 
         for i in range(n_policies):
             if policy_upper is not None and jnp.isfinite(policy_upper[i]):
-                # Sigmoid bounded: output = lo + (hi - lo) * sigmoid(raw)
-                # raw = logit((output - lo) / (hi - lo))
+                # bounded = lo + (hi-lo)*sigmoid(raw); raw = logit((target-lo)/(hi-lo)).
                 hi = float(policy_upper[i])
                 lo_i = float(lo[i])
                 frac = (float(ss_policy[i]) - lo_i) / (hi - lo_i)
                 frac = max(0.01, min(0.99, frac))  # clamp to avoid inf
                 raw_i = float(jnp.log(frac / (1 - frac)))
             else:
-                # Softplus bounded: output = lo + softplus(raw)
-                # raw = softplus_inverse(output - lo) = log(exp(output - lo) - 1)
+                # bounded = lo + softplus(raw); raw = log(exp(target-lo)-1).
                 diff = float(ss_policy[i]) - float(lo[i])
                 diff = max(1e-4, diff)
                 raw_i = float(jnp.log(jnp.exp(diff) - 1))
             target_raw = target_raw.at[i].set(raw_i)
 
-    # Set the last layer's bias and zero its weights. ``.layers`` is
-    # an MLP-subclass attribute; the base Module type doesn't expose it.
-    # For composite policy classes (e.g. DisasterPolicyNet) the trainable
-    # MLP is nested under ``.inner_mlp``; dispatch through to the inner
-    # net so the bias init still works. The K/F-anchored outputs are
-    # pinned to the linearization and don't need (and can't accept) a
-    # bias init — we only need to bias the OTHER outputs to SS.
     if hasattr(policy_net, "inner_mlp"):
-        # Trim ss_policy / bounds to the inner MLP's output indices.
         other_idx = jnp.asarray(policy_net.other_indices)  # pyright: ignore[reportAttributeAccessIssue]
         inner_ss_policy = ss_policy[other_idx]
         inner_policy_lower = (
@@ -107,11 +84,7 @@ def _adam_minimize(
     lr: float = 3e-3,
     verbose: bool = True,
 ) -> eqx.Module:
-    """Run Adam optimization on an Equinox module.
-
-    More robust than L-BFGS for networks with bounded outputs
-    (softplus/sigmoid), which create loss landscapes where L-BFGS overshoots.
-    """
+    """Fit with Adam; bounded softplus/sigmoid outputs can make L-BFGS overshoot."""
     opt = optax.adam(lr)
     params_arrays = eqx.filter(init_params, eqx.is_array)
     opt_state = opt.init(params_arrays)
@@ -142,19 +115,10 @@ def _lbfgs_minimize(
     tol: float = 1e-6,
     memory_size: int = 10,
 ) -> Tuple:
-    """Run L-BFGS optimization on a pytree of parameters.
+    """Minimize over a flattened parameter pytree using optax L-BFGS.
 
-    Uses optax.lbfgs with a flat-parameter loop.
-
-    Args:
-        loss_fn: Scalar loss function taking the pytree params
-        init_params: Initial parameter pytree
-        max_iter: Maximum iterations
-        tol: Convergence tolerance (on loss value)
-        memory_size: L-BFGS history size
-
-    Returns:
-        Tuple of (optimized_params, n_iters, final_loss)
+    Stop on pre-update loss < tol. Return (params, iterations, last_preupdate_loss),
+    not a fresh loss at returned parameters.
     """
     flat, unravel = jax.flatten_util.ravel_pytree(init_params)
 
@@ -198,25 +162,10 @@ def warm_start_network(
     key: Optional[Array] = None,
     linearize: bool = False,
 ) -> eqx.Module:
-    """Warm-start policy network to match steady state or linearized solution.
+    """Fit fixed states SS*(1+U[-0.2,0.2]) to constant SS or BK-linear targets.
 
-    If linearize=True, computes the first-order policy rule via Blanchard-Kahn
-    and fits the network to that state-dependent mapping. Otherwise fits to
-    constant steady-state policy.
-
-    Args:
-        policy_net: Equinox policy network to initialize
-        model: Model specification; without a steady_state_fn the network
-            is returned unchanged
-        n_points: Number of fitting points
-        max_iter: Maximum L-BFGS iterations
-        tol: Convergence tolerance
-        verbose: Print progress
-        key: PRNG key (uses default if None)
-        linearize: Use linearized (state-dependent) warm start
-
-    Returns:
-        Warm-started policy network
+    linearize=True clips linear targets inside policy bounds. Without a
+    steady_state_fn return the original network. key defaults to PRNGKey(0).
     """
     if model.steady_state_fn is None:
         if verbose:
@@ -226,7 +175,6 @@ def warm_start_network(
     if key is None:
         key = jax.random.PRNGKey(0)
 
-    # Get steady state
     ss_state, ss_policy = model.steady_state_fn(model.constants)
 
     if verbose:
@@ -234,12 +182,10 @@ def warm_start_network(
         print(f"  SS state: {ss_state}")
         print(f"  SS policy: {ss_policy}")
 
-    # Sample points around steady state
     noise = jax.random.uniform(key, (n_points, model.n_states), minval=-0.2, maxval=0.2)
     states = ss_state * (1 + noise)
 
     if linearize:
-        # Compute linearized policy rule
         from deqn_jax.training.linearize import linear_policy_fn, linearize_model
 
         if verbose:
@@ -247,32 +193,26 @@ def warm_start_network(
         P, Q = linearize_model(model, verbose=verbose)
         lin_fn = linear_policy_fn(P, ss_state, ss_policy)
 
-        # Target: linearized policy at each sampled state
         targets = jax.vmap(lin_fn)(states)
 
-        # Clip targets to policy bounds (linear approx can go out of bounds)
         if model.policy_lower is not None:
             targets = jnp.maximum(targets, model.policy_lower + 1e-4)
         if model.policy_upper is not None:
             targets = jnp.minimum(targets, model.policy_upper - 1e-4)
 
         if verbose:
-            # Show how much the linear policy varies
             target_std = jnp.std(targets, axis=0)
             print("  Linear policy std across samples:")
             names = model.policy_names or [f"p{i}" for i in range(model.n_policies)]
             for i, name in enumerate(names):
                 print(f"    {name:>12s}: {float(target_std[i]):.6f}")
     else:
-        # Target: constant steady state policy
         targets = jnp.tile(ss_policy, (n_points, 1))
 
-    # Loss function: MSE between network output and targets
     def loss_fn(params):
         pred = jax.vmap(params)(states)
         return jnp.mean((pred - targets) ** 2)
 
-    # Run L-BFGS optimization
     final_params, n_iters, final_loss = _lbfgs_minimize(
         loss_fn,
         policy_net,
@@ -296,28 +236,12 @@ def warm_start_from_dynare(
     verbose: bool = True,
     key: Optional[Array] = None,
 ) -> eqx.Module:
-    """Warm-start from Dynare's first-order perturbation solution.
+    """Fit Dynare's first-order policy ss_policy + J@(state-ss_state) with Adam.
 
-    Reads ghx (policy response to states) and ghu (response to shocks)
-    from Dynare CSV output and constructs the linear policy function:
-        policy(state) = policy_ss + J @ (state - state_ss)
-
-    This gives the network correct SLOPES, not just the SS intercept.
-    The economy stays near SS under this policy, so subsequent training
-    sees states in a useful region.
-
-    Args:
-        policy_net: Equinox policy network to initialize
-        model: ModelSpec (must have steady_state_fn)
-        dynare_dir: Path to directory with dynare_ghx.csv, dynare_ghu.csv
-        n_points: Number of fitting points
-        max_iter: Number of Adam steps (L-BFGS overshoots on the mixed
-            softplus/sigmoid bounding this path uses)
-        verbose: Print progress
-        key: PRNG key
-
-    Returns:
-        Warm-started policy network
+    Load ghx/ghu via load_dynare_jacobian, initialize near-SS output bias and
+    clip targets inside policy bounds on SS*(1+U[-0.1,0.1]). Wider clouds can
+    saturate the bounded targets. key defaults to PRNGKey(42).
+    This fits local values/slopes, not closed-loop stability.
     """
     if key is None:
         key = jax.random.PRNGKey(42)
@@ -327,8 +251,6 @@ def warm_start_from_dynare(
     )
     ss_state, ss_policy = model.steady_state_fn(model.constants)
 
-    # Parse Dynare CSVs and build the [n_policies × n_states] Jacobian.
-    # Lives in dynare_io so the eval-vs-Dynare comparators can reuse it.
     from deqn_jax.evaluate.dynare_io import load_dynare_jacobian
 
     J = load_dynare_jacobian(model, dynare_dir)
@@ -345,11 +267,9 @@ def warm_start_from_dynare(
             row_norm = float(jnp.sqrt(jnp.sum(J[pi] ** 2)))
             print(f"    {pname:>12s}: ||J_row|| = {row_norm:.4f}")
 
-    # --- Build linear target function ---
     def linear_policy(state):
         dev = state - ss_state
         policy = ss_policy + J @ dev
-        # Clip to bounds (linear approx can exceed bounds)
         if model.policy_lower is not None:
             policy = jnp.maximum(policy, model.policy_lower + 1e-4)
         if model.policy_upper is not None:
@@ -358,7 +278,6 @@ def warm_start_from_dynare(
             policy = jnp.where(has_upper, jnp.minimum(policy, upper_clip), policy)
         return policy
 
-    # --- Step 0: Set output bias to SS (prevents bound-collapse) ---
     policy_net = _init_output_bias_to_ss(
         policy_net,
         ss_policy,
@@ -370,18 +289,14 @@ def warm_start_from_dynare(
         ss_err = float(jnp.max(jnp.abs(test_out - ss_policy)))
         print(f"  After bias init: max SS error = {ss_err:.2e}")
 
-    # --- Generate sample states ---
-    # +/-10% range — wider causes linear policy to hit bounds
     key, sample_key = jax.random.split(key)
     noise = jax.random.uniform(
         sample_key, (n_points, n_states), minval=-0.1, maxval=0.1
     )
     states = ss_state * (1 + noise)
 
-    # --- Compute targets ---
     targets = jax.vmap(linear_policy)(states)
 
-    # --- Fit with Adam (L-BFGS fails with mixed softplus/sigmoid bounding) ---
     def loss_fn(params):
         pred = jax.vmap(params)(states)
         return jnp.mean((pred - targets) ** 2)

@@ -34,19 +34,20 @@ $$
 
 In disaster, capital is destroyed by factor $\exp(-\theta_{\text{disaster}})$.
 
-When `p_disaster > 0`, the trainer automatically swaps to the
+When `p_disaster > 0` and `use_risky_steady_state` is true (the default),
+the model setup swaps to the
 **risky steady state** (`risky_steady_state`) for composite-loss anchor
 and Blanchard-Kahn linearization. This uses a Gourio-style
 locally-flat policy approximation.
 
-Example config: [`configs/disaster_pdis.yaml`](https://github.com/deqn-jax/deqn-jax/blob/master/configs/disaster_pdis.yaml).
+Example config: [`configs/experiments/disaster_pdis.yaml`](https://github.com/deqn-jax/deqn-jax/blob/master/configs/experiments/disaster_pdis.yaml).
 
 ## Training configuration
 
 The disaster model is sensitive to the network and loss choice. The
 configuration used here is:
 
-- Network: `LinearPlusMLP` (residual over Blanchard-Kahn linearization)
+- Network: `disaster_policy_net` (`DisasterPolicyNet`, a `LinearPlusMLP` subclass with model-specific options)
 - Loss: `composite` (anchor + Jacobian + barrier + Newton)
 - Expectations: Gauss-Hermite quadrature, 3 points per shock
 - Optimizer: Adam with cosine LR schedule
@@ -66,7 +67,7 @@ With `xi_p = 0.6` and `lambda_f = 1.2`, the policy `pi` upper bound
 is **pinned** at the Calvo validity edge — widening it triggers
 gradient explosions through the soft floor at 0.01.
 
-See `models/disaster/variables.py` for the bound spec and rationale.
+See `src/deqn_jax/models/disaster/variables.py` for the bound spec and rationale.
 
 ## Calibration coupling
 
@@ -77,18 +78,18 @@ must re-derive the bound.
 
 ## Aggregator residuals: ratio form, not log form
 
-Residuals on the Calvo aggregator equations (`eq2b` and friends in
-`models/disaster/equations.py`) are written in **ratio** form:
+Residuals on the Calvo aggregator equations (`eq2b_Kp_recursion` and the other forward recursions in
+`src/deqn_jax/models/disaster/equations.py`) are written in **ratio** form:
 
 ```python
-residuals["eq2b"] = eq2_rhs / (p.K_p + eps) - 1.0
+residuals["eq2b_Kp_recursion"] = eq2_rhs / (p.K_p + 1e-8) - 1.0
 ```
 
 …rather than the log form:
 
 ```python
 # DON'T DO THIS on aggregator equations
-residuals["eq2b"] = log(eq2_rhs) - log(p.K_p)
+residuals["eq2b_Kp_recursion"] = jnp.log(eq2_rhs) - jnp.log(p.K_p)
 ```
 
 Under stochastic averaging, the log form enforces the **geometric**

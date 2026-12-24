@@ -117,7 +117,7 @@ def test_composite_wiring_off_and_on():
 
 def test_validator_requires_quadrature():
     from deqn_jax.config import TrainConfig
-    from deqn_jax.training.state_init import _validate_train_config
+    from deqn_jax.training.validate import _validate_train_config
 
     cfg = TrainConfig.from_dict(
         {
@@ -133,3 +133,77 @@ def test_validator_requires_quadrature():
     )
     with pytest.raises(ValueError, match="quadrature"):
         _validate_train_config(cfg)
+
+
+def _toy_disaster_model(p_disaster: float):
+    """1-state toy with a disaster branch: s' = s * (1 - 0.5 * d_disaster), r = p - s'.
+
+    Expected residual: E[r](s) = p(s) - (1 - 0.5 * p_disaster) * s.
+    """
+    from deqn_jax.types import ModelSpec
+
+    return ModelSpec(
+        name="toy_rsob_disaster",
+        n_states=1,
+        n_policies=1,
+        n_shocks=1,
+        equations_fn=lambda s, p, sn, pn, c: {"eq": (p - sn).reshape(-1)},
+        step_fn=lambda s, p, shock, c, d_disaster=0.0: s * (1.0 - 0.5 * d_disaster),
+        constants={"p_disaster": p_disaster},
+        equation_names=("eq",),
+    )
+
+
+def test_disaster_branch_enters_residual_sobolev():
+    """With p_disaster > 0, _residual_sobolev_loss includes the disaster branch.
+
+    Fails on the old implementation, which called step_fn without d_disaster
+    and therefore treated E[r](s) as p(s) - s even when p_disaster = 0.2.
+    """
+    p_disaster = 0.2
+    model = _toy_disaster_model(p_disaster)
+    slope = 1.0 - 0.5 * p_disaster  # 0.9
+
+    # True policy under the disaster mixture: p(s) = 0.9 * s -> d/ds E[r] = 0.
+    v_true = float(
+        _residual_sobolev_loss(
+            model, lambda s: slope * s, TOY_STATES, TOY_QN, TOY_QW, 1.0, TOY_DIRS
+        )
+    )
+    # No-disaster policy: p(s) = s -> d/ds E[r] = 1 - 0.9 = 0.1 -> loss = 0.01.
+    v_nodis = float(
+        _residual_sobolev_loss(
+            model, lambda s: s, TOY_STATES, TOY_QN, TOY_QW, 1.0, TOY_DIRS
+        )
+    )
+    assert v_true < 1e-12, f"expected 0 for disaster-aware policy, got {v_true}"
+    np.testing.assert_allclose(v_nodis, (1.0 - slope) ** 2, rtol=1e-12, atol=1e-12)
+
+
+def test_real_disaster_model_sobolev_changes_with_p_disaster():
+    """On the real disaster model, p_disaster > 0 moves the residual-Sobolev value."""
+    from deqn_jax.networks.factory import build_policy_net
+
+    m0 = load_model("disaster")
+    m1 = m0._replace(constants={**m0.constants, "p_disaster": 0.05})
+    qn, qw = gauss_hermite_nd(2, m0.n_shocks)
+    ss, _ = m0.steady_state_fn(m0.constants)
+    states = ss[None, :] + 0.01 * jax.random.normal(
+        jax.random.PRNGKey(1), (3, m0.n_states)
+    )
+    dirs = jax.random.normal(jax.random.PRNGKey(2), (2, m0.n_states))
+    dirs = dirs / jnp.linalg.norm(dirs, axis=1, keepdims=True)
+    net = build_policy_net(m0, jax.random.PRNGKey(0), (16,), None)
+
+    v0 = float(
+        _residual_sobolev_loss(
+            m0, net, states, jnp.asarray(qn), jnp.asarray(qw), 1.0, dirs
+        )
+    )
+    v1 = float(
+        _residual_sobolev_loss(
+            m1, net, states, jnp.asarray(qn), jnp.asarray(qw), 1.0, dirs
+        )
+    )
+    assert np.isfinite(v0) and np.isfinite(v1)
+    assert abs(v1 - v0) > 1e-4, f"disaster branch had no effect: v0={v0}, v1={v1}"

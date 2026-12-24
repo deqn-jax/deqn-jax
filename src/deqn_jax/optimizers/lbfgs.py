@@ -1,10 +1,11 @@
-"""L-BFGS optimizer via optax.
+"""L-BFGS grad step via optax with same-batch curvature refresh and scaled line search.
 
-Thin wrapper around optax.lbfgs() which is a GradientTransformationExtraArgs --
-it needs ``value`` and ``value_fn`` passed to update() for line search.
+Recomputes the previous-point gradient on the current minibatch (+1 grad/step)
+so curvature pairs share one objective; inadequate curvature or failed searches
+reset history. Local coordinates absorb ``lr_scale`` so the accepted point is applied.
 """
 
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Tuple
 
 import equinox as eqx
 import jax
@@ -12,34 +13,30 @@ import jax.numpy as jnp
 import optax
 from jax import Array
 
-from deqn_jax.optimizers._step_common import finalize_step, make_loss_call
-from deqn_jax.optimizers.registry import OptimizerKind, register_optimizer
+from deqn_jax.optimizers._step_common import (
+    StepCapabilities,
+    StepConfig,
+    finalize_step,
+    make_loss_call,
+)
 from deqn_jax.types import Metrics, ModelSpec, TrainState
 
+CAPABILITIES = StepCapabilities(
+    weights=True,
+    reweighting=True,
+    loss_choice=True,
+    composite=True,
+    aux_terms=True,
+    two_stage=True,
+    def_bounds=True,
+)
 
-@register_optimizer("lbfgs", kind=OptimizerKind.LBFGS)
-def _lbfgs(config):
-    return optax.lbfgs(
-        learning_rate=config.learning_rate,
-        memory_size=config.memory_size,
-    )
 
-
-def make_grad_step_lbfgs(
-    model: ModelSpec,
-    opt: Any,
-    mc_samples: int,
-    quad_nodes: Optional[Array],
-    quad_weights: Optional[Array],
-    loss_reweight: str,
-    reweight_alpha: float,
-    use_target_network: bool,
-    compute_loss_fn: Optional[Callable],
-):
+def make_grad_step_lbfgs(model: ModelSpec, opt: Any, cfg: StepConfig):
     """JIT'd: one L-BFGS gradient update on a minibatch (with line search)."""
     n_eq = len(model.equation_names) if model.equation_names else 1
     loss_call = make_loss_call(
-        model, mc_samples, quad_nodes, quad_weights, compute_loss_fn
+        model, cfg.mc_samples, cfg.quad_nodes, cfg.quad_weights, cfg.compute_loss_fn
     )
 
     @jax.jit
@@ -50,7 +47,7 @@ def make_grad_step_lbfgs(
         shock_scale: Array = jnp.array(1.0),
     ) -> Tuple[TrainState, Metrics]:
         loss_key, new_key = jax.random.split(state.key)
-        target_fn = state.target_params if use_target_network else None
+        target_fn = state.target_params if cfg.use_target_network else None
 
         params_arrays = eqx.filter(state.params, eqx.is_array)
         params_static = eqx.filter(state.params, lambda x: not eqx.is_array(x))
@@ -86,16 +83,76 @@ def make_grad_step_lbfgs(
             )
             return v
 
-        updates, new_opt_state = opt.update(
-            grads_arrays,
-            state.opt_state,
-            params_arrays,
-            value=loss,
-            grad=grads_arrays,
-            value_fn=value_fn,
+        def take_step(_):
+            # Replace only curvature.updates on the current minibatch so pairs share one objective.
+            curvature = state.opt_state[0]
+
+            def refresh_history(_):
+                previous_grad = jax.grad(value_fn)(curvature.params)
+                s = optax.tree.sub(params_arrays, curvature.params)
+                y = optax.tree.sub(grads_arrays, previous_grad)
+                sy = optax.tree.vdot(s, y)
+                adequate = jnp.isfinite(sy) & (
+                    sy > 1e-10 * optax.global_norm(s) * optax.global_norm(y)
+                )
+                return jax.lax.cond(
+                    adequate,
+                    lambda _: (
+                        curvature._replace(updates=previous_grad),
+                        *state.opt_state[1:],
+                    ),
+                    lambda _: opt.init(params_arrays),
+                    operand=None,
+                )
+
+            same_batch_state = jax.lax.cond(
+                curvature.count > 0,
+                refresh_history,
+                lambda _: state.opt_state,
+                operand=None,
+            )
+
+            def to_actual(candidate):
+                return jax.tree.map(
+                    lambda p, c: p + lr_scale * (c - p),
+                    params_arrays,
+                    candidate,
+                )
+
+            def scaled_value_fn(candidate):
+                return value_fn(to_actual(candidate))
+
+            updates, opt_state = opt.update(
+                grads_arrays,
+                same_batch_state,
+                params_arrays,
+                value=loss,
+                grad=jax.tree.map(lambda g: lr_scale * g, grads_arrays),
+                value_fn=scaled_value_fn,
+            )
+            candidate = to_actual(optax.apply_updates(params_arrays, updates))
+            search = opt_state[-1]
+            # Unscale local-coordinate gradient back to parameter coordinates.
+            opt_state = (
+                *opt_state[:-1],
+                search._replace(grad=jax.tree.map(lambda g: g / lr_scale, search.grad)),
+            )
+            # Accept any strict decrease; zoom's fallback need not satisfy Wolfe curvature.
+            accepted = jnp.isfinite(search.value) & (search.value < loss)
+            return jax.lax.cond(
+                accepted,
+                lambda _: (candidate, opt_state),
+                lambda _: (params_arrays, opt.init(params_arrays)),
+                operand=None,
+            )
+
+        # lr_scale == 0 is a strict no-op, preserving curvature/search state.
+        new_params_arrays, new_opt_state = jax.lax.cond(
+            lr_scale == 0,
+            lambda _: (params_arrays, state.opt_state),
+            take_step,
+            operand=None,
         )
-        updates = jax.tree.map(lambda u: lr_scale * u, updates)
-        new_params_arrays = optax.apply_updates(params_arrays, updates)
         new_params = eqx.combine(new_params_arrays, state.params)
 
         return finalize_step(
@@ -106,8 +163,8 @@ def make_grad_step_lbfgs(
             loss=loss,
             eq_losses=eq_losses,
             grad_norm=grad_norm,
-            loss_reweight=loss_reweight,
-            reweight_alpha=reweight_alpha,
+            loss_reweight=cfg.loss_reweight,
+            reweight_alpha=cfg.reweight_alpha,
             n_eq=n_eq,
             equation_names=model.equation_names,
         )

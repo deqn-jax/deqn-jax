@@ -1,22 +1,16 @@
-"""Console reporting helpers for the training entry points.
-
-Header / footer banners, residual tables, per-episode scalar/histogram
-logging, the verbose console progress line, and the small formatting
-utilities they depend on. Pure presentation / logging orchestration --
-no training numerics. Lives separately from ``trainer.py`` so the
-orchestrator file is shorter and the print/log formatting can evolve
-without churning the train loop.
-"""
+"""Training console output and metric/hook reporting, outside JIT."""
 
 import re
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple, Union
 
 import equinox as eqx
 import jax
+import jax.numpy as jnp
 import optax
 
 from deqn_jax.training.history import make_constant_history
+from deqn_jax.training.loss import QUADRATURE_EXPECTATION_TYPES
 from deqn_jax.types import ModelSpec, TrainState
 
 
@@ -40,7 +34,7 @@ def print_residual_table(items: list, n_cols: int = 3):
 
 
 def count_params(model: eqx.Module) -> int:
-    """Count trainable parameters in an Equinox model."""
+    """Count elements in all array leaves, including non-trainable arrays."""
     params = eqx.filter(model, eqx.is_array)
     leaves = jax.tree_util.tree_leaves(params)
     return sum(x.size for x in leaves)
@@ -64,6 +58,49 @@ def _format_time(seconds: float) -> str:
         return f"{seconds / 3600:.1f}h"
 
 
+def format_expectations_label(
+    exp_type: str,
+    model_spec: ModelSpec,
+    mc_samples: int,
+    n_quadrature_points: int,
+    quad: Optional[Tuple[Any, Any]],
+) -> str:
+    """Describe the expectation operator actually active in the training loop."""
+    if exp_type == "discrete":
+        n_states = int(jnp.asarray(model_spec.transition_matrix).shape[0])
+        return f"discrete ({n_states}-state Markov chain)"
+    if quad is not None:
+        n_nodes = quad[0].shape[0]
+        if exp_type == "monomial":
+            return f"monomial ({n_nodes} nodes)"
+        return (
+            f"Gauss-Hermite ({n_quadrature_points}^{model_spec.n_shocks}"
+            f" = {n_nodes} nodes)"
+        )
+    if exp_type in QUADRATURE_EXPECTATION_TYPES:
+        return f"{mc_samples} MC samples (fallback from {exp_type})"
+    if model_spec.n_shocks == 0:
+        return "deterministic (no shocks)"
+    return f"{mc_samples} MC samples"
+
+
+def format_warm_start_label(config, model_spec: ModelSpec, policy_net: Any) -> str:
+    """Describe whether warm start actually ran and with which target."""
+    if not config.warm_start:
+        return "no"
+    if config.resume:
+        return "skipped (resumed)"
+    if hasattr(policy_net, "P"):
+        return "skipped (anchored at linear policy)"
+    if model_spec.steady_state_fn is None:
+        return "skipped (no steady_state_fn)"
+    if config.warm_start_dynare:
+        return "yes (Dynare)"
+    if config.warm_start_linearize:
+        return "yes (linearized)"
+    return "yes (steady state)"
+
+
 def print_header(
     model_spec: ModelSpec,
     optimizer: str,
@@ -72,7 +109,7 @@ def print_header(
     n_params: int,
     batch_size: int,
     mc_samples: int,
-    warm_start: bool,
+    warm_start: Union[bool, str],
     grad_clip: Optional[float],
     loss_reweight: str,
     fp64: bool,
@@ -81,6 +118,7 @@ def print_header(
     lr_min_factor: float = 0.0,
     net_type: str = "mlp",
     history_len: int = 1,
+    expectations: Optional[str] = None,
 ):
     """Print rich training header."""
     eq_names = list(model_spec.equation_names or [])
@@ -88,7 +126,10 @@ def print_header(
         eq_names = ["(auto-discovered)"]
 
     precision = "float64" if fp64 else "float32"
-    ws_str = "yes" if warm_start else "no"
+    ws_str = (
+        warm_start if isinstance(warm_start, str) else ("yes" if warm_start else "no")
+    )
+    exp_str = expectations if expectations is not None else f"{mc_samples} MC samples"
     clip_str = str(grad_clip) if grad_clip else "none"
     reweight_str = loss_reweight if loss_reweight != "none" else "none"
 
@@ -112,7 +153,7 @@ def print_header(
     print(f"  Network:         {net_str}")
     print(f"  Parameters:      {n_params:,}")
     print(f"  Batch size:      {batch_size}")
-    print(f"  Expectations:    {mc_samples} MC samples")
+    print(f"  Expectations:    {exp_str}")
     print(f"  Warm start:      {ws_str}")
     if grad_clip:
         print(f"  Grad clip:       {clip_str}")
@@ -167,10 +208,10 @@ def log_episode(
     history_len: int,
     logger,
 ) -> None:
-    """Emit scalar + histogram logs and run cycle/scalar_diagnostics hooks.
+    """Log scalars/histograms and model hooks, evaluating policy outputs once.
 
-    Computes ``policy_out`` once for both policy and derived histograms
-    so the JIT-eval cost is paid once per logging episode.
+    Hook failures warn without stopping training; sequence diagnostics use
+    constant histories, not the carried rollout window.
     """
     import numpy as np
 
@@ -206,7 +247,6 @@ def log_episode(
         for i, name in enumerate(model.state_names):
             hist_dict[f"state/{name}"] = np.asarray(ep_states[:, i])
 
-    # For sequence nets, approximate with constant history at current state.
     if history_len > 1:
         ep_history = make_constant_history(ep_states, history_len)
         policy_out = jax.vmap(state.params)(ep_history)
@@ -217,7 +257,6 @@ def log_episode(
             hist_dict[f"policy/{name}"] = np.asarray(policy_out[:, i])
 
     if model.definitions_fn is not None:
-        # Bind to local to keep narrowing inside the lambda body.
         defs_fn = model.definitions_fn
         defs = jax.vmap(lambda s, p: defs_fn(s, p, model.constants))(
             ep_states, policy_out
@@ -249,15 +288,12 @@ def log_episode(
 
     logger.log_scalars(log_dict, step=ep_num)
 
-    # Filter out arrays with NaN/Inf (early training can produce these).
     hist_dict = {
         k: v for k, v in hist_dict.items() if np.isfinite(v).all() and v.size > 0
     }
     if hist_dict:
         logger.log_histograms(hist_dict, step=ep_num)
 
-    # Model-provided cycle hook (plots, custom diagnostics). Errors are
-    # swallowed so a bad plot doesn't kill training.
     if model.cycle_hook is not None:
         try:
             model.cycle_hook(state, model, ep_num)

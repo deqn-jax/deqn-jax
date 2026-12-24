@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 
 from deqn_jax.config import TrainConfig
-from deqn_jax.training.state_init import _validate_train_config
 from deqn_jax.training.trainer import train_from_config
+from deqn_jax.training.validate import _validate_train_config
 
 
 def _cfg(**over):

@@ -1,20 +1,5 @@
-"""Variables/constants for the 56-generation life-cycle OLG.
+"""Variables for 56-generation annual life-cycle OLG (57 states, 55 saving rates; reuses ``olg_lifecycle`` machinery)."""
 
-The large-scale companion of ``olg_lifecycle`` (the DEQN-paper-style
-dimensionality demonstration): identical economics — households save in
-capital under a borrowing constraint ``k >= 0`` with exogenous age-dependent
-efficient labor — at annual frequency with ``H = 56`` cohorts (ages 20-75,
-one model period = 1 year). State: TFP level ``Z`` plus 56 cohort capital
-holdings (57-dim); policy: 55 saving rates (the last cohort consumes
-everything). All equations, dynamics, and the init sampler are reused from
-``olg_lifecycle`` — they derive H from ``len(constants["l_cycle"])``.
-
-Calibration = the annual-frequency counterpart of the 6-generation decade
-calibration (each derivation documented inline), so the two models describe
-the same economy at different time aggregation.
-"""
-
-import jax.numpy as jnp
 import numpy as np
 
 from deqn_jax.models.variable_spec import VariableSpec
@@ -52,8 +37,8 @@ CONSTANTS = {
 
 # Saving rates in (0, 1): sigmoid output bounding gives c > 0 and k' >= 0 by
 # construction; FB encodes the Euler/borrowing complementary slackness.
-POLICY_LOWER = jnp.array([1e-6] * (H - 1))
-POLICY_UPPER = jnp.array([1.0 - 1e-6] * (H - 1))
+POLICY_LOWER = np.array([1e-6] * (H - 1), dtype=np.float64)
+POLICY_UPPER = np.array([1.0 - 1e-6] * (H - 1), dtype=np.float64)
 
 N_SHOCKS = 1
 

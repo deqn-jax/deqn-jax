@@ -46,10 +46,11 @@ EQUATION_NAMES = (
 def definitions(state: Array, policy: Array, constants: Dict) -> Dict[str, Array]:
     """Exogenous paths and economic quantities at (state, policy).
 
-    Quantities per effective worker unless suffixed ``_level`` (trillions of
-    2010 USD) or stated otherwise. ``emissions`` is total (industrial + land)
-    CO2 emissions in 1000 GtC per year; ``scc`` is the social cost of carbon
-    in USD per tC (divide by ``c2co2`` for USD per tCO2).
+    Economic flows (``ygross``, ``ynet``, ``con``, ``inv``, ``damages``) are
+    per effective worker (multiply by ``effective_labor`` for trillions of
+    2010 USD); ``savings_rate`` is a share. ``emissions`` is total
+    (industrial + land) CO2 emissions in 1000 GtC per year; ``scc`` is the
+    social cost of carbon in USD per tC (divide by ``c2co2`` for USD per tCO2).
     """
     c = constants
     s = SPEC.unpack_state(state)

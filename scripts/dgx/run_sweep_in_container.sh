@@ -10,8 +10,9 @@
 #   IMAGE           defaults to nvcr.io/nvidia/jax:26.02-py3
 #   LAUNCHER        required: path (relative to the repo) of the launcher to
 #                   run inside the container. The certification sweep is
-#                   scripts/dgx/cert_sweep_container.py (takes no arguments;
-#                   DONE-marker resumable).
+#                   scripts/dgx/cert_sweep_container.py (optional arm names
+#                   from configs/ or configs/experiments/; --dry-run resolves
+#                   paths without training; DONE-marker resumable).
 #   WANDB_DIR_NAME  per-sweep wandb subdir name (default: sweep_so)
 #   WANDB_API_KEY   optional; if unset, the launcher disables W&B
 #
@@ -19,7 +20,7 @@
 #   LAUNCHER=scripts/dgx/cert_sweep_container.py ./scripts/dgx/run_sweep_in_container.sh
 #
 # Arguments after the script name are passed to the launcher verbatim; a
-# launcher that parses none ignores them.
+# certification launcher accepts arm names and --dry-run.
 
 set -euo pipefail
 

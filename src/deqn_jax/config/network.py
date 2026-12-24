@@ -17,10 +17,6 @@ from deqn_jax.config._base import (
     _ConfigBase,
 )
 
-# ---------------------------------------------------------------------------
-# NetworkConfig
-# ---------------------------------------------------------------------------
-
 
 class NetworkConfig(_ConfigBase):
     """Neural network configuration."""
@@ -50,9 +46,7 @@ class NetworkConfig(_ConfigBase):
     )
     VALID_INPUT_SCALE_MODES: ClassVar[frozenset] = frozenset({"ss", "ergodic_std"})
 
-    # The fields each network type reads (``networks.factory.build_policy_net``
-    # passes exactly these on). Any other field set away from its default is
-    # rejected below: it would not reach the network.
+    # Reject non-default settings that this architecture would silently ignore.
     FIELDS_READ: ClassVar[dict] = {
         "mlp": frozenset(
             {
@@ -75,6 +69,7 @@ class NetworkConfig(_ConfigBase):
                 "activation",
                 "init",
                 "init_scale",
+                "bk_pin",
                 "output_links",
                 "input_scale_mode",
             }
@@ -83,8 +78,7 @@ class NetworkConfig(_ConfigBase):
     }
     FIELDS_READ["disaster_policy_net"] = FIELDS_READ["linear_plus_mlp"] | {"options"}
 
-    # Network types that own an ``options`` block, and the class (next to the
-    # model, imported on use) that defines and validates it.
+    # Model-specific options are imported and validated only for their owning network.
     OPTIONS_CLASS: ClassVar[dict] = {
         "disaster_policy_net": (
             "deqn_jax.models.disaster.net_options",
@@ -98,7 +92,7 @@ class NetworkConfig(_ConfigBase):
     )
     hidden_sizes: Tuple[int, ...] = Field(
         default=(64, 64),
-        description="Hidden layer widths. E.g. `(64, 64)` = two 64-unit hidden layers. `lstm` stacks one cell per entry, `transformer` uses only the first entry as its model width, `rss_market_clearing_net` requires exactly two.",
+        description="Hidden layer widths. E.g. `(64, 64)` = two 64-unit hidden layers. `lstm` stacks one cell per entry, `transformer` requires a single entry as its model width (depth is `n_layers`), `rss_market_clearing_net` requires exactly two.",
     )
     activation: str = Field(
         default="tanh",
@@ -126,10 +120,14 @@ class NetworkConfig(_ConfigBase):
         default=0.0,
         description="`linear_plus_mlp` and `disaster_policy_net`: init scale of the MLP delta's final layer. 0.0 = policy starts exactly at the linear solution.",
     )
+    bk_pin: bool = Field(
+        default=False,
+        description="Blanchard-Kahn selection by construction for `linear_plus_mlp` and `disaster_policy_net`: subtract the MLP delta's value and tangent at the steady state so pi(s*)=pi* and dpi/ds(s*)=P hold for every parameter value. From the command line: `--set network.bk_pin=true`.",
+    )
 
     options: Dict[str, Any] = Field(
         default_factory=dict,
-        description="Options owned by a model-specific network type; rejected on the other types. `disaster_policy_net`: the fields of `DisasterNetOptions` (`kf_names`, `use_zlb_feature`, `zlb_feature_kind`, `bk_pin`, `reparam_*`). From the command line: `--set network.options.bk_pin=true`.",
+        description="Options owned by a model-specific network type; rejected on the other types. `disaster_policy_net`: the fields of `DisasterNetOptions` (`kf_names`, `use_zlb_feature`, `zlb_feature_kind`). From the command line: `--set network.options.use_zlb_feature=true`.",
     )
 
     output_links: Optional[Tuple[str, ...]] = Field(
@@ -197,6 +195,15 @@ class NetworkConfig(_ConfigBase):
     def _coerce_init_scale(cls, v, info):
         return _coerce_float(v, f"network.{info.field_name}")
 
+    @field_validator("bk_pin", mode="before")
+    @classmethod
+    def _check_bool_type(cls, v, info):
+        if not isinstance(v, bool):
+            raise TypeError(
+                f"NetworkConfig.{info.field_name}: expected bool, got {type(v).__name__} ({v!r})"
+            )
+        return v
+
     @field_validator("type", "activation", "init", "input_scale_mode", mode="before")
     @classmethod
     def _check_str_type(cls, v, info):
@@ -243,13 +250,6 @@ class NetworkConfig(_ConfigBase):
             raise ValueError(f"num_heads must be > 0, got {self.num_heads}")
         if self.n_layers <= 0:
             raise ValueError(f"n_layers must be > 0, got {self.n_layers}")
-        if self.type == "transformer":
-            hidden_dim = self.hidden_sizes[0]
-            if hidden_dim % self.num_heads != 0:
-                raise ValueError(
-                    f"For transformer, hidden_dim ({hidden_dim}) must be divisible "
-                    f"by num_heads ({self.num_heads})"
-                )
         read = self.FIELDS_READ[self.type]
         for name, field in type(self).model_fields.items():
             default = field.get_default(call_default_factory=True)
@@ -261,6 +261,19 @@ class NetworkConfig(_ConfigBase):
                 f"with type='{self.type}' it would be silently ignored. Remove "
                 f"the field or switch the network type."
             )
+        if self.type == "transformer":
+            if len(self.hidden_sizes) != 1:
+                raise ValueError(
+                    "For transformer, hidden_sizes must have a single entry "
+                    "(the model width; depth is controlled by n_layers), got "
+                    f"{self.hidden_sizes}"
+                )
+            hidden_dim = self.hidden_sizes[0]
+            if hidden_dim % self.num_heads != 0:
+                raise ValueError(
+                    f"For transformer, hidden_dim ({hidden_dim}) must be divisible "
+                    f"by num_heads ({self.num_heads})"
+                )
         if self.type in self.OPTIONS_CLASS:
             self.typed_options()
         return self

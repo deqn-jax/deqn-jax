@@ -76,7 +76,7 @@ def test_disaster_gate_open_at_ss_closed_at_floor():
 def test_flag_without_model_hook_raises():
     from deqn_jax.config import TrainConfig
     from deqn_jax.models import load_model
-    from deqn_jax.training.composite_loss import _build_custom_loss_fn
+    from deqn_jax.training.assemble import _build_custom_loss_fn
 
     cfg = TrainConfig.from_dict(
         {

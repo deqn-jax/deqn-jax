@@ -1,6 +1,6 @@
 # Implementing a Model
 
-This document walks through porting a new economic model to DEQN-JAX, end to end. Stochastic Brock-Mirman (one Euler equation, two states, one shock) is the running example — it is small enough to read in one sitting but has every moving part a larger model has. All code below matches what lives in `src/deqn_jax/models/brock_mirman/`.
+This document walks through porting a new economic model to DEQN-JAX, end to end. Stochastic Brock-Mirman (one Euler equation, two states, one shock) is the running example — it is small enough to read in one sitting but has every moving part a larger model has. The examples follow the economics and hook interfaces in `src/deqn_jax/models/brock_mirman/`.
 
 Audience: someone who already knows what DEQN is and has a paper-or-notes description of the model they want to train. If you are new to DEQN itself, read the reference pedagogical notebooks (Geneva Day 2) first.
 
@@ -65,6 +65,7 @@ CONSTANTS = {
 
 POLICY_LOWER = jnp.array([1e-6])
 POLICY_UPPER = jnp.array([1 - 1e-6])
+# In-tree declarations use NumPy arrays so import does not fix JAX precision.
 
 N_SHOCKS = 1
 DESCRIPTION = "Brock-Mirman (1972) optimal growth model"
@@ -85,7 +86,8 @@ Every scalar the model uses. The framework passes this dict to every equation/dy
 One-dimensional `jax.numpy.array`s of length `n_policies`. The MLP output activation is chosen **per dimension** based on the upper bound:
 
 - Finite `POLICY_UPPER[i]` → sigmoid, rescaled to `[lower, upper]`. Hard constraint.
-- `POLICY_UPPER[i] = jnp.inf` → softplus(x) + `lower`. Lower bound enforced, upper unbounded.
+- `POLICY_UPPER[i] = jnp.inf` with a finite lower bound → softplus(x) + `lower`. Lower bound enforced, upper unbounded.
+- A lower bound of `-inf` with an infinite upper bound → unbounded raw output.
 
 So for `bm_labor` with savings rate in `(0, 1)` and labor supply in `(0, ∞)`:
 
@@ -94,7 +96,7 @@ POLICY_LOWER = jnp.array([1e-6, 1e-6])
 POLICY_UPPER = jnp.array([1 - 1e-6, jnp.inf])   # sigmoid on sav_rate, softplus on L
 ```
 
-These are hard constraints enforced at the network output, not soft penalties. Use the declarative `state_bounds` / `definition_bounds` for soft penalties on derived quantities (consumption positivity, etc.).
+These are hard constraints enforced at the network output, not soft penalties. Use `definition_bounds` for soft penalties on derived quantities (consumption positivity, etc.), or `state_barrier_fn` for a custom state penalty. Unsupported step/penalty combinations fail at setup.
 
 ### `N_SHOCKS`
 
@@ -111,7 +113,7 @@ Two functions. `definitions()` computes everything derived from state and policy
 Any quantity used in more than one place, or that you want logged. The returned dict is available:
 
 - inside `equations()` (share computation between period `t` and `t+1`),
-- to the trainer (histogram logging at each cycle),
+- to the trainer (histogram logging at `log_every` intervals),
 - to the composite-loss path (Jacobians, barriers),
 - to post-training diagnostics (`irf.run_irf` records every definition along the impulse path).
 
@@ -164,15 +166,15 @@ The same FOC can be written many algebraically-equivalent ways. **Under Monte Ca
 The framework computes, per batch element, `E_shock[residual_shock]^2`. "Expectation of the per-shock residual, then square." Three canonical forms for a generic Euler FOC `u'(c) = β E[u'(c') (1 + r' − δ)]`:
 
 1. **Raw**: `resid = u'(c) − β u'(c') (1 + r' − δ)`.
-   Linear in the shock-dependent quantity `u'(c')(1 + r' − δ)`. MC-safe: `E[resid] = u'(c) − β E[u'(c')(1+r'−δ)] = 0` at equilibrium. Scale varies across states (goes like `u'(c)`) but that is handled by the mean-squared aggregation.
+   Linear in the shock-dependent quantity `u'(c')(1 + r' − δ)`. MC-safe: `E[resid] = u'(c) − β E[u'(c')(1+r'−δ)] = 0` at equilibrium. Scale varies across states (goes like `u'(c)`); mean-squared aggregation retains that state-dependent weighting.
 
 2. **LHS-normalized dimensionless**: `resid = 1 − β u'(c') (1 + r' − δ) / u'(c)`.
-   Still MC-safe (dividing by the shock-independent `u'(c)`), and reads well in tables. **But optimization-hostile**: at bad policies that drive `c → 0`, `u'(c)` explodes, so the dimensionless residual *shrinks* exactly where you need gradient pressure to push the policy back. Training gets stuck in low-consumption local minima.
+   Still MC-safe (dividing by the shock-independent `u'(c)`), and reads well in tables. **But scaling matters**: dividing by `u'(c)` changes the state-dependent weighting and may weaken pressure away from low-consumption regions. It is not an automatic cure for poor optimization.
 
 3. **RHS-normalized dimensionless (Simon's form)**: `resid = 1 − u'(c) / (β E[u'(c') (1 + r' − δ)])`.
-   Clean at equilibrium. **Not MC-compatible**: the per-shock form `1 − u'(c) / (β u'(c'_ω)(1 + r'_ω − δ))` requires `E[1/X] = 1/E[X]`, which is Jensen-false for non-degenerate shocks. Safe when the expectation is computed *inside* the residual by Gauss-Hermite; broken under our per-shock averaging.
+   Clean at equilibrium. **Not compatible with per-shock averaging**: the per-shock form `1 − u'(c) / (β u'(c'_ω)(1 + r'_ω − δ))` requires `E[1/X] = 1/E[X]`, which is Jensen-false for non-degenerate shocks. The expectation must be computed *inside* the ratio, for example through `inside_fn` / `combine_fn`; simply switching the outer averaging from MC to Gauss-Hermite does not fix it.
 
-**Default to form (1).** Report accuracy post-training in form (2) via `evaluate.print_euler_errors` plus a dimensionless table (see `examples/brock_mirman.ipynb` section 8 for the pattern). If you find yourself reaching for form (3), you are building against an MC framework with a GH-framework mental model — either switch to quadrature (`quad_nodes`/`quad_weights` in `compute_loss`) or switch back to form (1).
+**Default to form (1).** Report accuracy post-training with an explicit normalization in a dimensionless table; `evaluate.print_euler_errors` prints the residuals supplied to it without converting their units (see `docs/site/gallery/brock_mirman.ipynb` section 8 for the pattern). If you find yourself reaching for form (3), you are building against an MC framework with a GH-framework mental model — either expose the expectation through `inside_fn` / `combine_fn` or switch back to form (1).
 
 The `brock_mirman` subpackage docstring in `equations.py` documents this trap inline; keep a similar note in any new model that has an Euler-like FOC.
 
@@ -206,7 +208,7 @@ Signature: `step(state, policy, shock, constants) -> next_state`. Shapes:
 
 **Deterministic models.** For `N_SHOCKS = 0`, `shock` is `[batch, 0]`; your `step()` should simply ignore it. No branching needed; the zero-width shock array never broadcasts into the state update.
 
-**Do not clip states inside `step`.** `step` is called every cycle during training and must be smooth. Clipping belongs in `clip_state_fn` (optional; used only by evaluation/IRF paths).
+**Do not use simulation-safety clipping inside `step`.** `step` defines the trained dynamics; clipping there changes those dynamics and can zero gradients. Safety clipping belongs in `clip_state_fn` (optional; used only by evaluation/IRF paths).
 
 ---
 
@@ -255,7 +257,7 @@ Hand-written samplers are still supported for cases where per-variable specs are
 
 The rect you sample from is a **training-time decision**, not an economic one. Choices:
 
-- **Wide rect around the ergodic support** (default): sample uniformly on a rectangle that covers roughly ±3σ of each state's unconditional distribution. Works for most models.
+- **Wide rect around the ergodic support** (a common choice, not a framework default): sample uniformly on a rectangle that covers roughly ±3σ of each state's unconditional distribution. Works for most models.
 - **Rect matching the reference implementation** for direct comparison against a published solution.
 - **Rollout-based** (no rect): set `initialize_each_episode=False` in the config and let trajectories drift into the ergodic set. Riskier — the training distribution concentrates, and the network can overfit to the attractor.
 
@@ -296,39 +298,37 @@ MODEL = ModelSpec(
 
 Required fields: `name`, `n_states`, `n_policies`, `n_shocks`, `constants`, `equations_fn`, `step_fn`. Everything else is optional but almost always useful; see `src/deqn_jax/types.py` for the complete list with docstrings.
 
-Always supply `state_names`, `policy_names`, `equation_names`, `shock_names`. Without them, diagnostic output uses index labels (`state_0`, `policy_0`) and the IRF path `run_irf(shock_name="...")` has no way to address a specific shock by name.
+Always supply `state_names`, `policy_names`, `equation_names`, `shock_names`. The framework uses the explicit equation names to select and order residuals; unnamed state/policy series may be absent from diagnostics. The IRF path `run_irf(shock_name="...")` cannot address a shock without its declared name.
 
 ### Optional `ModelSpec` fields worth knowing
 
 - **`shock_names: tuple[str, ...]`** — labels for shocks. Used by `irf.run_irf(shock_name=...)` to select which shock to hit. Do not omit for stochastic models.
 - **`cycle_hook: Callable[[TrainState, ModelSpec, int], None]`** — called every `log_every` episodes. Side-effect only (saves convergence snapshots to disk, logs to TB, etc.). See `models/bm_deterministic/hooks.py` for the convention.
-- **`state_bounds`, `definition_bounds: dict[str, dict[str, float]]`** — soft penalties added to the training loss. Format:
+- **`definition_bounds: dict[str, dict[str, float]]`** — soft penalties added to the training loss. Format:
   ```python
   {"c": {"lower": 0.0, "penalty_lower": 1.0}}
   ```
-  Penalty is `coef * mean(max(0, lower − value)^2)` for the lower side; analogous for upper. Missing penalty coefficients default to `1/bound^2`. Use `state_bounds` for raw state variables and `definition_bounds` for anything from the `definitions()` dict. Hard constraints on policies use `policy_lower`/`policy_upper`; these are the soft complement for derived quantities.
-- **`clip_state_fn: Callable[[state], state]`** — simulation-safety clip used by `evaluate` and `irf` paths only. **Never applied during training** — that would break differentiability of `step`.
-- **`state_barrier_fn: Callable[[state], [batch]]`** — legacy soft barrier; prefer `state_bounds` for new models.
+  Penalty is `coef * mean(max(0, lower − value)^2)` for the lower side; analogous for upper. Missing penalty coefficients default to the reciprocal squared bound with a small numerical floor. Use `definition_bounds` for anything from the `definitions()` dict, or `state_barrier_fn` for raw-state penalties. Hard constraints on policies use `policy_lower`/`policy_upper`; these are the soft complement for derived quantities.
+- **`clip_state_fn: Callable[[state], state]`** — simulation-safety clip used by `evaluate` and `irf` paths only. **Never applied during training** — the callback does not alter the trained transition or its gradients.
+- **`state_barrier_fn: Callable[[state], [batch]]`** — custom state penalty, enabled by the top-level `barrier_weight`; use `definition_bounds` for bounds on derived quantities.
 
 ---
 
 ## 6. Register the model
 
-Add one line in `src/deqn_jax/models/__init__.py`:
+Add the package name to `_BUILTIN_MODELS` in `src/deqn_jax/models/__init__.py` (do not eagerly import the model):
 
 ```python
-from deqn_jax.models.brock_mirman import MODEL as _brock_mirman
-
-_MODELS = {
-    ...
-    "brock_mirman": _brock_mirman,
-}
+_BUILTIN_MODELS = (
+    # existing package names ...
+    "your_model",
+)
 ```
 
-`_MODELS` is the only dict to edit. The one-line blurb `deqn-jax list`
+`_BUILTIN_MODELS` is the tuple of shipped package names. Built-ins load lazily on the first `load_model` call. The one-line blurb `deqn-jax list`
 prints is read from your package's `variables.py::DESCRIPTION` — there is
 no second copy in `models/__init__.py` to keep in sync, and a package
-without a `DESCRIPTION` fails at import.
+without a `DESCRIPTION` fails when its description is requested by `list_models`.
 
 After this, `load_model("brock_mirman")` and `deqn-jax train brock_mirman ...` both work.
 
@@ -399,7 +399,7 @@ If this test fails, your equations are algebraically inconsistent with your stea
 uv run deqn-jax train brock_mirman --config configs/brock_mirman.yaml -n 500
 ```
 
-Loss should decrease roughly monotonically (with noise). If it diverges or plateaus at the initial value, you almost certainly have the residual-form trap — check against the raw form in `equations.py`.
+Loss need not decrease monotonically. Check finite losses, gradients and actual parameter updates. If it diverges or plateaus, inspect sampling, scaling and the residual form in `equations.py` before assuming a specific cause.
 
 **3. Check the trained policy against a known solution if you have one.**
 For Brock-Mirman under log utility / δ=1 the closed form is `s* = αβ` — trivial. For your model, compute an analytic steady-state policy, a linearized impulse response, or a dynare solve, and diff against the trained output on a grid.
@@ -407,14 +407,16 @@ For Brock-Mirman under log utility / δ=1 the closed form is `s* = αβ` — tri
 **4. Run the ergodic diagnostic.**
 ```python
 from deqn_jax.evaluate import euler_equation_errors, print_euler_errors
-result = euler_equation_errors(policy_net, MODEL, n_periods=10_000)
+result = euler_equation_errors(
+    policy_net, MODEL, n_periods=10_000, conditional_expectation=True
+)
 print_euler_errors(result, label="ergodic path")
 ```
 
-Target: mean log₁₀|resid/u'(c)| below −3 on a well-converged model. Above −2 means either undertrained or a real problem with the equations.
+For a relative-error target such as 0.1%, explicitly normalize the residuals before applying a threshold. The evaluator reports the model's residual units, not an automatic division by marginal utility. Memoryless evaluation refuses sequence networks.
 
 **5. Ergodic moments sanity.**
-For the linearized AR(1)-driven-exogenous states, the unconditional mean should match the deterministic steady state and the unconditional std should match `σ/√(1 − ρ²)`. Large mismatches usually indicate the policy is extrapolating outside the training rect (ergodic distribution has concentrated somewhere the network never saw).
+For an exogenous AR(1) state in the same coordinates as its innovation, the unconditional mean is its AR(1) mean and the std is `σ/√(1 − ρ²)`. For a log state, compare logs: exponentiating changes those moments. A mismatch may indicate transition, shock-scaling or simulation errors; policy extrapolation is a separate check.
 
 ---
 
@@ -424,7 +426,7 @@ For the linearized AR(1)-driven-exogenous states, the unconditional mean should 
 - **State column order mismatch** — `SPEC.state_names = ("k", "z")` but `step()` returns `stack([z_next, k_next])`. Use `SPEC.unpack_state` / named access to avoid this class of bug entirely.
 - **Hardcoded constants** inside `equations` or `dynamics`. Always read from `constants`; calibration sweeps will fail silently otherwise.
 - **Clipping state inside `step`** — breaks differentiability. Put any clipping in `clip_state_fn` instead.
-- **Missing `shock_names`** — `irf.run_irf(shock_name="eps_z")` will raise with an unhelpful index error. Always supply `shock_names` for stochastic models.
+- **Missing `shock_names`** — `irf.run_irf(shock_name="eps_z")` cannot select a shock whose name is absent. Always supply `shock_names` for stochastic models.
 - **Ignoring `gamma = 1`** — `jnp.power(c, -1.0)` is slower than `1.0 / c` but the framework does not special-case. Small cost; not a bug.
 - **Training on an attractor-concentrated distribution** — `initialize_each_episode=false` with a strongly attracting system will starve the network of samples outside the attractor, and extrapolation breaks at IRF time. Use the rect sampler unless you have a reason not to.
 
@@ -439,7 +441,7 @@ Before the first real training run:
 - [ ] `dynamics.py`: `step()` handles 1-D and 2-D `shock`.
 - [ ] `steady_state.py`: `steady_state()` and `init_state` (declarative or hand-written).
 - [ ] `__init__.py`: `MODEL: ModelSpec` with `state_names`, `policy_names`, `equation_names`, `shock_names` all set.
-- [ ] `models/__init__.py`: new model registered in `_MODELS` and `_DESCRIPTIONS`.
+- [ ] `models/__init__.py`: new package name added to `_BUILTIN_MODELS` (or runtime `register_model` called).
 - [ ] `configs/<name>.yaml`: training recipe pinned.
 - [ ] Test: Euler residual = 0 at steady state.
 - [ ] Smoke train: 500 episodes, loss decreasing.

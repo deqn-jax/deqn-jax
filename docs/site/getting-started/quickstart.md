@@ -1,12 +1,12 @@
 # Quickstart
 
 Train the canonical model with the **validated stack**, then read its accuracy
-the way you'd report it in a paper — the relative-Euler-error (errREE)
-distribution on the ergodic path.
+the way you'd report it in a paper — the model's residual
+distribution on a simulated path.
 
 !!! note "Status: alpha (v0.2.0) — the validated stack is small"
     Everything below leads with the combination the test suite and gallery
-    actually exercise: `adam` + an `MLP` + an `MSE` residual + antithetic
+    actually exercise: `adam` + an `MLP` + an MSE residual + antithetic
     Monte-Carlo expectations, on `brock_mirman`. Everything else in the
     registries is a research instrument, not a turnkey recommendation — see the
     [Method Zoo](../method-zoo/index.md) for *when* (and when not) to reach for it.
@@ -49,8 +49,8 @@ uv run deqn-jax train brock_mirman -n 1000 --warm-start \
     --checkpoint-dir checkpoints/brock_mirman
 ```
 
-You should see the residual loss fall several orders of magnitude in under a
-minute on CPU. `--warm-start` fits the network to the steady-state policy first
+Check that loss and gradients remain finite; runtime and convergence depend on
+the machine and configuration. `--warm-start` fits the network to the steady-state policy first
 (an L-BFGS supervised pre-fit), so training begins from a sane economic guess
 rather than noise; `--checkpoint-dir` is what lets the next step read the trained
 policy back.
@@ -68,15 +68,15 @@ policy back.
 A low loss is **necessary but not sufficient** — like any nonlinear global
 solver, residual-minimization can land on the wrong answer. So you don't trust
 the loss; you check the policy. `evaluate` simulates a long ergodic path and
-reports the errREE distribution — the gold-standard accuracy metric (Azinovic et
-al. 2022), the number you'd quote.
+reports residual quantiles in the model's own units. These are not automatically
+relative Euler errors.
 
 ```bash
 uv run deqn-jax evaluate checkpoints/brock_mirman/checkpoint_best.eqx -n 10000
 ```
 
 It also runs the market-clearing, simulated-moments, and stability checks; the
-config is auto-detected from the checkpoint directory. For *measured* errREE
+config comes from the checkpoint's record (legacy fallback: directory config). For *measured* errREE
 certificates on worked models, see the **[Gallery](../gallery/index.md)** — the
 evidence, not a promise.
 
@@ -105,8 +105,8 @@ evidence, not a promise.
     uv run deqn-jax evaluate checkpoints/brock_mirman/checkpoint_best.eqx -n 10000
     ```
 
-    The errREE distribution, market-clearing errors, simulated moments, and the
-    stability gate. The config is auto-detected from the checkpoint directory.
+    Residual quantiles, market-clearing errors, simulated moments, and the
+    stability gate. The checkpoint's record supplies the config (legacy fallback: directory config).
 
 === "Shock it"
 
@@ -116,6 +116,7 @@ evidence, not a promise.
 
     Impulse responses from a trained policy. `--girf` gives the generalized
     (state-dependent, no-shock-baseline-subtracted) variant for nonlinear models.
+    Equation residuals still describe the shocked path, without baseline subtraction.
     Run `deqn-jax info brock_mirman` for valid shock names.
 
 ## Where to next
@@ -153,7 +154,7 @@ evidence, not a promise.
 </div>
 
 ??? abstract "Resume a checkpoint — and the Adam → Newton-style polish"
-    Any checkpoint resumes, including with a **different optimizer**. The
+    Compatible checkpoints resume, including with a **different optimizer**. The
     legitimate use is the pipeline the [Method Zoo](../method-zoo/index.md)
     routes you to when a first-order run *plateaus*: rough exploration with
     `adam`, then a **Newton-style polish** — the same quasi-Newton / Gauss-Newton
@@ -166,15 +167,18 @@ evidence, not a promise.
         --checkpoint-dir checkpoints/brock_mirman
 
     # Polish from the checkpoint with L-BFGS (Newton-style; experimental)
-    uv run deqn-jax train brock_mirman -n 200 \
+    uv run deqn-jax train brock_mirman -n 2000 --warm-start \
         --resume checkpoints/brock_mirman/checkpoint_best.eqx \
         --set optimizer.name=lbfgs \
         --checkpoint-dir checkpoints/brock_mirman
     ```
 
     The trainer detects the optimizer change, re-initializes optimizer state for
-    the new method, and keeps the network weights; the original config is read
-    from `<checkpoint_dir>/config.yaml` to reconstruct the pytree template.
+    the new method, and keeps the network weights. The checkpoint's `.eqx.json`
+    supplies its config and a probe verified on load/resume; keep it beside the
+    `.eqx`. Legacy files fall back to `config.yaml` with a warning. Changed
+    network options/constants are refused; episodes, optimizer settings and
+    output directories may change. See [resume rules](../running_experiments.md#what-resume-preserves-and-what-it-doesnt).
     `gn` / `lm` (Gauss-Newton, Levenberg-Marquardt) are the other Newton-style
     members. These are experimental polish steps — `adam` remains the validated
     workhorse, and a stall is more often a *network* fix (`linear_plus_mlp`, the

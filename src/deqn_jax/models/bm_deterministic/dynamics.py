@@ -1,13 +1,4 @@
-"""State transition for the deterministic Brock-Mirman model.
-
-    K_{t+1} = (1 - delta) * K_t + sav_rate_t * Y_t
-
-With the default delta = 1 this reduces to K_{t+1} = sav_rate_t * Y_t.
-
-The framework passes a ``shock`` argument for interface compatibility
-with stochastic models; since N_SHOCKS=0 the shock has shape (batch, 0)
-and is ignored.
-"""
+"""Deterministic Brock-Mirman transition: ``K_{t+1} = (1 - delta) * K_t + sav_rate_t * Y_t`` (``shock`` ignored)."""
 
 from typing import Dict
 

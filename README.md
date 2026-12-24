@@ -1,7 +1,7 @@
 # DEQN-JAX
 
 **A global solver for recursive economic equilibria, in JAX.** You write your
-model's equilibrium conditions; it returns globally-solved decision rules and
+model's equilibrium conditions; it returns trained decision rules and
 their Euler-equation accuracy — with the kinks your perturbation tools linearize
 away left **intact**.
 
@@ -35,7 +35,7 @@ flowchart LR
 - **Kinks stay kinked.** ZLB, borrowing limits, irreversible investment enter as Fischer–Burmeister complementarity residuals — solved globally, *not* linearized away at the steady state.
 - **No tensor-grid curse.** The policy is a neural network (the role Chebyshev/splines play in a projection method) — many state dimensions stay tractable, with no grid to explode.
 - **Composes with Dynare.** A first-order Blanchard–Kahn linearization — computed in-framework, or imported from Dynare — warm-starts and anchors the solve. DEQN extends perturbation; it doesn't ask you to throw it out.
-- **Accuracy you'd quote.** Reported as the relative-Euler-error (errREE) distribution on the ergodic set — the number you already put in a paper.
+- **Accuracy you'd quote.** Reported as the model-residual distribution on a simulated path. Normalize explicitly for relative Euler errors (errREE); raw FOCs retain their economic units.
 
 > **Two honest limits, stated up front — not in a footnote.**
 > **(1) A low residual is necessary, not sufficient.** Like any nonlinear *global* solver, DEQN can settle on the *wrong* equilibrium branch. Nothing here enforces equilibrium **selection**: there is no global analogue of the *local* Blanchard–Kahn saddle-path/determinacy condition. This is a multiplicity/selection gap — **not** a "Blanchard–Kahn" criterion, which is local and linear.
@@ -99,15 +99,15 @@ This reimplementation migrates the approach to JAX + Equinox, adds architectural
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| `brock_mirman` (+ `bm_deterministic`, `bm_labor`, two `*_autodiff` POCs) | stable | The reference tier. State `(k, z)`, one policy `sav_rate`, one Euler equation, analytical SS. The 5-minute smoke test. |
+| `brock_mirman` (+ `bm_deterministic`, `bm_labor`, two `*_autodiff` POCs) | stable | The reference tier. Brock–Mirman has state `(k, z)` and policy `sav_rate`; the deterministic and labor variants have their own dimensions. All have analytical SS. The 5-minute smoke test. |
 | `bm_labor_constrained` — labor with an upper cap (Fischer–Burmeister) | example | Smallest occasionally-binding demo; the kink stays kinked. See the gallery for measured errREE. |
 | `irbc` — 2-country international RBC with irreversibility (Fischer–Burmeister) | example | Global solve of an occasionally-binding investment floor. See the gallery. |
 | `olg_lifecycle` — 6-generation life-cycle OLG with borrowing constraints (Fischer–Burmeister, two-stage loss) | example | Borrowing limits as complementarity residuals; `olg_analytic_6` gives a closed-form check. See the gallery. |
 | `cdice_bau` — CDICE business-as-usual climate-economy model (Folini, Friedl, Kübler & Scheidegger 2024), multi-model-mean climate | example | Non-stationary: time is a state, exogenous paths are deterministic functions of it. `scripts/cert/cdice_replication.py` compares a trained run with the authors' stored solution. |
-| `disaster` — NK-DSGE with financial frictions (+ capital destruction) | experimental | 13 states, 11 policies, numerical SS. Baseline CMR converges reliably; the disaster block is implemented but still under validation. |
-| Networks: `MLP`, `LSTM`, `Transformer` | stable | History-dependent (sequence) policies supported; MLP is the validated default. |
+| `disaster` — NK-DSGE with financial frictions (+ capital destruction) | experimental | 13 states, 11 policies, numerical SS. The baseline and disaster blocks are implemented; solution accuracy remains under validation. |
+| Networks: `MLP`, `LSTMPolicy`, `TransformerPolicy` | varying | MLP is the validated default. Sequence training is experimental; memoryless evaluation refuses sequence networks. |
 | Network: `LinearPlusMLP` (residual over the Blanchard–Kahn solution) | stable | Recommended for medium-scale DSGE — `networks/linear_plus_mlp.py`. |
-| Optimizers: `adam`, `adamw`, `sgd`, `lion`, `muon`, `ngd`, `shampoo`, `mao`, `lbfgs`, `gn`, `ign`, `lm` (`deqn-jax optimizers`) | varying | `adam` is the validated first-order method. Second-order (`gn`/`ign`/`lm`, `shampoo`, `ngd`, `mao`) work but are less tested. |
+| Optimizers: `adam`, `adamw`, `sgd`, `lion`, `muon`, `ngd`, `rmsprop`, `shampoo`, `mao`, `lbfgs`, `gn`, `ign`, `lm` (`deqn-jax optimizers`) | varying | `adam` is the validated first-order method. Second-order (`gn`/`ign`/`lm`, `shampoo`, `ngd`, `mao`) work but are less tested. |
 | Composite loss (anchor + Jacobian + barrier + Newton) | stable | Optional supervised priors toward the linearized policy. |
 | Warm start | stable | L-BFGS fit to steady state, or Dynare/Blanchard–Kahn linearization import. |
 | Curriculum on shock magnitude | stable | Ramp shocks from small to full over N episodes. |
@@ -148,7 +148,7 @@ uv run deqn-jax train brock_mirman -n 1000 --warm-start \
     --checkpoint-dir checkpoints/brock_mirman
 ```
 
-Evaluate the checkpoint (the config is read from the checkpoint's directory):
+Evaluate the checkpoint (its `.eqx.json` record supplies the config; legacy files use a directory config):
 
 ```bash
 uv run deqn-jax evaluate checkpoints/brock_mirman/checkpoint_best.eqx -n 2000
@@ -167,25 +167,22 @@ Train the experimental disaster model; its config saves checkpoints to
 uv run deqn-jax train --config configs/disaster.yaml
 ```
 
-## Resuming training & switching optimizers
-
-Any checkpoint can be resumed — including with a *different* optimizer:
+## Resuming training
 
 ```bash
-# Train 3000 episodes with Adam
-uv run deqn-jax train --config configs/disaster.yaml
-
-# Continue from checkpoint with NGD (Natural Gradient Descent)
-uv run deqn-jax train --config configs/disaster.yaml \
-    --resume checkpoints/disaster/checkpoint_003000.eqx \
-    --set optimizer.name=ngd
+uv run deqn-jax train --config checkpoints/brock_mirman/config.yaml \
+    --resume checkpoints/brock_mirman/checkpoint_best.eqx -n 2000
 ```
 
-The trainer detects the optimizer change, re-initializes optimizer state for
-the new method, and keeps the network weights. Useful for Adam-then-L-BFGS
-style pipelines where you do rough exploration with a first-order method
-and polish with a second-order one. The original config is read from
-`<checkpoint_dir>/config.yaml` to reconstruct the pytree template.
+Keep each checkpoint and its `.eqx.json` sidecar together. Loading verifies
+recorded calibration, static policy fields and a behavioral probe, refusing
+mismatches. This checks compatibility, not solution accuracy. Legacy files
+fall back to a config with an unverifiable-policy warning.
+
+Resume permits run-length, optimizer and output/logging changes; it rejects
+other changes by name. A changed optimizer configuration resets optimizer state,
+not policy weights. Unknown calibration constant names are rejected.
+See [the full resume rules](docs/site/running_experiments.md#what-resume-preserves-and-what-it-doesnt).
 
 ## Extending the framework
 
@@ -197,7 +194,7 @@ and polish with a second-order one. The original config is read from
    - `dynamics.py` — `step(state, policy, shock, constants)` returns next state.
    - `steady_state.py` — `steady_state(constants)` returns `(ss_state, ss_policy)`; analytical or numerical.
 2. Build a `ModelSpec` in `__init__.py` pulling those pieces together.
-3. Register it in `src/deqn_jax/models/__init__.py`.
+3. Add the package name to `_BUILTIN_MODELS` in `src/deqn_jax/models/__init__.py` and provide `DESCRIPTION` in `variables.py`; built-ins load lazily.
 4. Add a test in `tests/test_basic.py` that trains for 20 episodes and checks loss decreases.
 
 See `src/deqn_jax/models/brock_mirman/` for the minimal reference and `src/deqn_jax/models/disaster/` for a full-scale DSGE.
@@ -205,30 +202,30 @@ See `src/deqn_jax/models/brock_mirman/` for the minimal reference and `src/deqn_
 ### Adding a new optimizer
 
 1. Create `src/deqn_jax/optimizers/your_opt.py`.
-2. Either return an `optax.GradientTransformation` (standard) or implement a custom class with `.init(params)` and `.update(...)`.
+2. Either return an `optax.GradientTransformation` (standard), or implement a custom state initializer and matching grad-step factory.
 3. Register with `@register_optimizer("name", kind=OptimizerKind.STANDARD)`.
-4. Import in `src/deqn_jax/optimizers/__init__.py` so registration runs.
+4. Wire the factory in `src/deqn_jax/optimizers/registry.py` and accepted config names; import optional implementations only when selected.
 
-Five kinds of train-step variants are dispatched from `make_train_step`: STANDARD, PCGRAD, MAO, LBFGS, GN. Pick the right `OptimizerKind` for yours (or add a new one if needed).
+Six train-step variants are dispatched from `make_train_step`: STANDARD, PCGRAD, MAO, LBFGS, GN, NGD. `OptimizerKind` has five members; PCGrad is gradient surgery on a STANDARD optimizer. Variants declare supported features through `StepCapabilities`.
 
 ### Adding a new loss term
 
-Composite-loss auxiliary terms live in `src/deqn_jax/training/composite_loss.py`. Each term takes a policy network + precomputed data and returns a scalar. Prefix keys with `aux_` so adaptive reweighting correctly ignores them for per-equation gradient surgery.
+Composite-loss auxiliary terms live in `src/deqn_jax/training/composite_loss.py`. Each term takes a policy network + precomputed data and returns a scalar. The `aux_` prefix is a logging convention; adaptive reweighting and per-equation surgery select the explicit `model.equation_names`, not a key prefix.
 
 ### Adding a new network
 
-Subclass `eqx.Module`, add a `create_your_net(...)` factory in `src/deqn_jax/networks/your_net.py`, and wire `network.type: "your_net"` into the policy-network construction block (search for `create_mlp` in `networks/factory.py`).
+Subclass `eqx.Module`, add a `create_your_net(...)` factory in `src/deqn_jax/networks/your_net.py`, and wire `network.type: "your_net"` into `networks/factory.py` and the accepted types/fields in `config/network.py`.
 
 ## Architecture
 
-![DEQN solver training loop](docs/figures/deqn_solver_loop.svg)
+![DEQN solver training loop](docs/site/figures/deqn_conceptual.svg)
 
 *The conceptual flow: an outer **cycle** runs a **rollout** episode that fills
-`state_episode` by alternating random step / forward pass / total step, then a
+`trajectory` by evaluating the policy and stepping the model under sampled shocks, then a
 **training** phase does epochs × mini-batches of NN forward+backward passes over
-the rollout-produced dataset. The final rollout state seeds the next cycle.
-Our JAX implementation fuses forward, loss, and backward into a single JIT'd
-train step per episode — conceptually equivalent, implementation-optimised.*
+the rollout-produced dataset. The last stored rollout state seeds the next cycle unless reinitialized.
+Our JAX implementation has two JIT boundaries per cycle: rollout and the
+gradient step swept over minibatches; a Python loop composes them.*
 
 ```
 src/deqn_jax/
@@ -248,10 +245,10 @@ src/deqn_jax/
 
   optimizers/
     registry.py           @register_optimizer, OptimizerKind, factory
-    standard.py / pcgrad.py / mao.py / lbfgs.py / gauss_newton.py / ngd.py / shampoo.py (+ _step_common.py, the shared loss call and finalize step)
+    standard.py / pcgrad.py / mao.py / lbfgs.py / gauss_newton.py / natural_gradient.py / shampoo.py (+ _step_common.py, the shared loss call and finalize step)
 
   training/
-    trainer.py            Main loop (slim orchestrator; 5 train-step variants STANDARD, PCGRAD, MAO, LBFGS, GN dispatched by make_train_step in state_init.py)
+    trainer.py            Main loop (slim orchestrator; 6 train-step variants STANDARD, PCGRAD, MAO, LBFGS, GN, NGD dispatched by make_train_step in assemble.py; validate.py checks contracts)
     loss.py               MC/quadrature expectations, residual MSE
     composite_loss.py     Anchor + Jacobian + barrier + Newton terms
     episode.py            lax.scan trajectory simulation

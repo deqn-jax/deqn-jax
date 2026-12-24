@@ -1,13 +1,4 @@
-"""Variable access helpers - named views over state/policy arrays.
-
-Instead of fragile index slicing like `state[:, 0]`, use:
-
-    s = unpack_state(state, MODEL)
-    s.k  # capital
-    s.z  # TFP
-
-JAX traces through NamedTuples efficiently.
-"""
+"""NamedTuple views over state/policy arrays and declarative ``init_state_fn`` builder."""
 
 from typing import Any, Callable, Dict, NamedTuple, Tuple, Type
 
@@ -16,51 +7,24 @@ from jax import Array
 
 
 def make_state_type(names: Tuple[str, ...]) -> Type[NamedTuple]:
-    """Dynamically create a NamedTuple type for state variables."""
-    # Functional-form NamedTuple call with a runtime-built fields list.
-    # Both ty and pyright reject the non-literal fields argument; the
-    # construction is only used to give attribute access at trace time.
+    """Create a ``State`` NamedTuple type for ``names``."""
     return NamedTuple("State", [(name, Array) for name in names])  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-named-tuple]
 
 
 def make_policy_type(names: Tuple[str, ...]) -> Type[NamedTuple]:
-    """Dynamically create a NamedTuple type for policy variables."""
+    """Create a ``Policy`` NamedTuple type for ``names``."""
     return NamedTuple("Policy", [(name, Array) for name in names])  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-named-tuple]
 
 
 def unpack_array(arr: Array, names: Tuple[str, ...], nt_type: Type) -> NamedTuple:
-    """Unpack array columns into named fields.
-
-    Args:
-        arr: Array of shape [batch, n_vars] or [n_vars]
-        names: Tuple of variable names
-        nt_type: NamedTuple type to create
-
-    Returns:
-        NamedTuple with named fields
-    """
+    """Unpack ``[batch, n_vars]`` or ``[n_vars]`` into ``nt_type``."""
     if arr.ndim == 1:
         return nt_type(*[arr[i] for i in range(len(names))])
     return nt_type(*[arr[:, i] for i in range(len(names))])
 
 
 class VariableSpec:
-    """Specification for model variables with named access.
-
-    Usage:
-        spec = VariableSpec(
-            state_names=("k", "z"),
-            policy_names=("sav_rate",),
-        )
-
-        # Unpack
-        s = spec.unpack_state(state_array)
-        p = spec.unpack_policy(policy_array)
-
-        # Access by name
-        capital = s.k
-        savings = p.sav_rate
-    """
+    """State/policy name layout with index maps and NamedTuple unpacking."""
 
     def __init__(
         self,
@@ -72,52 +36,25 @@ class VariableSpec:
         self.n_states = len(state_names)
         self.n_policies = len(policy_names)
 
-        # Create NamedTuple types
         self.StateType = make_state_type(state_names)
         self.PolicyType = make_policy_type(policy_names)
 
-        # Create index lookup dicts
         self.state_idx = {name: i for i, name in enumerate(state_names)}
         self.policy_idx = {name: i for i, name in enumerate(policy_names)}
 
-    # Return / parameter types are ``Any`` rather than ``NamedTuple``
-    # because the actual tuple class is built at __init__ from
-    # ``state_names``/``policy_names`` (see ``make_state_type``); a
-    # static checker can't see those field names through the abstract
-    # ``NamedTuple`` base. Using ``Any`` here lets ``s.pi_lag``,
-    # ``p.sav_rate``, etc. type-check at every model's
-    # ``equations.py`` call site instead of producing 200+ spurious
-    # reportAttributeAccessIssue errors.
+    # Dynamic NamedTuple fields aren't visible to static checkers; return Any.
     def unpack_state(self, arr: Array) -> Any:
-        """Unpack state array into named fields."""
+        """Unpack state array ``[batch, n_states]`` or ``[n_states]`` into named fields."""
         return unpack_array(arr, self.state_names, self.StateType)
 
     def unpack_policy(self, arr: Array) -> Any:
-        """Unpack policy array into named fields."""
+        """Unpack policy array ``[batch, n_policies]`` or ``[n_policies]`` into named fields."""
         return unpack_array(arr, self.policy_names, self.PolicyType)
 
-
-# ---------------------------------------------------------------------------
-# Declarative per-variable initial-state distributions
-# ---------------------------------------------------------------------------
-#
-# Matches DEQN-MAO's Variables.py convention where each state can carry
-# an ``init: {distribution: ..., kwargs: ...}`` spec and the framework
-# assembles an initial-state sampler from them. Using this is optional
-# --- a model can still supply a monolithic ``init_state_fn`` directly.
-#
-# Example:
-#
-#     INIT_SPECS = {
-#         "k": {"distribution": "uniform", "kwargs": {"minval": 0.1, "maxval": 1.0}},
-#         "z": {"distribution": "normal",  "kwargs": {"mean": 0.0, "std": 0.04}},
-#     }
-#     init_state = make_init_state_fn(SPEC.state_names, INIT_SPECS)
 
 import jax
 
 _DISTRIBUTION_SAMPLERS: Dict[str, Callable[..., Array]] = {
-    # sampler(key, shape, **kwargs) -> Array
     "uniform": lambda key, shape, minval=0.0, maxval=1.0: jax.random.uniform(
         key, shape, minval=minval, maxval=maxval
     ),
@@ -138,25 +75,8 @@ def make_init_state_fn(
     state_names: Tuple[str, ...],
     init_specs: Dict[str, Dict[str, Any]],
 ) -> Callable[..., Array]:
-    """Build an init_state_fn from per-variable distributional specs.
+    """Build ``(key, batch_size, constants) -> [batch_size, n_states]`` from per-state ``{"distribution", "kwargs"}`` specs (omitted states default to 0)."""
 
-    Args:
-        state_names: Ordered tuple of state variable names.
-        init_specs: Dict mapping state name to a spec
-            ``{"distribution": <name>, "kwargs": {...}}``. State names
-            without an entry default to ``constant: 0``.
-
-    Returns:
-        A function with signature ``(key, batch_size, constants) -> Array``
-        producing a ``[batch_size, len(state_names)]`` initial state.
-        Constants are not consumed by default (distributions fix their
-        kwargs at spec time) but the signature matches ModelSpec's
-        ``init_state_fn`` contract so the framework can swap it in.
-
-    Unknown distribution names raise ValueError at build time.
-    """
-
-    # Validate early so model-construction errors are obvious.
     for name, spec in init_specs.items():
         if name not in state_names:
             raise ValueError(

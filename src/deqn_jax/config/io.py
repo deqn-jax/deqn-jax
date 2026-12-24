@@ -9,16 +9,7 @@ from typing import Any, Dict, Optional, Set
 from deqn_jax.config._base import _ConfigBase
 from deqn_jax.config.train import TrainConfig
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-# Fields that existed in earlier releases and were removed. Saved run
-# configs (``config.yaml`` in every run directory, including the DGX
-# certification record) still carry them; they are dropped with a warning so
-# those checkpoints keep loading. ``--set`` overrides do not get this
-# tolerance: a removed key typed today is a mistake, not history.
+# Saved configs tolerate inert removed keys with warnings; --set overrides do not.
 REMOVED_FIELDS: Dict[str, Set[str]] = {
     "network": {"multi_head", "skip_connections"},
     "optimizer": {
@@ -28,10 +19,7 @@ REMOVED_FIELDS: Dict[str, Set[str]] = {
         "lr_reduce_min_delta",
     },
 }
-# Removed fields whose *enabled* value changed the network's forward graph.
-# A saved config that enabled one belongs to code this tree no longer has:
-# loading it here would silently build a different architecture on the
-# checkpoint's leaves, so it is refused instead of tolerated.
+# Enabled removed flags change the forward graph, so refuse incompatible checkpoints.
 REMOVED_FLAGS_INERT_ONLY_WHEN_FALSE: Dict[str, Set[str]] = {
     "network": {"multi_head", "skip_connections"},
 }
@@ -94,10 +82,7 @@ def _check_unknown_keys(
 
 
 def _nested_blocks() -> Dict[str, type]:
-    """``{field name: config class}`` for every nested ``_ConfigBase`` block on
-    TrainConfig (optimizer, network, composite_loss, replay_buffer,
-    moment_matching, coverage, ...). Derived from the model, so a new block is
-    reachable through ``--set block.field`` without touching this module."""
+    """Discover nested config classes from model fields for automatic --set dispatch."""
     blocks: Dict[str, type] = {}
     for name, field in TrainConfig.model_fields.items():
         ann = field.annotation
@@ -150,14 +135,12 @@ def _infer_type(val: Any) -> Any:
     """Infer Python type from string value (for CLI --set overrides)."""
     if not isinstance(val, str):
         return val
-    # Booleans
     if val.lower() in ("true", "yes"):
         return True
     if val.lower() in ("false", "no", "none"):
         if val.lower() == "none":
             return None
         return False
-    # Try int then float
     try:
         return int(val)
     except ValueError:
@@ -166,7 +149,6 @@ def _infer_type(val: Any) -> Any:
         return float(val)
     except ValueError:
         pass
-    # Tuple-like for hidden_sizes
     if "," in val and all(c.isdigit() or c in ", " for c in val):
         return tuple(int(x.strip()) for x in val.split(",") if x.strip())
     return val
@@ -181,19 +163,29 @@ def load_config(
 
     Priority: overrides (--set) > cli_kwargs > YAML > defaults
     """
-    # Start from YAML or defaults
     if config_path:
-        config = TrainConfig.from_yaml(config_path)
+        import yaml
+
+        with open(config_path) as stream:
+            data = yaml.safe_load(stream) or {}
+        resume = cli_kwargs.get("resume") or (
+            data.get("resume") if isinstance(data, dict) else None
+        )
+        if overrides and "resume" in overrides:
+            resume = _infer_type(overrides["resume"])
+        if resume:
+            from deqn_jax.training.checkpoint_record import migrate_saved_config
+
+            data = migrate_saved_config(data)
+        config = TrainConfig.from_dict(data)
     else:
         config = TrainConfig()
 
-    # Apply CLI keyword arguments (non-None only)
     if cli_kwargs:
         flat = _config_to_flat_dict(config)
         for key, val in cli_kwargs.items():
             if val is None:
                 continue
-            # Map flat CLI keys to dot-notation
             if key in flat:
                 flat[key] = val
             elif f"optimizer.{key}" in flat:
@@ -210,7 +202,6 @@ def load_config(
                 raise ValueError(f"Unknown CLI config key '{key}'{hint}")
         config = _flat_dict_to_config(flat)
 
-    # Apply --set overrides last (highest priority)
     if overrides:
         config = config.with_overrides(overrides)
 

@@ -1,12 +1,4 @@
-"""Autodiff-synthesized equations for stochastic Brock-Mirman.
-
-Model author writes one scalar function -- the per-period return -- and
-hands it to ``euler_from_period_return``. That helper autodiffs the Euler
-residual. Nothing else here.
-
-No hand-derived FOC. No explicit ``u'(c) - beta E[u'(c')(1 + r' - delta)]``
-anywhere in this file. The Euler drops out of differentiating Pi.
-"""
+"""Autodiff-synthesized Euler for stochastic Brock-Mirman from ``Pi(K_t, K_{t+1}, z_t) = u(C_t)``."""
 
 from typing import Dict
 
@@ -23,12 +15,7 @@ EQUATION_NAMES = ("euler",)
 def period_return(
     k: Array, k_next: Array, z: Array, policy: Array, constants: Dict
 ) -> Array:
-    """Pi(K_t, K_{t+1}, z_t, policy_t) = u(C_t). Budget constraint baked in.
-
-    Brock-Mirman absorbs the savings rate into K_next via the budget,
-    so ``policy`` is unused here -- the argument is still part of the
-    helper's Pi contract for multi-policy models (see bm_labor_autodiff).
-    """
+    """``Pi(K_t, K_{t+1}, z_t, policy_t) = u(Z_t K_t^alpha - (K_{t+1} - (1-delta) K_t))``."""
     del policy  # brock_mirman has no intratemporal policy dependence
     alpha = constants["alpha"]
     delta = constants["delta"]
@@ -44,8 +31,6 @@ def period_return(
     return (jnp.power(c, 1.0 - gamma) - 1.0) / (1.0 - gamma)
 
 
-# One line: hand the per-period return + the model's own step_fn to the
-# framework helper; get back the Euler residual equations_fn.
 equations = euler_from_period_return(
     period_return_fn=period_return,
     step_fn=step,

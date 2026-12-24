@@ -10,10 +10,6 @@ from pydantic import (
     ValidationError,
 )
 
-# ---------------------------------------------------------------------------
-# Base class: wraps Pydantic ValidationError → ValueError / TypeError
-# ---------------------------------------------------------------------------
-
 
 class _ConfigBase(BaseModel):
     """Shared base that converts Pydantic ValidationError into the
@@ -47,15 +43,13 @@ def _reraise_validation_error(exc: ValidationError, cls_name: str):
         loc = ".".join(str(p) for p in err.get("loc", ()))
         err_type = err.get("type", "")
 
-        # Our custom validators raise with "Value error, <message>"
+        # Custom validators prefix their ValueError messages; strip only that wrapper.
         if msg.startswith("Value error, "):
             raise ValueError(msg[len("Value error, ") :]) from None
 
-        # Bool rejection from our validators
         if "expected" in msg and "got bool" in msg:
             raise TypeError(msg) from None
 
-        # Pydantic's built-in type errors
         if err_type in (
             "int_type",
             "int_parsing",
@@ -73,11 +67,9 @@ def _reraise_validation_error(exc: ValidationError, cls_name: str):
                 f"{cls_name}.{loc}: expected {expected}, got {actual} ({inp!r})"
             ) from None
 
-        # extra_forbidden (unknown key via ConfigDict(extra='forbid'))
         if err_type == "extra_forbidden":
             raise ValueError(str(exc)) from None
 
-    # Multiple errors or unrecognised pattern — use first error
     first = errors[0]
     msg = first.get("msg", str(exc))
     if msg.startswith("Value error, "):
@@ -98,11 +90,6 @@ def _pydantic_type_to_name(err_type: str) -> str:
         "list_type": "List[float]",
     }
     return mapping.get(err_type, err_type)
-
-
-# ---------------------------------------------------------------------------
-# Shared coercion helpers (called from field_validator one-liners)
-# ---------------------------------------------------------------------------
 
 
 def _coerce_float(v: Any, prefix: str) -> Any:

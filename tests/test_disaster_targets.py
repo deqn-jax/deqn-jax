@@ -22,7 +22,7 @@ from deqn_jax.models.disaster.steady_state import (
     steady_state,
 )
 from deqn_jax.models.disaster.variables import CONSTANTS, SPEC
-from deqn_jax.training.state_init import calibrate_model
+from deqn_jax.training.validate import calibrate_model
 
 _ss_mod = importlib.import_module("deqn_jax.models.disaster.steady_state")
 

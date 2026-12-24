@@ -1,10 +1,4 @@
-"""Initial state of the CDICE economy (2015) and the training-set sampler.
-
-The model is non-stationary, so it has no steady state to anchor on. The
-reference trains on simulated paths that all start at the 2015 state (its run
-config redraws the starting batch every episode with zero spread); the
-sampler below reproduces that: every row is the 2015 state at tau = 0.
-"""
+"""2015 initial state (``tau = 0``) and constant-start batch sampler for non-stationary CDICE."""
 
 from typing import Dict
 

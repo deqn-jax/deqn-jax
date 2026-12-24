@@ -95,7 +95,6 @@ def add_parser(subparsers):
         help="Suppress output",
     )
 
-    # Config options
     train_parser.add_argument(
         "-c",
         "--config",
@@ -115,7 +114,6 @@ def add_parser(subparsers):
         help="Override config (repeatable, dot-notation). E.g. --set optimizer.learning_rate=0.01",
     )
 
-    # Optimizer-specific options
     train_parser.add_argument(
         "--grad-clip",
         type=float,
@@ -222,25 +220,22 @@ def add_parser(subparsers):
 
 
 def run(args):
-    """Run training."""
+    """Train a model/folder; folder runs get numbered output directories.
+
+    --set outranks CLI/YAML except --loss-weights, applied after merging.
+    """
     from pathlib import Path
 
     from deqn_jax.cli._common import enable_fp64
+    from deqn_jax.runtime import fp64_from_overrides
 
-    # Precision first, from the flag, a `--set fp64=...` or the YAML this run
-    # reads (--config, else a model folder's train.yaml): importing
-    # deqn_jax.models.folder loads every model package, and arrays built at
-    # import keep the precision then in force.
+    # Resolve precision before loading model arrays; later x64 changes do not recast them.
     folder_yaml = Path(args.model) / "train.yaml" if args.model else None
-    set_fp64 = [
-        o.partition("=")[2].strip().lower()
-        for o in args.overrides or []
-        if o.partition("=")[0].strip() == "fp64"
-    ]
-    if set_fp64 and set_fp64[-1] not in ("true", "1"):
-        enable_fp64(False)  # --set outranks the YAML
+    override_fp64 = fp64_from_overrides(args.overrides)
+    if override_fp64 is not None:
+        enable_fp64(override_fp64)  # --set outranks CLI flags and YAML
     else:
-        enable_fp64(args.fp64 or bool(set_fp64), args.config or folder_yaml)
+        enable_fp64(bool(args.fp64), args.config or folder_yaml)
 
     from deqn_jax.models.folder import is_model_folder
 
@@ -258,7 +253,6 @@ def run(args):
     from deqn_jax.config import load_config
     from deqn_jax.training.trainer import train_from_config
 
-    # Parse --set overrides
     overrides = {}
     if args.overrides:
         for item in args.overrides:
@@ -271,7 +265,6 @@ def run(args):
             key, val = item.split("=", 1)
             overrides[key] = val
 
-    # Build CLI kwargs (non-None values only)
     cli_kwargs = {}
     if args.model is not None:
         cli_kwargs["model"] = args.model
@@ -341,7 +334,6 @@ def run(args):
         **cli_kwargs,
     )
 
-    # Parse loss_weights (special case -- list type)
     if args.loss_weights is not None:
         config = config.model_copy(
             update={"loss_weights": [float(x) for x in args.loss_weights.split(",")]}

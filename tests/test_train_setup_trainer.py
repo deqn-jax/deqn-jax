@@ -76,7 +76,7 @@ def test_resume_of_finished_run_returns_loaded_policy(finished_run, loggers):
 
 def _final_banner_episodes(monkeypatch, cfg) -> int:
     seen = {}
-    monkeypatch.setattr(trainer, "_print_final", lambda **kw: seen.update(kw))
+    monkeypatch.setattr(trainer, "print_final", lambda **kw: seen.update(kw))
     trainer.train_from_config(cfg)
     return seen["episodes"]
 
@@ -96,3 +96,67 @@ def test_final_banner_counts_episodes_run_after_early_stop(monkeypatch):
 def test_final_banner_counts_episodes_run_after_resume(monkeypatch, finished_run):
     cfg = _cfg(episodes=5, verbose=True, resume=finished_run)
     assert _final_banner_episodes(monkeypatch, cfg) == 2
+
+
+def test_banner_prints_quadrature_and_skipped_warm_start(capsys):
+    cfg = _cfg(
+        episodes=1,
+        verbose=True,
+        expectation_type="gauss_hermite",
+        n_quadrature_points=3,
+        mc_samples=2,
+        warm_start=True,
+        network={"type": "linear_plus_mlp", "hidden_sizes": [8], "init_scale": 0.0},
+    )
+    trainer.train_from_config(cfg)
+    out = capsys.readouterr().out
+    assert "Expectations:    Gauss-Hermite (3^1 = 3 nodes)" in out
+    assert "2 MC samples" not in out
+    assert "Warm start:      skipped (anchored at linear policy)" in out
+    assert "Warm start:      yes" not in out
+
+
+def test_banner_prints_monomial_expectations(capsys):
+    cfg = _cfg(
+        episodes=1,
+        verbose=True,
+        expectation_type="monomial",
+        mc_samples=2,
+    )
+    trainer.train_from_config(cfg)
+    out = capsys.readouterr().out
+    assert "Expectations:    monomial (2 nodes)" in out
+    assert "2 MC samples" not in out
+    assert "Warm start:      no" in out
+
+
+def test_banner_prints_skipped_warm_start_when_resumed(capsys, tmp_path):
+    ckpt_dir = str(tmp_path / "ck_ws")
+    trainer.train_from_config(
+        _cfg(
+            episodes=1,
+            warm_start=True,
+            checkpoint_dir=ckpt_dir,
+            checkpoint_every=1,
+            save_best_checkpoint=False,
+        )
+    )
+    capsys.readouterr()
+    trainer.train_from_config(
+        _cfg(
+            episodes=2,
+            verbose=True,
+            warm_start=True,
+            resume=os.path.join(ckpt_dir, "checkpoint_000001.eqx"),
+        )
+    )
+    out = capsys.readouterr().out
+    assert "Warm start:      skipped (resumed)" in out
+    assert "Warm start:      yes" not in out
+
+
+def test_banner_prints_warm_start_when_active(capsys):
+    cfg = _cfg(episodes=1, verbose=True, warm_start=True)
+    trainer.train_from_config(cfg)
+    out = capsys.readouterr().out
+    assert "Warm start:      yes (steady state)" in out

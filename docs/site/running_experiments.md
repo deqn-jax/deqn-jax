@@ -50,14 +50,34 @@ uv run deqn-jax init-config          # generate a default YAML
 ### Override precedence
 
 ```
---set overrides  >  CLI flags  >  YAML file  >  dataclass defaults
+--loss-weights  >  --set overrides  >  CLI flags  >  YAML file  >  Pydantic defaults
 ```
 
-Dot-notation works for any depth: `--set network.hidden_sizes=128,128`, `--set composite_loss.anchor_weight=0.01`, etc. Repeat `--set` as many times as needed.
+`--loss-weights` is applied after merging, so it outranks `--set`. Dot-notation works for any depth: `--set network.hidden_sizes=128,128`, `--set composite_loss.anchor_weight=0.01`, etc. Repeat `--set` as many times as needed.
 
 ---
 
 ## YAML config patterns
+
+Top-level `configs/*.yaml` are model entry-point recipes (`default.yaml` is the
+default example); `configs/experiments/` contains named comparison arms.
+A recipe or arm is not a certificate. See the
+[config-family map](https://github.com/deqn-jax/deqn-jax/blob/master/configs/README.md)
+for the hypotheses recorded in each family's YAML headers.
+
+Direct training uses the explicit path, for example:
+
+```bash
+uv run deqn-jax train --config configs/experiments/irbc_ewm.yaml
+```
+
+The DGX sweep launchers instead accept bare arm names and use one shared lookup:
+top-level recipe first, then `configs/experiments/`. Check all default container
+arms without starting training:
+
+```bash
+uv run python scripts/dgx/cert_sweep_container.py --dry-run
+```
 
 Minimal YAML for a stochastic model:
 
@@ -89,14 +109,14 @@ log_every: 1000
 
 ### Sampling patterns
 
-- **Exogenous rect** (`episode_length: 1` + `initialize_each_episode: true`): fresh uniform draws from the rect specified by `init_state_fn`, one gradient step, repeat. Required for strongly-attracting systems (deterministic, low-dimensional) and for models with closed-form benchmarks.
-- **Rollout ergodic** (`episode_length: N` + `initialize_each_episode: false`): simulate `N` periods from the last cycle's terminal state and use those as training points. Concentrates training density on the ergodic support — good for accuracy on simulated moments, bad for extrapolation.
+- **Exogenous rect** (`episode_length: 1` + `initialize_each_episode: true`): fresh draws from `init_state_fn`, followed by the configured minibatch updates. The sampler need not be uniform. This can help strongly-attracting systems and closed-form benchmarks; it is not a general requirement for them.
+- **Rollout ergodic** (`episode_length: N` + `initialize_each_episode: false`): simulate `N` periods from the last stored rollout state of the preceding cycle and use those as training points. Concentrates training density on the ergodic support — good for accuracy on simulated moments, bad for extrapolation.
 - **Hybrid** (`episode_length: N` + `initialize_each_episode: true`): fresh rect start, then `N` rollout steps. Fills out both the rect and the attractor.
 - **Minibatch sweep** (`n_epochs_per_rollout > 1`, `n_minibatches_per_epoch > 1`): after simulating, take multiple gradient steps over the same data before re-rolling. Raises sample efficiency; risks overfitting to a single rollout.
 
 ### Sim batch vs minibatch batch
 
-Post the upstream parity work, `sim_batch` (number of trajectories simulated) and `batch_size` (gradient minibatch size) are independent. Simulate 1024 trajectories, do gradient on chunks of 128: set `sim_batch: 1024, batch_size: 128`. If `sim_batch` is omitted it defaults to `batch_size` (the simple case).
+`sim_batch` (number of trajectories simulated) and `batch_size` (gradient minibatch size) are independent. Simulate 1024 trajectories, do gradient on chunks of 128: set `sim_batch: 1024, batch_size: 128`. If `sim_batch` is omitted it defaults to `batch_size` (the simple case).
 
 ### Composite loss
 
@@ -106,13 +126,14 @@ For models with a known linearization and where you want the auxiliary anchor / 
 loss_type: composite
 composite_loss:
   anchor_weight: 0.01
-  jacobian_weight: 0.01
+  jac_weight: 0.01
   barrier_weight: 0.001
   newton_weight: 0.01
   aux_decay_floor: 0.1     # set to 1.0 to keep aux terms fully active
 ```
 
-See `src/deqn_jax/training/composite_loss.py` for the full field list.
+See [the config reference](config_reference.md) for fields; implementation
+lives in `src/deqn_jax/training/composite_loss.py`.
 
 ---
 
@@ -122,7 +143,7 @@ See `src/deqn_jax/training/composite_loss.py` for the full field list.
 warm_start: true
 ```
 
-Runs an L-BFGS pre-fit of the network to the deterministic steady-state policy before gradient-based training starts. 10-50 L-BFGS steps; no effect on the main training loop.
+Runs a pre-fit of the network to the model's own steady-state policy (the risky steady state when configured, e.g. `disaster` with `use_risky_steady_state: true` and `p_disaster > 0`) before gradient-based training starts. Constant-SS and `warm_start_linearize` fits use up to 100 L-BFGS iterations; `warm_start_dynare` fits the Dynare first-order policy with Adam. Residual architectures skip this extra fit.
 
 **When to use it:**
 - Models with a non-trivial `steady_state_fn` where a cold random init wastes the first few hundred gradient steps drifting toward the fixed point.
@@ -132,72 +153,127 @@ Runs an L-BFGS pre-fit of the network to the deterministic steady-state policy b
 - Debugging a freshly ported model — warm start can mask a bug by starting the network at a hand-computed steady state regardless of whether the Euler equation is correct.
 - Small/closed-form models where the rect is tiny and the cold init is cheap.
 
-Implementation lives in `src/deqn_jax/training/warm_start.py` — it is a thin wrapper around `optax.lbfgs` with a flat-parameter loop.
+Implementation lives in `src/deqn_jax/training/warm_start.py` — L-BFGS (`optax.lbfgs` on flattened parameters) for steady-state / linearized targets, and Adam (`optax.adam`) for Dynare warm starts.
 
 ---
 
 ## Checkpointing and resuming
 
-### Write checkpoints during training
-
 ```bash
-uv run deqn-jax train brock_mirman \
-    --config configs/brock_mirman.yaml \
-    --checkpoint-dir runs/brock_mirman_2026_04 \
-    --checkpoint-every 1000 \
-    --max-checkpoints 5
+uv run deqn-jax train brock_mirman --config configs/brock_mirman.yaml \
+    --checkpoint-dir runs/brock_mirman --checkpoint-every 1000 --max-checkpoints 5
+uv run deqn-jax train --config runs/brock_mirman/config.yaml \
+    --resume runs/brock_mirman/checkpoint_best.eqx -n 5000
 ```
 
-Emits:
-- `runs/brock_mirman_2026_04/checkpoint_<episode>.eqx` — periodic
-- `runs/brock_mirman_2026_04/checkpoint_best.eqx` — overwritten whenever a new best loss is seen
-- `runs/brock_mirman_2026_04/checkpoint_best.meta` — episode + loss for the best
-- `runs/brock_mirman_2026_04/config.yaml` — the full resolved config used for the run
+Periodic filenames use zero-padded episode numbers; the best snapshot is
+`checkpoint_best.eqx`, with episode/loss in `checkpoint_best.meta`.
+Best-loss selection has a grace period and an end-of-run fallback; "best" is
+not a solution-quality certificate. Retention prunes periodic snapshots and
+their records, not the best snapshot. `config.yaml` is a first-run convenience
+copy, not the authoritative record for every later save.
 
-`--max-checkpoints N` trims the periodic checkpoints to the most recent N (the best checkpoint is never deleted).
+### Checkpoint records and verification
 
-### Resume
+Every saved `.eqx` has a sibling `<filename>.eqx.json`. Keep the pair together.
+The JSON contains the **full config at that save**, effective dtype, package
+version, resolved model constants, the discrete-chain transition matrix (when
+present), bounds/input normalization, and a probe:
+16 stored states in the model's initialization region (contracted toward its
+steady state), policy outputs, zero-shock next states, and residuals by equation
+name. Sequence policies use constant history windows at current and next states.
+This checks reconstruction, **not** whether the policy solves the model.
 
-```bash
-uv run deqn-jax train \
-    --config runs/brock_mirman_2026_04/config.yaml \
-    --resume runs/brock_mirman_2026_04/checkpoint_20000.eqx \
-    --checkpoint-dir runs/brock_mirman_2026_04
-```
+Policy reconstruction uses the sidecar config even if `--config` names another
+file; evaluation integration can be explicitly overridden as described below. A second
+run's config therefore cannot relabel an earlier checkpoint. Snapshot names still
+have their usual overwrite semantics: use separate directories to retain runs
+with the same episode numbers or their best snapshots. Writes stage both files
+before publishing; a leaf-file digest detects mismatched pairs after interrupted
+overwrites. Pruning removes the periodic file and its record together.
 
-Reuses the exact config (hence the re-pointing of `--config` to the saved one) and continues from the checkpointed episode. Combine with `-n`/`--episodes` to set a new termination horizon.
+The loader re-evaluates the stored states and raises `CheckpointMismatchError`
+(also exported from `deqn_jax.api`)
+with the differing policy, transition, named equations, or constants and largest
+differences. Static bounds/scales are checked too: a zero residual-network
+correction can hide a changed input scale in output-only probes.
+
+The per-element test is `abs(current - saved) / max(1, abs(saved)) <= tolerance`:
+`1e-9` for fp64, `1e-4` for fp32. The unit floor supplies absolute tolerance near
+zero (especially equilibrium residuals), relative tolerance otherwise. These
+budgets leave headroom above machine roundoff for CPU/GPU reduction order, fused
+operations, nonlinear residuals, and recomputed linearizations; bitwise equality
+across backends is not expected. Probe/load matmuls request `highest` precision,
+avoiding TF32's reduced mantissa. This is a small numerical compatibility witness,
+not a bound for arbitrarily ill-conditioned models or a proof of equivalence
+outside the sampled states. Package-version changes alone do not fail the check.
+
+Without a sidecar, loading falls back to the explicit config or sibling
+`config.yaml` and warns that the policy **could not be verified**. Old checkpoints
+are not retroactively certified. The Python-only diagnostic escape hatch
+`load_policy_from_checkpoint(path, allow_mismatch=True)` warns and returns a
+policy despite a behavioral mismatch; no package caller uses it. It does not
+bypass an incompatible serialized tree or a mismatched file/record pair.
 
 ### What resume preserves, and what it doesn't
 
-Full `TrainState` deserialises from the `.eqx` file: params, optimizer state, episode-state batch, **PRNG key**, step/episode counters, loss weights, reweighting running stats, target params, aux params. Resume is deterministic across the boundary — running N episodes straight through is equivalent to running K + (N-K) with a checkpoint at K, modulo JAX-wide non-determinism (device, precision).
+Resume and evaluation use the same config-to-state builder and verify the same
+probe. Full `TrainState` deserialises: params, optimizer state, episode-state
+batch, **PRNG key**, counters, loss weights, reweighting statistics, history,
+replay buffer, and target params when enabled. The template uses the optimizer
+active at the saved episode, including a post-switch best snapshot.
 
-Things that must match the original run (pytree-shape-governed):
-- **Network architecture** — `hidden_sizes`, `activation`, `type`. Changing these changes the params pytree shape and deserialisation will error.
-- **Number of equations** — `loss_weights` and `reweight_state` are shaped by `n_equations`.
-- **`sim_batch`** — shapes the saved `episode_state`.
-- **Precision** — fp32 checkpoints can't be loaded into fp64 training and vice versa.
+The episode in the record, serialized state, and resume start is the same outer
+loop episode. NaN rollback restores parameters and optimizer state without
+rewinding that clock; the next retained update is labeled by its outer episode.
+A fallback snapshot uses its actual state's episode, not the requested run limit.
+`switch_episode: 0` is refused; use `1` to switch at the first episode.
+Resume refuses a state/record episode disagreement rather than guessing the
+optimizer phase. It also refuses a `training_state_version` newer than this code.
+Legacy `network.options.bk_pin` is migrated when loading saved records or when
+using `--config` with `--resume`; fresh configs must use `network.bk_pin`.
 
-On resume the framework auto-loads the checkpoint directory's sibling `config.yaml` to rebuild the correct template. Always keep the saved `config.yaml` next to the `.eqx` file.
+Allowed changes:
+- **Episodes, learning rate, LR schedule, optimizer settings** (including explicit
+  optimizer switches). Changed optimizer settings re-initialize optimizer state
+  from the loaded params; unchanged settings preserve moments.
+- **Logging/checkpoint directories and frequency**, retention, save-best,
+  verbosity, and W&B project.
 
-Things that can change freely on resume:
-- **Learning rate, LR schedule, episodes, log frequency, checkpoint frequency** — none of these affect the checkpointed tree shape.
-- **Optimizer** — swapping explicitly supported. The new optimizer's state is re-initialised from the resumed params; old moments are discarded. Use `--switch-optimizer` / `--switch-episode` for mid-training handoffs (e.g. Adam → L-BFGS near convergence).
+All other changed settings are refused with their dotted names, including every
+network option (not just layer sizes), constants, model, precision, batch sizes,
+loss weights, seed, and warm-start settings. Such changes could alter the policy
+or be silently overwritten by the saved state. For legacy files, compatibility
+is checked against `config.yaml`, but the missing-probe warning still applies.
+Calibration overrides in `constants:` accept only names declared by the model;
+unknown names fail with did-you-mean suggestions.
 
 ### Evaluate or IRF from a checkpoint
 
-No training required:
-
 ```bash
-uv run deqn-jax evaluate runs/brock_mirman_2026_04/checkpoint_best.eqx
-uv run deqn-jax irf runs/brock_mirman_2026_04/checkpoint_best.eqx \
-    --shock eps_z --horizon 40 -o runs/brock_mirman_2026_04/irf
+uv run deqn-jax evaluate runs/brock_mirman/checkpoint_best.eqx
+uv run deqn-jax irf runs/brock_mirman/checkpoint_best.eqx --shock eps_z --horizon 40
 ```
 
-`irf` writes one CSV per shock into the `-o` directory (default `irf_results`):
-`irf_eps_z.csv`, or `irf_eps_z_girf.csv` with `--girf`. Without `--shock` it runs
-every shock of the model; `deqn-jax info <model>` lists their names.
+Evaluation defaults to the **checkpoint record's integration settings**, not
+the directory's first `config.yaml` (that file is only a legacy fallback).
+`evaluate --config other.yaml` explicitly overrides `expectation_type` and
+`n_quadrature_points` supplied in that file and prints the override; it does not
+change the recorded policy or model calibration. The Euler table prints the
+actual integration rule and total node count, including any fallback: `mc` uses
+Gauss–Hermite for evaluation, and oversized Gauss–Hermite grids use monomial
+quadrature. Discrete chains use exact enumeration. Market clearing uses single
+draws with the same burn-in as the Euler table: `min(500, periods // 5)`.
 
-Config is auto-detected from the checkpoint's sibling `config.yaml` unless `--config` is passed explicitly.
+Both `evaluate` and `irf` register a folder run's frozen
+`runs/NN/model.py` beside its `checkpoints/`, so they work in a fresh process
+without importing the live model folder. `verify` still checks discrete-chain
+runs, but skips the continuous-shock impulse-response figure and explains why
+in the report.
+
+The Python diagnostic also offers single-draw rows; its output names the measure.
+Residual units come from the model, not an automatic relative-error conversion.
+The memoryless diagnostics refuse sequence policies.
 
 ---
 
@@ -291,7 +367,7 @@ plot_schedule_alignment({label: (history, 100) for label, history in runs.items(
 ### Optimizer choice
 
 Baseline Adam is fine for most models. Reach for specialized optimizers when:
-- **NGD** — when the equilibrium conditions have wildly different scales across equations and Adam's diagonal preconditioner under-corrects.
+- **NGD** — to measure steps by first-order policy changes on the batch rather than coefficient changes; it uses the full configured scalar loss and a Gaussian-policy Fisher metric.
 - **MAO** — when gradient conflict across equations is measurable (per-equation gradients point in different directions).
 - **Shampoo** — large networks (100k+ params) where Kronecker-factored preconditioning outweighs its per-step cost.
 - **L-BFGS / GN / LM** — low-noise regimes near convergence (after Adam has done the bulk of the work).
@@ -299,13 +375,15 @@ Baseline Adam is fine for most models. Reach for specialized optimizers when:
 ### LR schedule
 
 - `constant` — debugging only.
-- `cosine` — default for single-phase training. `lr_min_factor: 0.1` retains meaningful gradient pressure at the end.
+- `cosine` — an optional decay schedule for single-phase training (the default is `constant`). `lr_min_factor: 0.1` retains meaningful gradient pressure at the end.
 
 ### Reweighting
 
 - `none` — single-equation models.
-- `lr_annealing` — inverse-EMA weighting; stable, low-maintenance.
-- `relobralo` — softmax of loss ratios; reacts faster to regime changes but can thrash.
+- `lr_annealing` — a symmetric adaptation of Wang et al. (2021) with no distinguished reference equation and `reweight_alpha` weighing history; balances per-equation mean absolute gradients and requires per-equation Jacobians (STANDARD optimizers only).
+- `relobralo` — relative loss balancing with stochastic lookback (Bischof & Kraus, 2021): weight EMA with Bernoulli lookback to initial losses; incompatible with `loss_choice: aio`.
+
+Updated adaptive weights take effect on the next minibatch.
 
 ### Batch and sampling
 
@@ -316,7 +394,7 @@ Baseline Adam is fine for most models. Reach for specialized optimizers when:
 ### Composite loss
 
 - Toggle on only when a linearization is trusted. A wrong linearization poisons the anchor and Jacobian terms and makes training worse than `mse`.
-- `aux_decay_floor: 1.0` keeps the curriculum aux terms active all the way through (no late-stage decay).
+- `aux_decay_floor: 1.0` keeps anchor/Jacobian curriculum weights active all the way through (no late-stage decay).
 
 ### Warm start
 
@@ -329,4 +407,4 @@ See the dedicated section above.
 - [Overview](why.md) — positioning / when to use the framework at all.
 - [Implementing a model](models/implementing.md) — how to add a new model.
 - [Composite loss](training/composite_loss.md) — the composite-loss system in detail.
-- `src/deqn_jax/config/` — canonical source for every config field's type, default, and validation (the `config/` package: `TrainConfig` in `train.py`, the nested configs in their own submodules). (Until the config reference doc lands, this is the ground truth.)
+- `src/deqn_jax/config/` — canonical source for every config field's type, default, and validation (the `config/` package: `TrainConfig` in `train.py`, the nested configs in their own submodules). See [the generated field reference](config_reference.md).
