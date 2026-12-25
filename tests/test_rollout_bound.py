@@ -15,6 +15,7 @@ from deqn_jax.training.assemble import build_state_from_config, make_config_trai
 from deqn_jax.training.checkpointing import save_checkpoint
 from deqn_jax.training.cycle import make_cycle_step, make_rollout_fn
 from deqn_jax.training.episode import RolloutBound, run_episode
+from deqn_jax.training.reporting import runaway_warning
 from deqn_jax.training.trainer import train_from_config
 from deqn_jax.types import Metrics, ModelSpec, TrainState, make_reweight_state
 
@@ -255,4 +256,45 @@ def test_resume_counts_replacements_in_history_console_and_tensorboard(
     _, history = train_from_config(resumed)
     assert history["rollout_replacements"] == [2, 0]
     assert counts == [(2, 2), (3, 0)]
-    assert "rollout_replacements=2" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "rollout_replacements=2" in out
+    assert "running away" not in out  # The last episode restarted nothing.
+
+
+@pytest.mark.parametrize(
+    "replacements,warns",
+    [
+        ([], False),
+        ([0] * 3000, False),
+        ([40] * 2000 + [0] * 1000, False),  # Early bursts that die out.
+        ([0] * 2995 + [1] * 5, False),  # Rare restarts of a sound policy.
+        ([44] * 3000, True),
+        ([0] * 2700 + [44] * 300, True),
+        ([5], True),
+    ],
+)
+def test_runaway_warning_looks_at_the_end_of_training(replacements, warns):
+    assert (runaway_warning(replacements, 64, 20) is not None) == warns
+
+
+def test_training_that_ends_with_runaway_paths_warns_when_quiet(monkeypatch, capsys):
+    base = _model()
+    model = base._replace(step_fn=lambda s, p, e, c: s + 100.0)
+    monkeypatch.setattr(models, "load_model", lambda name: model)
+    config = TrainConfig(
+        model=model.name,
+        fp64=True,
+        network=NetworkConfig(hidden_sizes=(4,)),
+        episodes=2,
+        batch_size=3,
+        episode_length=2,
+        mc_samples=1,
+        warm_start=False,
+        verbose=False,
+        rollout_max_sigma=4.0,
+    )
+    monkeypatch.setattr(
+        "deqn_jax.training.linearize.ergodic_state_std", lambda model: STD
+    )
+    train_from_config(config)
+    assert "100.00% of simulated states" in capsys.readouterr().out

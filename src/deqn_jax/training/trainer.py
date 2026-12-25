@@ -49,6 +49,7 @@ from deqn_jax.training.reporting import (
     print_episode_progress,
     print_final,
     print_header,
+    runaway_warning,
 )
 from deqn_jax.training.validate import (
     _resolve_model_for_training,
@@ -201,6 +202,14 @@ def _run_training_loop(
                 f"Best checkpoint: {save_best.best_loss:.2e} at episode "
                 f"{save_best.best_episode} → {best_checkpoint_path(config.checkpoint_dir)}"
             )
+
+    warning = runaway_warning(
+        history.get("rollout_replacements", []),
+        state.episode_state.shape[0],
+        config.episode_length,
+    )
+    if warning:
+        print(warning)
 
     logger.close()
     return state.params, history

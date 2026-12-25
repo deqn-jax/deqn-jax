@@ -114,7 +114,7 @@ log_every: 1000
 - **Hybrid** (`episode_length: N` + `initialize_each_episode: true`): fresh rect start, then `N` rollout steps. Fills out both the rect and the attractor.
 - **Minibatch sweep** (`n_epochs_per_rollout > 1`, `n_minibatches_per_epoch > 1`): after simulating, take multiple gradient steps over the same data before re-rolling. Raises sample efficiency; risks overfitting to a single rollout.
 
-The experimental `rollout_max_sigma` setting redraws non-finite or out-of-bound training rollout states near steady state and reports replacements without bounding the next state used in the loss or changing evaluation.
+The experimental `rollout_max_sigma` setting redraws non-finite or out-of-bound training rollout states near steady state and reports replacements without bounding the next state used in the loss or changing evaluation. If restarts are still frequent in the last tenth of the episodes, training ends with a warning: the policy may be unstable without them even though its loss is small, so simulate it before using it.
 
 ### Sim batch vs minibatch batch
 

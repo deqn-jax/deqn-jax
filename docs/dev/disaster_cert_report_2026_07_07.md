@@ -530,6 +530,9 @@ donor" (`stress_bk_baseline.json`, `logs/curvature_bkpin_s0.log`,
 
 ### EWM measure experiment (08-28): path-seeded stress does not rescue coverage — it removes recovery
 
+> **Verdict withdrawn 2026-12-25:** these arms did not follow the paper's recipe; see *The coverage
+> verdict is withdrawn* at the end.
+
 Context: the 08-27 fidelity audit against the reference EWM implementation found our
 coverage port operator-faithful but *measure-divergent* on the stress pool (box-seeded
 SS-slice vs the paper's visited-state seeds). Registered prediction before running:
@@ -676,7 +679,7 @@ The ELB-conflict mechanism is **half-confirmed, precisely**:
 
 - Confirmed: the anchor's floor-region teaching is causally destabilizing (matched-seed ρ
   1.22 → 1.05) and is a source of the seed lottery (variance collapse when removed).
-- Refuted (v1 form): "just add residual pressure at the floor" — the paper-faithful coverage
+- Refuted (v1 form; **withdrawn 2026-12-25**, see the end of this report): "just add residual pressure at the floor" — the paper-faithful coverage
   design that worked on irbc's off-path kink destabilizes the *training measure* when the kink
   is on-path (a 2500-episode bound-attractor transient), and even after recovering to the best
   loss of the night, its certificates are the worst of the treated arms.
@@ -858,3 +861,57 @@ Own-path RMS over the first-order rule's (2,000 quarters, median of 5 shock seed
   fall to at most 4 per 250 episodes.
 - **The low-investment check misses these failures:** on its 5 paths of 10,000 quarters none reaches `i ≤ 0.42` at `R ≤ 1.001`.
   Judge by the own-path error.
+
+### What bounded seed 5 learned: an explosive solution (2026-12-25)
+
+`scripts/cert/escape_probe.py` on the final checkpoints (512 paths of 600 quarters from the
+steady state, `fp64`; distance in RMS ergodic standard deviations).
+
+| | bounded s5 | bounded s4, s6, s7 | first order |
+|---|---|---|---|
+| paths that leave | 512 of 512, median quarter 35 | 5, 0, 0 of 512 | 0 |
+| return without shocks from half / one / two times an ordinary deviation | 77% / 48% / 14% | 100% | 100% |
+
+Residual RMS on the states that seed 5's paths pass on the way out:
+
+| distance | s5 | s4 | s6 | s7 | first order |
+|---|---|---|---|---|---|
+| 0.5–1 | 7.0e-4 | 6.2e-4 | 5.3e-4 | 5.4e-4 | 3.0e-3 |
+| 2–3 | 9.6e-4 | 1.3e-2 | 1.7e-2 | 2.2e-2 | 9.3e-3 |
+| 3–4 | 1.5e-3 | 2.1e-2 | 3.5e-2 | 5.8e-2 | 1.4e-2 |
+| 4–6 | **5.1e-2** | 3.7e-2 | 6.9e-2 | 1.6e-1 | 2.3e-2 |
+| 6–10 | 3.6e-1 | 8.6e-2 | 1.5e-1 | 5.0e-1 | 5.0e-2 |
+
+- **Inside the bound seed 5 is accurate on its own way out.** Its residual stays near 1e-3 up to
+  4 standard deviations and is 34 times larger just beyond. The equations hold along a path on
+  which consumption rises and investment falls every quarter; the path does not come back.
+  That is an explosive solution, which the residual alone does not exclude, not a badly
+  fitted stable one. `bk_pin` fixes the slope at the steady state only.
+- **It ends in no equilibrium:** without shocks the paths stop at `i = 0.4`, `π = 0.95`, both
+  policy bounds, with residuals of order 1.
+- **The bound can hide it.** Paths are restarted at 4 standard deviations, so training never
+  scores the states where this solution breaks down. The branch is already there at the
+  earliest saved checkpoint, episode 1600.
+- **The unbounded failures differ.** Free seeds `4`, `5` and `7` have residuals of 2e-2 to
+  1e-1 at distance 2–3 on their own way out: they are inaccurate there, not explosive and accurate.
+- **Not shown:** that scoring states beyond the bound would remove the branch.
+
+`rollout_max_sigma` runs now end with a warning if more than 0.1% of simulated states were
+restarted in the last tenth of the episodes (sound seeds: at most 0.0013%; seed 5: 3.4%).
+
+### The coverage verdict is withdrawn (2026-12-25)
+
+A check against the paper itself (arXiv:2606.23463) shows that the disaster coverage arms
+(`elbcov`, `gated+elbcov`, `pathseed`) did not test its recipe:
+
+- **No divergence guard.** Appendix C.1.1 resets any track with `c < 1e-5` or `k > 50 k_ss` to
+  the steady state. Our notes and code omit it, and our tracks stayed at the π bound for up to
+  2,500 episodes. This report proposed only an alarm for that case.
+- **Other differences.** The arms overwrote two endogenous lags and `m_p` from a fixed box, where the
+  paper switches the disaster regime on and displaces capital multiplicatively from path states;
+  had no local pool; and trained under `anchor_weight: 1.0`, where the paper adds no penalty.
+- **Our own defects.** They ran on the uncorrected wage equations and from the contaminated warm
+  start described above.
+
+"Coverage destabilizes on-path-kink models" is therefore untested, not established. The numbers
+of those runs stand as records of those configurations.
