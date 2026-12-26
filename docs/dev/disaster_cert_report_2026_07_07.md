@@ -894,10 +894,32 @@ Residual RMS on the states that seed 5's paths pass on the way out:
   earliest saved checkpoint, episode 1600.
 - **The unbounded failures differ.** Free seeds `4`, `5` and `7` have residuals of 2e-2 to
   1e-1 at distance 2–3 on their own way out: they are inaccurate there, not explosive and accurate.
-- **Not shown:** that scoring states beyond the bound would remove the branch.
+- **Scoring states beyond the bound does not remove the branch** (next section).
 
 `rollout_max_sigma` runs now end with a warning if more than 0.1% of simulated states were
 restarted in the last tenth of the episodes (sound seeds: at most 0.0013%; seed 5: 3.4%).
+
+### Scoring states beyond the bound does not repair seed 5 (2026-12-26)
+
+Bounded seed `5` was resumed from episode 1600 to 3000 with and without extra training states:
+visited states stretched to 6–10 standard deviations, three exact model steps, only the
+landings scored. Final checkpoints, `fp64`; two runs per arm that differ in the random key only.
+
+| extra states' weight | return without shocks from one ordinary deviation | error on first-order paths, first order's = 1 | of 32 paths, still beyond 4 std after 10,000 quarters |
+|---|---|---|---|
+| none | 44%, 44% | 0.18, 0.18 | 32, 32 |
+| 0.01 | 52%, 94% | 0.38, 0.38 | 32, 32 |
+| 0.10 | 67%, 77% | 0.70, 0.51 | 32, 32 |
+
+- **Rule, fixed before the runs were scored:** an arm repairs the branch if none of the 32 paths
+  ends beyond 4 standard deviations and the own-path error is below first order's. All six runs fail it.
+- **The extra states widen the basin and cost accuracy.** More starts return, but with shocks every path
+  still leaves, and the error near the steady state is 2 to 4 times that of the run without them.
+- **Return shares vary a lot between keys** at weight 0.01, so they rank the weights poorly.
+- **A repeat needs another key.** A second launch with the same key gave bit-identical checkpoints
+  in all three arms, so it counts as the same run.
+- **Not shown:** what the extra states do in a run trained with them from the start. They were added
+  after the branch had formed. The sampling mode used here is not part of the package.
 
 ### The coverage verdict is withdrawn (2026-12-25)
 
