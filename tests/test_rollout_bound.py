@@ -9,9 +9,14 @@ import pytest
 import tensorboardX
 
 from deqn_jax import models
-from deqn_jax.config import NetworkConfig, TrainConfig
+from deqn_jax.config import NetworkConfig, OptimizerConfig, TrainConfig
 from deqn_jax.optimizers.registry import OptimizerKind
-from deqn_jax.training.assemble import build_state_from_config, make_config_train_step
+from deqn_jax.training import linearize as linearize_mod
+from deqn_jax.training.assemble import (
+    build_state_from_config,
+    create_train_state,
+    make_config_train_step,
+)
 from deqn_jax.training.checkpointing import save_checkpoint
 from deqn_jax.training.cycle import make_cycle_step, make_rollout_fn
 from deqn_jax.training.episode import RolloutBound, run_episode
@@ -178,7 +183,7 @@ def test_invalid_limits(limit):
     ("case", "message"),
     [
         ("no_ss", "steady_state_fn"),
-        ("disaster", "p_disaster="),
+        ("invalid_p", "p_disaster"),
         ("unstable", "spectral radius"),
     ],
 )
@@ -186,13 +191,11 @@ def test_ergodic_std_refusals(case, message, monkeypatch):
     model = _model()
     if case == "no_ss":
         model = model._replace(steady_state_fn=None)
-    elif case == "disaster":
-        model = model._replace(constants={**model.constants, "p_disaster": 0.02})
+    elif case == "invalid_p":
+        model = model._replace(constants={**model.constants, "p_disaster": -0.1})
     else:
-        from deqn_jax.training import linearize
-
         monkeypatch.setattr(
-            linearize, "linearize_model", lambda *a, **kw: (None, 1.1 * jnp.eye(3))
+            linearize_mod, "linearize_model", lambda *a, **kw: (None, 1.1 * jnp.eye(3))
         )
     with pytest.raises(ValueError, match=message):
         _train_step(TrainConfig(rollout_max_sigma=4.0), model, optax.sgd(0.0))
@@ -294,7 +297,137 @@ def test_training_that_ends_with_runaway_paths_warns_when_quiet(monkeypatch, cap
         rollout_max_sigma=4.0,
     )
     monkeypatch.setattr(
-        "deqn_jax.training.linearize.ergodic_state_std", lambda model: STD
+        "deqn_jax.training.linearize.ergodic_state_moments", lambda model: (SS, STD)
     )
     train_from_config(config)
     assert "100.00% of simulated states" in capsys.readouterr().out
+
+
+def _shifted_disaster_model():
+    """1-state additive disaster model with stationary mean shifted far from s*."""
+    s_star = jnp.array([1.0])
+    a, j_jump, sigma, p = 0.5, -2.0, 0.1, 0.2
+
+    def step(s, policy, eps, c, d_disaster=0.0):
+        del policy
+        d = jnp.asarray(d_disaster, dtype=s.dtype)
+        x = s[:, 0] - 1.0
+        x_next = c["a"] * x + c["j"] * d + c["sigma"] * eps[:, 0]
+        return (1.0 + x_next)[:, None]
+
+    return ModelSpec(
+        name="shifted_disaster_toy",
+        n_states=1,
+        n_policies=1,
+        n_shocks=1,
+        state_names=("x",),
+        policy_names=("p",),
+        equation_names=("eq",),
+        constants={"a": a, "j": j_jump, "sigma": sigma, "p_disaster": p},
+        equations_fn=lambda s, p, sn, pn, c: {"eq": p[:, 0]},
+        step_fn=step,
+        steady_state_fn=lambda c: (s_star, jnp.zeros(1)),
+    )
+
+
+def test_bounded_rollout_with_active_disaster_uses_stationary_mean_center():
+    # Toy model: s* = 1.0, a = 0.5, j = -2.0, sigma = 0.1, p = 0.2
+    # => mean = 1.0 + 0.2 * (-2.0) / 0.5 = 0.2, std = sqrt((0.01 + 0.16*4) / 0.75) ~= 0.93095.
+    toy = _shifted_disaster_model()
+    mean, std = linearize_mod.ergodic_state_moments(toy)
+    ss_state, _ = toy.steady_state_fn(toy.constants)
+    assert float(mean[0]) == pytest.approx(0.2, abs=1e-12)
+    expected_std = float(np.sqrt((0.1**2 + 0.2 * 0.8 * (-2.0) ** 2) / (1.0 - 0.5**2)))
+    assert float(std[0]) == pytest.approx(expected_std, rel=1e-12)
+
+    # Distance from mean is 1.5 (inside 2.0), but distance from s* is ~2.36 (outside 2.0).
+    near_mean = jnp.array([[float(mean[0] - 1.5 * std[0])]])
+    # Distance from s* is 1.8 (inside 2.0), but distance from mean is ~2.66 (outside 2.0).
+    near_ss_far_from_mean = jnp.array([[float(ss_state[0] + 1.8 * std[0])]])
+
+    class _ZeroPolicy(eqx.Module):
+        def __call__(self, s):
+            return jnp.zeros((s.shape[0], 1), dtype=s.dtype)
+
+    opt = optax.sgd(0.0)
+    policy = _ZeroPolicy()
+    cfg = TrainConfig(
+        rollout_max_sigma=2.0,
+        episode_length=1,
+        batch_size=1,
+        mc_samples=1,
+    )
+    cycle = _train_step(cfg, toy, opt)
+
+    st_ok = TrainState(
+        params=policy,
+        opt_state=opt.init(policy),
+        episode_state=near_mean,
+        key=jax.random.PRNGKey(0),
+        step=0,
+        episode=0,
+        loss_weights=jnp.ones(1),
+        reweight_state=make_reweight_state(1),
+    )
+    # With shock_scale=0 and episode_length=1, a non-disaster step maps x to 0.5*x
+    # (closer to mean), so only the initial seed could trigger replacement if centred at s*.
+    _, m_ok = cycle(st_ok, jnp.array(0.0), jnp.array(0.0))
+    assert int(m_ok.rollout_replacements) == 0
+
+    st_far = st_ok._replace(episode_state=near_ss_far_from_mean)
+    updated_far, m_far = cycle(st_far, jnp.array(0.0), jnp.array(0.0))
+    assert int(m_far.rollout_replacements) >= 1
+    assert np.isfinite(np.asarray(updated_far.episode_state)).all()
+    assert float(jnp.abs(updated_far.episode_state[0, 0] - mean[0]) / std[0]) <= 2.0
+
+    # ss_reset_mode='ergodic_std' still seeds around s*, not the stationary mean.
+    seeded, _, _ = create_train_state(
+        toy,
+        jax.random.PRNGKey(42),
+        hidden_sizes=(4,),
+        batch_size=256,
+        ss_reset_mode="ergodic_std",
+    )
+    init_np = np.asarray(seeded.episode_state[:, 0], dtype=np.float64)
+    assert abs(float(np.mean(init_np)) - float(ss_state[0])) < 0.15
+    assert abs(float(np.mean(init_np)) - float(mean[0])) > 0.5
+    assert np.max(np.abs(init_np - float(ss_state[0])) / expected_std) <= 1.0 + 1e-12
+
+
+def test_short_bounded_rollout_real_disaster_model_public_assembly():
+    cfg = TrainConfig(
+        model="disaster",
+        fp64=True,
+        constants={"p_disaster": 0.02, "theta_disaster": 0.05},
+        rollout_max_sigma=4.0,
+        episode_length=2,
+        batch_size=4,
+        mc_samples=1,
+        warm_start=False,
+        verbose=False,
+        network=NetworkConfig(hidden_sizes=(8,)),
+        optimizer=OptimizerConfig(name="adam", learning_rate=1e-4),
+    )
+    state, opt, kind, model = build_state_from_config(cfg)
+    mean, std = linearize_mod.ergodic_state_moments(model)
+    cycle = make_config_train_step(
+        cfg,
+        model,
+        opt,
+        kind,
+        history_len=1,
+        quad_nodes=None,
+        quad_weights=None,
+        compute_loss_fn=None,
+        use_target_network=False,
+    )
+    bad_seeds = state.episode_state.at[0, 1].set(jnp.inf)
+    updated, metrics = cycle(
+        state._replace(episode_state=bad_seeds), jnp.array(1.0), jnp.array(1.0)
+    )
+    assert int(metrics.rollout_replacements) >= 1
+    assert np.isfinite(np.asarray(updated.episode_state)).all()
+    active = np.asarray(std) > 0
+    diff = (np.asarray(updated.episode_state) - np.asarray(mean)[None, :])[:, active]
+    rms = np.sqrt(np.mean((diff / np.asarray(std)[active][None, :]) ** 2, axis=-1))
+    assert np.all(rms <= 4.0 + 1e-12)

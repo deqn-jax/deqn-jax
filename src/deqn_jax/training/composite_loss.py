@@ -50,14 +50,14 @@ def prepare_composite_data(
     anchor_gate_fn weights are clipped to [0, 1] once, before JIT.
     Fixed anchors add no per-step sampling noise.
     """
-    from deqn_jax.training.linearize import compute_ergodic_covariance
+    from deqn_jax.training.linearize import linearized_ergodic_moments
 
     assert model.steady_state_fn is not None, (
         "composite loss requires a model with steady_state_fn defined "
         "(needed for linearization + ergodic covariance)"
     )
     ss_state, ss_policy = model.steady_state_fn(model.constants)
-    ergodic_cov = compute_ergodic_covariance(Q, model, verbose=verbose)
+    _, ergodic_cov = linearized_ergodic_moments(model, P, Q, verbose=verbose)
 
     # Regularize singular/near-singular covariance before Cholesky.
     n = ergodic_cov.shape[0]

@@ -221,17 +221,17 @@ def make_config_train_step(
     max_sigma = getattr(config, "rollout_max_sigma", None)
     reset_std = rollout_bound = None
     if ergodic_reset or max_sigma is not None:
-        from deqn_jax.training.linearize import ergodic_state_std
+        from deqn_jax.training.linearize import ergodic_state_moments
 
-        std = ergodic_state_std(model)
+        mean, std = ergodic_state_moments(model)
         if ergodic_reset:
             reset_std = std
         if max_sigma is not None:
-            assert model.steady_state_fn is not None  # Checked by ergodic_state_std.
-            center, _ = model.steady_state_fn(model.constants)
-            if not bool(jnp.all(jnp.isfinite(center))):
-                raise ValueError("rollout_max_sigma requires a finite steady state")
-            rollout_bound = RolloutBound(max_sigma, center, std)
+            if not bool(jnp.all(jnp.isfinite(mean))):
+                raise ValueError(
+                    "rollout_max_sigma requires a finite stationary centre"
+                )
+            rollout_bound = RolloutBound(max_sigma, mean, std)
     return make_train_step(
         model,
         opt,
