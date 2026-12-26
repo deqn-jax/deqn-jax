@@ -13,6 +13,7 @@ in any minor version bump.
 ### Added
 
 - Optional `rollout_max_sigma` bounds training rollout continuations and reports replacement counts without changing the residual or evaluation. Training ends with a warning if paths were still running away.
+- Optional `composite_loss.return_weight` penalizes zero-shock paths that do not come back towards the steady state within `return_horizon` steps; it is exactly zero for paths that return.
 - Checkpoints carry a per-snapshot `.eqx.json` record with their config,
   calibration, precision and a behavioral probe. Loading and resume refuse
   mismatched records or reconstructed behavior; legacy files warn that the

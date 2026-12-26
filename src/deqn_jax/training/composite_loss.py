@@ -9,10 +9,15 @@ import jax
 import jax.numpy as jnp
 from jax import Array
 
+from deqn_jax.training.episode import RolloutBound
 from deqn_jax.training.history import current_states, make_constant_history
 from deqn_jax.training.loss import compute_loss, expected_residuals
 from deqn_jax.training.shocks import neutral_shock
 from deqn_jax.types import ModelSpec
+
+# A path has returned once its distance is halved or is an ordinary half deviation.
+_RETURN_FLOOR = 0.5
+_RETURN_KEY_TAG = 0x52455455
 
 
 class CompositeData(NamedTuple):
@@ -214,6 +219,33 @@ def _drift_loss(
     return jnp.mean(jax.nn.softplus(50.0 * (g - log_target)) / 50.0)
 
 
+def _return_loss(
+    model: ModelSpec,
+    policy_fn: Callable[[Array], Array],
+    metric: RolloutBound,
+    probes: Array,
+    horizon: int,
+    history_len: int = 1,
+) -> Array:
+    """Penalize zero-shock paths that do not come back within ``horizon`` steps.
+
+    A path from distance d0 has returned if d_T <= max(0.5, d0 / 2), in RMS ergodic
+    standard deviations. The penalty is the squared log excess over that limit and is
+    exactly zero, with zero gradient, for paths that return. Small equation residuals
+    do not imply return, so this term selects among policies that satisfy them.
+    """
+    batched_policy = jax.vmap(_make_markov_wrapper(policy_fn, history_len))
+
+    def _step(s, _):
+        shock = neutral_shock(model, s)
+        return model.step_fn(s, batched_policy(s), shock, model.constants), None
+
+    sT, _ = jax.lax.scan(_step, probes, None, length=horizon)
+    limit_sq = jnp.maximum(_RETURN_FLOOR**2, metric.mean_square(probes) / 4)
+    excess = 0.5 * jnp.log(jnp.maximum(metric.mean_square(sT) / limit_sq, 1.0))
+    return jnp.mean(excess**2)
+
+
 def _residual_sobolev_loss(
     model: ModelSpec,
     policy_fn: Callable[[Array], Array],
@@ -279,6 +311,10 @@ def make_composite_loss(
     drift_eps: float = 1e-3,
     drift_n_probes: int = 4,
     drift_target: float = 0.99,
+    return_weight: float = 0.0,
+    return_horizon: int = 200,
+    return_n_probes: int = 32,
+    return_sigma: Tuple[float, float] = (0.5, 3.0),
     res_sobolev_weight: float = 0.0,
     res_sobolev_n_states: int = 16,
     res_sobolev_n_dirs: int = 2,
@@ -289,8 +325,8 @@ def make_composite_loss(
     Fix loss_choice/huber_delta at construction. base_loss_fn must accept the
     full compute_loss signature; coverage belongs inside composite so anchors
     are added only once. Value/Jacobian terms scale by
-    max(aux_decay_floor, 1 - mean(shock_scale)); drift, residual-Sobolev and
-    model-supplied terms do not decay. aux_* entries are not equation weights.
+    max(aux_decay_floor, 1 - mean(shock_scale)); drift, return, residual-Sobolev
+    and model-supplied terms do not decay. aux_* entries are not equation weights.
     """
     _base_loss_fn = base_loss_fn if base_loss_fn is not None else compute_loss
 
@@ -303,6 +339,29 @@ def make_composite_loss(
         )
         _drift_probes = drift_eps * _dz @ data.ergodic_cov_chol.T
         _drift_log_target = float(jnp.log(drift_target))
+
+    return_metric = None
+    if return_weight > 0.0:
+        from deqn_jax.training.linearize import ergodic_state_std
+
+        return_metric = RolloutBound(
+            return_sigma[1], data.ss_state, ergodic_state_std(model)
+        )
+
+    def _return_probes(key: Array) -> Array:
+        """Fresh ergodic-shaped deviations at uniform distances in ``return_sigma``."""
+        assert return_metric is not None
+        k_dir, k_dist = jax.random.split(jax.random.fold_in(key, _RETURN_KEY_TAG))
+        n = data.ss_state.shape[0]
+        dev = jax.random.normal(k_dir, (return_n_probes, n)) @ data.ergodic_cov_chol.T
+        dist = jnp.sqrt(return_metric.mean_square(data.ss_state + dev))[:, None]
+        target = jax.random.uniform(
+            k_dist,
+            (return_n_probes, 1),
+            minval=return_sigma[0],
+            maxval=return_sigma[1],
+        )
+        return data.ss_state + dev * target / dist
 
     # Fixed ergodic-shaped unit directions.
     _rsob_dirs = None
@@ -382,6 +441,17 @@ def make_composite_loss(
             )
             eq_losses["aux_drift"] = drift
 
+        if return_metric is not None:
+            returns = _return_loss(
+                model_,
+                policy_fn,
+                return_metric,
+                _return_probes(key),
+                return_horizon,
+                history_len=history_len,
+            )
+            eq_losses["aux_return"] = returns
+
         if _rsob_dirs is not None:
             _cur = current_states(states)
             rsob = _residual_sobolev_loss(
@@ -403,6 +473,8 @@ def make_composite_loss(
             total = total + aux_decay * jac_anchor_weight * jac_anchor
         if _drift_probes is not None:
             total = total + drift_weight * drift
+        if return_metric is not None:
+            total = total + return_weight * returns
         if _rsob_dirs is not None:
             total = total + res_sobolev_weight * rsob
 
