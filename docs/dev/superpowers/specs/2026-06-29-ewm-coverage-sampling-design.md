@@ -7,6 +7,15 @@ re-review against the paper's §3.4 coverage construction + Appendix "IRBC cover
 specification" (2026-06-30: stress box rescaled to the model's stationary law, repair clip added,
 ρ/H aligned to the paper's coverage-exact arm, multi-seed protocol adopted); pre-implementation
 
+> **Corrected against the paper, 2026-12-25.** This note omits or blurs four points:
+> - **Divergence guard:** in the Brock–Mirman setup (App. C.1.1) a track with `c < 1e-5` or
+>   `k > 50 k_ss` is reset to the steady state. Clipping is a separate step.
+> - **On-path states** differ by model: carried across episodes and never reset otherwise in
+>   Brock–Mirman; drawn afresh each episode from broad seeds in IRBC (App. D.1).
+> - **Clipping applies to every component**, the path included. Ours clips only the added pools.
+> - **Stress seeds are displaced path states**, not a box: disaster switched on, and in
+>   Brock–Mirman capital times `exp(U[-0.6, 0.3])`, three steps, the seed itself included.
+
 ## Motivation
 
 Scheidegger & Schaab (2026), *Equilibrium World Models* (arXiv:2606.23463), diagnose the standard

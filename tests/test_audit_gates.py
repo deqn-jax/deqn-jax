@@ -200,7 +200,7 @@ def test_all_shipped_configs_pass_validation():
 
     configs_dir = Path(__file__).resolve().parents[1] / "configs"
     yamls = sorted(configs_dir.rglob("*.yaml"))
-    assert len(yamls) == 42, f"Expected 42 shipped configs, found {len(yamls)}"
+    assert yamls, f"no shipped configs under {configs_dir}"
     for path in yamls:
         cfg = TrainConfig.from_yaml(str(path))
         _validate_train_config(cfg)

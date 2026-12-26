@@ -1,12 +1,14 @@
 """Disaster SS-consistency probe: the certification table for spec-let 1.
 
-For every (arm, seed) checkpoint under --runs-dir it reports the three
-selection certificates the 2026-07 audits defined:
+For every (arm, seed) checkpoint under --runs-dir it reports four
+selection certificates:
 
   - max |policy(SS) - policy*| / |policy*|  (level consistency at the SS)
   - zero-shock closed-loop drift from the SS (max relative state deviation
     at horizons 5/20/50/100)
   - rho(SS): spectral radius of the closed-loop state map at the SS
+  - the policy's own rest point s_hat = T(s_hat), solved by Newton from the SS:
+    its relative distance to the SS and max |E[r]| there (3-point Gauss-Hermite)
 
 Plus the ELB context: the linearized Taylor-rate gap statistics, so the
 gate's premise (how much of the anchor cloud sits past the floor) is
@@ -32,6 +34,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
 
 from deqn_jax.training.checkpointing import load_policy_from_checkpoint  # noqa: E402
+from deqn_jax.training.loss import build_quadrature, expected_residuals  # noqa: E402
 
 
 def probe(ckpt: str) -> dict:
@@ -67,7 +70,33 @@ def probe(ckpt: str) -> dict:
         jnp.max(jnp.abs(jnp.linalg.eigvals(jax.jacobian(closed_loop)(ss_state))))
     )
 
+    # 4. the solved fixed point and the residuals there
+    jac = jax.jit(jax.jacobian(closed_loop))
+    s_hat = ss_state
+    for _ in range(50):
+        step = jnp.linalg.lstsq(
+            jnp.eye(s_hat.size) - jac(s_hat), closed_loop(s_hat) - s_hat
+        )[0]
+        s_hat = s_hat + step
+        if jnp.max(jnp.abs(step)) < 1e-13:
+            break
+    nodes, weights = build_quadrature("quadrature", model.n_shocks, 3)
+    residuals = expected_residuals(
+        model,
+        pol,
+        s_hat[None, :],
+        quad_nodes=jnp.asarray(nodes),
+        quad_weights=jnp.asarray(weights),
+    )
+
     return {
+        "fixed_point_gap": float(jnp.max(jnp.abs(closed_loop(s_hat) - s_hat))),
+        "fixed_point_rel_dist": float(
+            jnp.max(jnp.abs(s_hat - ss_state) / (jnp.abs(ss_state) + 1e-12))
+        ),
+        "fixed_point_max_residual": float(
+            max(jnp.max(jnp.abs(r)) for r in residuals.values())
+        ),
         "max_ss_rel_err": float(jnp.max(jnp.abs(rel))),
         "per_policy_ss_rel_err": per_policy,
         "drift": drift,
@@ -105,7 +134,10 @@ def main() -> None:
             print(
                 f"{arm:>24} s{seed}  rho(SS)={r['rho_ss']:.4f}  "
                 f"max|dSS|={r['max_ss_rel_err']:.3%}  "
-                f"drift@100={r['drift'][100]:.3%}"
+                f"drift@100={r['drift'][100]:.3%}  "
+                f"|s_hat-SS|={r['fixed_point_rel_dist']:.4%} "
+                f"(gap {r['fixed_point_gap']:.1e})  "
+                f"max|E[r]| at s_hat={r['fixed_point_max_residual']:.2e}"
             )
 
     if not rows:

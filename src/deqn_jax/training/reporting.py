@@ -2,7 +2,7 @@
 
 import re
 import time
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import equinox as eqx
 import jax
@@ -12,6 +12,9 @@ import optax
 from deqn_jax.training.history import make_constant_history
 from deqn_jax.training.loss import QUADRATURE_EXPECTATION_TYPES
 from deqn_jax.types import ModelSpec, TrainState
+
+# Disaster runs: at most 0.0013% in the seven sound seeds, 3.4% in the failed one.
+_RUNAWAY_SHARE = 1e-3
 
 
 def strip_eq_prefix(name: str) -> str:
@@ -195,6 +198,28 @@ def print_final(
     print("=" * w)
 
 
+def runaway_warning(
+    replacements: Sequence[int], n_paths: int, episode_length: int
+) -> Optional[str]:
+    """Warn if rollouts still ran away in the last tenth of the episodes.
+
+    Restarts hide runaway paths from the loss, so a policy that is unstable
+    without them can finish with a small loss.
+    """
+    if not replacements:
+        return None
+    tail = replacements[-max(1, len(replacements) // 10) :]
+    share = sum(tail) / (len(tail) * n_paths * episode_length)
+    if share <= _RUNAWAY_SHARE:
+        return None
+    return (
+        f"WARNING: training paths were still running away at the end: "
+        f"{share:.2%} of simulated states in the last {len(tail)} episode(s) were "
+        "restarted by rollout_max_sigma. Without restarts this policy may leave "
+        "the steady state; do not trust its small loss, simulate it first."
+    )
+
+
 def log_episode(
     config,
     model: ModelSpec,
@@ -318,10 +343,16 @@ def print_episode_progress(
     loss_val = float(metrics.loss)
     grad_val = float(metrics.grad_norm)
     residuals = metrics.residuals or {}
+    replacements = metrics.rollout_replacements
+    bounded = (
+        f" | rollout_replacements={int(replacements)}"
+        if replacements is not None
+        else ""
+    )
 
     print(
         f"  [{ep_num:>{ep_width}}/{total_episodes}] "
-        f"loss={loss_val:.2e} | grad={grad_val:.2e} | {ep_per_sec:.0f} ep/s"
+        f"loss={loss_val:.2e} | grad={grad_val:.2e} | {ep_per_sec:.0f} ep/s{bounded}"
     )
 
     if residuals:

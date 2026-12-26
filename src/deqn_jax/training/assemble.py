@@ -12,7 +12,7 @@ from deqn_jax.optimizers._step_common import StepConfig, step_variant
 from deqn_jax.optimizers.registry import OptimizerKind, create_optimizer
 from deqn_jax.training.cycle import make_cycle_step as _make_cycle_step
 from deqn_jax.training.cycle import make_rollout_fn as _make_rollout_fn
-from deqn_jax.training.episode import sample_initial_states
+from deqn_jax.training.episode import RolloutBound, sample_initial_states
 from deqn_jax.training.history import get_history_len, make_constant_history
 from deqn_jax.training.validate import (
     _check_resume_config,
@@ -144,6 +144,7 @@ def make_train_step(
     sorted_within_batch: bool = False,
     replay_cfg: Any = None,
     reset_std: Optional[Array] = None,
+    rollout_bound: Optional[RolloutBound] = None,
 ):
     """Compose one JIT rollout with JIT minibatch updates in a Python cycle.
 
@@ -160,6 +161,7 @@ def make_train_step(
         ss_reset_frac,
         initialize_each_episode=initialize_each_episode,
         reset_std=reset_std,
+        rollout_bound=rollout_bound,
     )
 
     factory, _ = step_variant(kind, gradient_surgery)
@@ -195,6 +197,7 @@ def make_train_step(
         history_len=history_len,
         sorted_within_batch=sorted_within_batch,
         replay_hook=replay_hook,
+        rollout_bound=rollout_bound,
     )
 
 
@@ -211,15 +214,24 @@ def make_config_train_step(
     use_target_network: bool,
 ):
     """Build the initial or post-switch cycle from the same run settings."""
-    if (
+    ergodic_reset = (
         getattr(config, "ss_reset_mode", "relative") == "ergodic_std"
         and config.ss_reset_frac > 0.0
-    ):
+    )
+    max_sigma = getattr(config, "rollout_max_sigma", None)
+    reset_std = rollout_bound = None
+    if ergodic_reset or max_sigma is not None:
         from deqn_jax.training.linearize import ergodic_state_std
 
-        reset_std = ergodic_state_std(model)
-    else:
-        reset_std = None
+        std = ergodic_state_std(model)
+        if ergodic_reset:
+            reset_std = std
+        if max_sigma is not None:
+            assert model.steady_state_fn is not None  # Checked by ergodic_state_std.
+            center, _ = model.steady_state_fn(model.constants)
+            if not bool(jnp.all(jnp.isfinite(center))):
+                raise ValueError("rollout_max_sigma requires a finite steady state")
+            rollout_bound = RolloutBound(max_sigma, center, std)
     return make_train_step(
         model,
         opt,
@@ -243,6 +255,7 @@ def make_config_train_step(
         sorted_within_batch=config.sorted_within_batch,
         replay_cfg=config.replay_buffer,
         reset_std=reset_std,
+        rollout_bound=rollout_bound,
     )
 
 

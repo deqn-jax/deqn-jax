@@ -1,12 +1,56 @@
 """JIT-compatible lax.scan rollouts with shared simulation shock conventions."""
 
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, NamedTuple, Optional, Tuple
 
 import jax
+import jax.numpy as jnp
 from jax import Array, lax
 
 from deqn_jax.training.shocks import simulation_step
-from deqn_jax.types import EpisodeState, ModelSpec
+from deqn_jax.types import ModelSpec
+
+# Keep restart draws in a separate domain from either child of split(key).
+_RESET_KEY_TAG = 0x424F554E
+
+
+def draw_ergodic_reset(
+    key: Array, shape: Tuple[int, ...], center: Array, std: Array, width: float = 1.5
+) -> Array:
+    """Draw a steady-state perturbation in units of the ergodic std."""
+    noise = jax.random.uniform(key, shape, minval=-width, maxval=width)
+    return center + noise * std
+
+
+class RolloutBound(NamedTuple):
+    max_sigma: float
+    center: Array
+    std: Array
+
+    def outside(self, states: Array) -> Array:
+        active = self.std > 0
+        scaled = (states - self.center) / jnp.where(active, self.std, 1)
+        rms = jnp.sqrt(
+            jnp.sum(jnp.where(active, scaled**2, 0), axis=-1)
+            / jnp.maximum(jnp.sum(active), 1)
+        )
+        return (rms > self.max_sigma) | ~jnp.all(jnp.isfinite(states), axis=-1)
+
+    def replace(self, states: Array, key: Array) -> Tuple[Array, Array]:
+        outside = self.outside(states)
+
+        def redraw():
+            fresh = draw_ergodic_reset(
+                key, states.shape, self.center, self.std, min(1.5, self.max_sigma)
+            ).astype(states.dtype)
+            # Rounding at very tight bounds can put a fresh draw outside.
+            fresh = jnp.where(
+                self.outside(fresh)[:, None], self.center.astype(states.dtype), fresh
+            )
+            return jnp.where(outside[:, None], fresh, states)
+
+        return lax.cond(jnp.any(outside), redraw, lambda: states), jnp.sum(
+            outside, dtype=jnp.int32
+        )
 
 
 def run_episode(
@@ -24,8 +68,31 @@ def run_episode(
     Gaussian shocks at every step; discrete-chain/disaster draws are unaffected.
     """
 
-    def scan_fn(carry: EpisodeState, _) -> Tuple[EpisodeState, Array]:
-        state, key = carry.state, carry.key
+    trajectory, final_state, _ = _run_episode(
+        model, policy_fn, init_state, key, episode_length, shock_scale, shock_mask
+    )
+    return trajectory, final_state
+
+
+def _run_episode(
+    model: ModelSpec,
+    policy_fn: Callable[[Array], Array],
+    init_state: Array,
+    key: Array,
+    episode_length: int,
+    shock_scale: Any = 1.0,
+    shock_mask: Optional[Array] = None,
+    bound: Optional[RolloutBound] = None,
+) -> Tuple[Array, Array, Optional[Array]]:
+    """Optionally replace training continuations without changing shock keys."""
+    replacements = None
+    if bound is not None:
+        init_state, replacements = bound.replace(
+            init_state, jax.random.fold_in(key, _RESET_KEY_TAG)
+        )
+
+    def scan_fn(carry, _):
+        state, key, replacements = carry
         key, step_key = jax.random.split(key)
 
         next_state, _ = simulation_step(
@@ -37,19 +104,19 @@ def run_episode(
             shock_mask=shock_mask,
         )
 
-        new_carry = EpisodeState(state=next_state, key=key)
-        return new_carry, state
+        if bound is not None:
+            next_state, count = bound.replace(
+                next_state, jax.random.fold_in(step_key, _RESET_KEY_TAG)
+            )
+            assert replacements is not None
+            replacements = replacements + count
 
-    init_carry = EpisodeState(state=init_state, key=key)
+        return (next_state, key, replacements), state
 
-    final_carry, trajectory = lax.scan(
-        scan_fn,
-        init_carry,
-        None,
-        length=episode_length,
+    (final_state, _, replacements), trajectory = lax.scan(
+        scan_fn, (init_state, key, replacements), None, length=episode_length
     )
-
-    return trajectory, final_carry.state
+    return trajectory, final_state, replacements
 
 
 def sample_initial_states(

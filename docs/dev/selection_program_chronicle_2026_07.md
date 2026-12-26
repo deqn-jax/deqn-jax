@@ -453,6 +453,10 @@ that training found anything.
 
 **Corrected 2026-12-23: 2/3.** On long paths seed `1` falls into a permanent low-investment state at the rate floor (5 of 5 shock seeds); seeds `0` and `2` hold. Numbers in the certificate report.
 
+**Update 2026-12-24: 7 of 8 with bounded training rollouts, 3 of 8 without.** Restarting training paths beyond 4 ergodic standard deviations (`rollout_max_sigma: 4.0`) held on seeds `0–3`; paired runs on seeds `4–7` then failed once with the bound and three times without. The bounded failure has a small training loss and shows only in restarts that never die out. See the certificate report.
+
+**Update 2026-12-25: that failure is an explosive solution.** Bounded seed `5` satisfies the equations to about 1e-3 all the way out to the restart bound and breaks down only beyond it, where training never looks; all 512 test paths leave. Method lesson: small residuals on the training states do not select the stable solution, so simulate without restarts. The earlier verdict that coverage destabilizes this model is withdrawn: those arms lacked the paper's divergence guard and ran on uncorrected equations.
+
 Diagnosed why the corrected disaster arm stayed pinned to `π_BK`: `input_scale = max(|ss|, 0.01)` distorted normalized `1σ` inputs by `67.8×` (`mu_z` `0.0072` vs `m_p` `0.49`), multiplicative `±5%` `ss_reset` threw `mu_z`/`eps` `6–7σ` (`87×` loss jump), `kf_names` froze the Calvo heads, and `anchor_weight = 1.0` (`aux_anchor = 3.42e-3` vs `base_loss = 4.57e-7` at the nonlinear solution) locked the optimum onto `π_BK`.
 
 Removing all five bottlenecks (`configs/disaster_unblocked_bkpin.yaml`: `bk_pin: true`, `anchor/jac_weight = 0`, `kf_names: []`, `network.input_scale_mode: ergodic_std`, `ss_reset_mode: ergodic_std`, 3000 episodes, `GH-243`, `fp64`, DGX GB10, seeds `0–2`):

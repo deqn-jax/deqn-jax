@@ -49,12 +49,20 @@ from deqn_jax.training.reporting import (
     print_episode_progress,
     print_final,
     print_header,
+    runaway_warning,
 )
 from deqn_jax.training.validate import (
     _resolve_model_for_training,
     _validate_train_config,
 )
 from deqn_jax.types import ModelSpec, TrainState
+
+
+def _empty_history(config) -> Dict[str, list]:
+    history: Dict[str, list] = {"loss": [], "grad_norm": []}
+    if config.rollout_max_sigma is not None:
+        history["rollout_replacements"] = []
+    return history
 
 
 def _run_training_loop(
@@ -101,7 +109,7 @@ def _run_training_loop(
     es_best = float("inf")
     es_patience = 0
 
-    history: Dict[str, list] = {"loss": [], "grad_norm": []}
+    history = _empty_history(config)
     t_start = time.perf_counter()
     last_metrics = None
     # Include rolled-back cycles in throughput, but not resumed/pre-session episodes.
@@ -130,6 +138,12 @@ def _run_training_loop(
 
         loss_val = float(metrics.loss)
         grad_val = float(metrics.grad_norm)
+        replacements = metrics.rollout_replacements
+        if replacements is not None:
+            replacements = int(replacements)
+            logger.log_scalars(
+                {"train/rollout_replacements": replacements}, step=ep_num
+            )
 
         state, nan_action = _handle_nan(config, state, nan, ep_num, loss_val)
         if nan_action == "rollback":
@@ -145,6 +159,8 @@ def _run_training_loop(
 
         history["loss"].append(loss_val)
         history["grad_norm"].append(grad_val)
+        if replacements is not None:
+            history["rollout_replacements"].append(replacements)
 
         if ep_num % config.log_every == 0 or ep_num == total_episodes:
             log_episode(
@@ -160,7 +176,10 @@ def _run_training_loop(
                 history_len,
                 logger,
             )
-        if config.verbose and ep_num % config.log_every == 0:
+        if config.verbose and (
+            ep_num % config.log_every == 0
+            or (replacements is not None and ep_num == total_episodes)
+        ):
             print_episode_progress(
                 metrics, ep_num, total_episodes, ep_width, start_episode, t_start
             )
@@ -184,13 +203,22 @@ def _run_training_loop(
                 f"{save_best.best_episode} → {best_checkpoint_path(config.checkpoint_dir)}"
             )
 
+    warning = runaway_warning(
+        history.get("rollout_replacements", []),
+        state.episode_state.shape[0],
+        config.episode_length,
+    )
+    if warning:
+        print(warning)
+
     logger.close()
     return state.params, history
 
 
 def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
-    """Train from TrainConfig; return (Equinox policy, {loss: [...], grad_norm: [...]}).
+    """Train from TrainConfig; return the Equinox policy and per-episode history.
 
+    History contains loss, grad_norm, and rollout_replacements if the bound is on.
     Sequence policies take history windows. History includes retained episodes,
     not rolled-back or early-stop-triggering cycles. Resume at/past the configured
     episode limit returns the loaded policy and empty series.
@@ -227,7 +255,7 @@ def train_from_config(config) -> Tuple[Any, Dict[str, list]]:
             f"WARNING: checkpoint episode {start_episode} >= config.episodes "
             f"{config.episodes}. Nothing to do."
         )
-        return state.params, {"loss": [], "grad_norm": []}
+        return state.params, _empty_history(config)
 
     wandb_config = config.to_dict() if config.wandb_project else None
     logger = create_logger(

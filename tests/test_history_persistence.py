@@ -226,7 +226,7 @@ def test_reset_rebuilds_only_jumped_history_rows(reset_std):
     )
     state = _state_with_history()._replace(params=_OldestHistoryPolicy())
     rollout = make_rollout_fn(model, 1, 3, 0.5, reset_std=reset_std)
-    trajectory, final, history, _ = rollout(state)
+    trajectory, final, history, _, _ = rollout(state)
     initial = trajectory[0]
     reset = jnp.any(initial != state.episode_state, axis=1)
     assert int(reset.sum()) == 2
@@ -248,7 +248,7 @@ def test_selected_reset_rebuilds_history_even_when_endpoint_is_unchanged():
     )
     state = _state_with_history()._replace(params=_OldestHistoryPolicy())
     rollout = make_rollout_fn(model, 1, 3, 0.5, reset_std=jnp.zeros(1))
-    _, final, history, _ = rollout(state)
+    _, final, history, _, _ = rollout(state)
     assert int(jnp.sum(final[:, 0] == 10.0)) == 2
     assert int(jnp.sum(jnp.all(history == 10.0, axis=(1, 2)))) == 2
     assert int(jnp.sum(final[:, 0] == 8.0)) == 2
@@ -263,7 +263,7 @@ def test_redraw_rebuilds_all_history_rows():
     )
     state = _state_with_history()._replace(params=_OldestHistoryPolicy())
     rollout = make_rollout_fn(model, 1, 3, 0.0, initialize_each_episode=True)
-    _, final, history, _ = rollout(state)
+    _, final, history, _, _ = rollout(state)
     assert jnp.all(final == 2.0)
     assert jnp.all(history == 2.0)
 
@@ -280,7 +280,7 @@ def test_legacy_checkpoint_history_is_reconciled_before_policy(tmp_path):
     restored = eqx.tree_deserialise_leaves(path, state)
     model = _model()._replace(step_fn=lambda s, p, shock, c: p)
     rollout = make_rollout_fn(model, 1, 3, 0.0)
-    trajectory, final, history, _ = rollout(restored)
+    trajectory, final, history, _, _ = rollout(restored)
     assert jnp.all(trajectory == 10.0)
     assert jnp.all(final == 10.0)
     assert jnp.all(history == 10.0)
