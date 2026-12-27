@@ -159,6 +159,9 @@ in any minor version bump.
 
 ### Fixed
 
+- `ergodic_state_std`, `rollout_max_sigma`, and composite-loss anchor clouds
+  now support active disaster risk (`p_disaster > 0`) via branch-specific
+  linearized moments, centring active-disaster rollout bounds on the mean.
 - Sequence training now carries matching current states and history windows
   between cycles and rebuilds reset rows' histories, including whole-batch
   redraws. `ss_reset_mode: ergodic_std` now supports sequence networks.

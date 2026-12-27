@@ -210,11 +210,13 @@ class TrainConfig(_ConfigBase):
         allow_inf_nan=False,
         description=(
             "Training only: replace non-finite rollout seeds or next states and "
-            "those beyond this RMS of deviations in linearized ergodic state stds "
-            "(ignoring zero stds). Redraw near steady state with uniform noise of "
+            "those beyond this RMS of deviations from the rollout centre in "
+            "linearized ergodic state stds (ignoring zero stds); the centre is "
+            "the stationary mean under active disaster risk and the steady state "
+            "otherwise. Redraw around that centre with uniform noise of "
             "±min(1.5, rollout_max_sigma) std per coordinate. None disables it; "
-            "requires a stationary ergodic linearization without active disaster risk "
-            "and a memoryless policy. Does not change the residual or evaluation."
+            "requires a mean-square stationary ergodic linearization and a "
+            "memoryless policy. Does not change the residual or evaluation."
         ),
     )
 

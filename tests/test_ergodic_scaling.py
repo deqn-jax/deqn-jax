@@ -19,9 +19,15 @@ from deqn_jax.training.assemble import (
     make_config_train_step,
 )
 from deqn_jax.training.checkpointing import load_policy_from_checkpoint
-from deqn_jax.training.linearize import ergodic_state_std, linearize_model
+from deqn_jax.training.composite_loss import prepare_composite_data
+from deqn_jax.training.linearize import (
+    compute_ergodic_covariance,
+    ergodic_state_std,
+    linearize_model,
+)
+from deqn_jax.training.shocks import disaster_branches
 from deqn_jax.training.trainer import train_from_config
-from deqn_jax.training.validate import _validate_train_config
+from deqn_jax.training.validate import _validate_train_config, calibrate_model
 from deqn_jax.types import ModelSpec
 
 
@@ -456,17 +462,11 @@ def test_ergodic_state_std_rejections(monkeypatch):
     with pytest.raises(ValueError, match="no_ss_model.*steady_state_fn"):
         ergodic_state_std(no_ss)
 
-    # 2. p_disaster > 0
-    dis_model = _make_linear_model(p_disaster=0.01, name="risky_model")
-    with pytest.raises(ValueError, match="risky_model.*p_disaster"):
-        ergodic_state_std(dis_model)
-
-    disaster_p = load_model("disaster")
-    disaster_p = disaster_p._replace(
-        constants={**disaster_p.constants, "p_disaster": 0.01}
-    )
-    with pytest.raises(ValueError, match="disaster.*p_disaster"):
-        ergodic_state_std(disaster_p)
+    # 2. Invalid disaster probability
+    for bad_p in (-0.1, 1.1, float("nan"), float("inf")):
+        bad_p_model = _make_linear_model(p_disaster=bad_p, name="bad_p_model")
+        with pytest.raises(ValueError, match="bad_p_model.*p_disaster"):
+            ergodic_state_std(bad_p_model)
 
     # 3. Spectral radius of Q >= 1 (unit root and explosive)
     for bad_a in (1.0, 1.05):
@@ -532,9 +532,9 @@ def test_input_scale_mode_rejections():
     with pytest.raises(ValueError, match="no_ss_net.*steady_state_fn"):
         build_policy_net(no_ss, jax.random.PRNGKey(0), (8,), cfg)
 
-    risky = _make_linear_model(p_disaster=0.02, name="risky_net")
-    with pytest.raises(ValueError, match="risky_net.*p_disaster"):
-        build_policy_net(risky, jax.random.PRNGKey(0), (8,), cfg)
+    bad_p_net = _make_linear_model(p_disaster=1.5, name="bad_p_net")
+    with pytest.raises(ValueError, match="bad_p_net.*p_disaster"):
+        build_policy_net(bad_p_net, jax.random.PRNGKey(0), (8,), cfg)
 
 
 @pytest.mark.parametrize("verbose", [False, True])
@@ -604,10 +604,10 @@ def test_ss_reset_mode_validation_and_create_train_state_errors():
             ss_reset_mode="ergodic_std",
         )
 
-    risky = _make_linear_model(p_disaster=0.01, name="risky_state")
-    with pytest.raises(ValueError, match="risky_state.*p_disaster"):
+    bad_p_state = _make_linear_model(p_disaster=-0.05, name="bad_p_state")
+    with pytest.raises(ValueError, match="bad_p_state.*p_disaster"):
         create_train_state(
-            risky,
+            bad_p_state,
             jax.random.PRNGKey(0),
             hidden_sizes=(8,),
             batch_size=8,
@@ -615,6 +615,7 @@ def test_ss_reset_mode_validation_and_create_train_state_errors():
         )
 
     good = _make_linear_model()
+
     with pytest.raises(ValueError, match="ss_reset_mode"):
         create_train_state(
             good,
@@ -623,3 +624,349 @@ def test_ss_reset_mode_validation_and_create_train_state_errors():
             batch_size=8,
             ss_reset_mode="bogus",
         )
+
+
+# ---------------------------------------------------------------------------
+# Branch-specific stationary moments with disaster risk
+# ---------------------------------------------------------------------------
+
+
+def _make_scalar_disaster_model(
+    *,
+    a0: float,
+    a1: float,
+    c0: float = 0.0,
+    c1: float = 0.0,
+    sigma0: float = 0.2,
+    sigma1: float | None = None,
+    p_disaster: float = 0.1,
+    s_star: float = 3.0,
+    name: str = "scalar_disaster",
+) -> ModelSpec:
+    """1-state linear model with branch-specific (a_d, c_d, sigma_d)."""
+    s1 = sigma0 if sigma1 is None else sigma1
+    ss_s = jnp.array([s_star])
+    ss_p = jnp.array([0.0])
+
+    def step_fn(state, policy, shock, const, d_disaster=0.0):
+        del policy
+        d = jnp.asarray(d_disaster, dtype=state.dtype)
+        x = state[:, 0] - const["s_star"]
+        a_d = (1.0 - d) * const["a0"] + d * const["a1"]
+        c_d = (1.0 - d) * const["c0"] + d * const["c1"]
+        sig_d = (1.0 - d) * const["sigma0"] + d * const["sigma1"]
+        x_next = c_d + a_d * x + sig_d * shock[:, 0]
+        return (const["s_star"] + x_next)[:, None]
+
+    return ModelSpec(
+        name=name,
+        n_states=1,
+        n_policies=1,
+        n_shocks=1,
+        state_names=("x",),
+        policy_names=("p",),
+        equation_names=("eq",),
+        constants={
+            "a0": a0,
+            "a1": a1,
+            "c0": c0,
+            "c1": c1,
+            "sigma0": sigma0,
+            "sigma1": s1,
+            "p_disaster": p_disaster,
+            "s_star": s_star,
+        },
+        equations_fn=lambda s, p, sn, pn, c: {"eq": p[:, 0]},
+        step_fn=step_fn,
+        steady_state_fn=lambda c: (ss_s, ss_p),
+    )
+
+
+def test_disaster_moments_zero_risk_exact_regression():
+    for model in (_make_linear_model(), load_model("disaster")):
+        ss_state, _ = model.steady_state_fn(model.constants)
+        P, Q = linearize_model(model, verbose=False)
+        ref_cov = compute_ergodic_covariance(Q, model, verbose=False)
+        mean, cov = linearize_mod.linearized_ergodic_moments(model, P, Q)
+        np.testing.assert_array_equal(np.asarray(mean), np.asarray(ss_state))
+        np.testing.assert_array_equal(np.asarray(cov), np.asarray(ref_cov))
+
+        mean2, std = linearize_mod.ergodic_state_moments(model)
+        np.testing.assert_array_equal(np.asarray(mean2), np.asarray(ss_state))
+        np.testing.assert_array_equal(
+            np.asarray(std), np.asarray(ergodic_state_std(model))
+        )
+        np.testing.assert_array_equal(
+            np.asarray(std),
+            np.asarray(jnp.sqrt(jnp.maximum(jnp.diag(ref_cov), 0.0))),
+        )
+
+
+def test_disaster_moments_zero_size_disaster():
+    toy = _make_linear_model(p_disaster=0.05, name="zero_size_toy")
+    ss_toy, _ = toy.steady_state_fn(toy.constants)
+    P_t, Q_t = linearize_model(toy, verbose=False)
+    ref_cov_t = compute_ergodic_covariance(Q_t, toy, verbose=False)
+    mean_t, cov_t = linearize_mod.linearized_ergodic_moments(toy, P_t, Q_t)
+    assert np.allclose(np.asarray(mean_t), np.asarray(ss_toy), atol=1e-12)
+    assert np.allclose(np.asarray(cov_t), np.asarray(ref_cov_t), rtol=1e-12, atol=1e-12)
+    assert np.allclose(
+        np.asarray(ergodic_state_std(toy)),
+        np.sqrt(np.diag(np.asarray(ref_cov_t))),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+    cfg = TrainConfig(
+        model="disaster",
+        constants={"p_disaster": 0.02, "theta_disaster": 0.0},
+        verbose=False,
+    )
+    dis0 = calibrate_model(load_model("disaster"), cfg)
+    P_d, Q_d = linearize_model(dis0, verbose=False)
+    ref_cov_d = compute_ergodic_covariance(Q_d, dis0, verbose=False)
+    _, cov_d = linearize_mod.linearized_ergodic_moments(dis0, P_d, Q_d)
+    assert np.allclose(np.asarray(cov_d), np.asarray(ref_cov_d), rtol=1e-11, atol=1e-12)
+    assert np.allclose(
+        np.asarray(ergodic_state_std(dis0)),
+        np.sqrt(np.maximum(np.diag(np.asarray(ref_cov_d)), 0.0)),
+        rtol=1e-11,
+        atol=1e-12,
+    )
+
+
+def test_disaster_moments_additive_toy_analytic():
+    a, j_jump, sigma, p, s_star = 0.7, -0.5, 0.2, 0.1, 3.0
+    model = _make_scalar_disaster_model(
+        a0=a,
+        a1=a,
+        c0=0.0,
+        c1=j_jump,
+        sigma0=sigma,
+        p_disaster=p,
+        s_star=s_star,
+        name="additive_disaster",
+    )
+    P, Q = linearize_model(model, verbose=False)
+    mean, cov = linearize_mod.linearized_ergodic_moments(model, P, Q)
+
+    expected_mean = s_star + p * j_jump / (1.0 - a)
+    expected_var = (sigma**2 + p * (1.0 - p) * j_jump**2) / (1.0 - a**2)
+    assert np.allclose(np.asarray(mean), [expected_mean], rtol=1e-12, atol=1e-12)
+    assert np.allclose(np.asarray(cov), [[expected_var]], rtol=1e-12, atol=1e-12)
+    assert np.allclose(
+        np.asarray(ergodic_state_std(model)),
+        [np.sqrt(expected_var)],
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+    # Composite anchor cloud uses corrected covariance but stays centred at s*.
+    comp = prepare_composite_data(model, P, Q, n_anchor_points=8, verbose=False)
+    ss_state, _ = model.steady_state_fn(model.constants)
+    chol = np.asarray(comp.ergodic_cov_chol)
+    assert np.allclose(chol @ chol.T, [[expected_var + 1e-8]], rtol=1e-10, atol=1e-12)
+    assert np.allclose(
+        np.asarray(comp.anchor_points),
+        np.asarray(ss_state + comp.anchor_deviations),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+
+@pytest.mark.parametrize(
+    ("a0", "a1", "c0", "c1", "sigma", "p"),
+    [
+        (0.8, 0.5, 0.05, -0.6, 0.15, 0.10),
+        (0.5, 1.2, 0.0, -0.4, 0.20, 0.20),
+    ],
+)
+def test_disaster_moments_multiplicative_scalar_analytic(a0, a1, c0, c1, sigma, p):
+    s_star = 5.0
+    model = _make_scalar_disaster_model(
+        a0=a0,
+        a1=a1,
+        c0=c0,
+        c1=c1,
+        sigma0=sigma,
+        p_disaster=p,
+        s_star=s_star,
+        name="mult_disaster",
+    )
+    P, Q = linearize_model(model, verbose=False)
+    mean, cov = linearize_mod.linearized_ergodic_moments(model, P, Q)
+
+    ea = (1.0 - p) * a0 + p * a1
+    ec = (1.0 - p) * c0 + p * c1
+    m = ec / (1.0 - ea)
+    var_jump = p * (1.0 - p) * ((a1 - a0) * m + (c1 - c0)) ** 2
+    ea2 = (1.0 - p) * a0**2 + p * a1**2
+    expected_var = (sigma**2 + var_jump) / (1.0 - ea2)
+    naive_additive_var = (sigma**2 + var_jump) / (1.0 - ea**2)
+
+    assert np.allclose(np.asarray(mean), [s_star + m], rtol=1e-12, atol=1e-12)
+    assert np.allclose(np.asarray(cov), [[expected_var]], rtol=1e-12, atol=1e-12)
+    assert abs(expected_var - naive_additive_var) > 1e-3
+
+
+@pytest.mark.parametrize(
+    ("a0", "a1", "p"),
+    [
+        (0.5, 1.8, 0.3),  # E[a] = 0.89 < 1, E[a^2] = 1.147 > 1
+        (0.0, float(np.sqrt(2.0)), 0.5),  # E[a] = 0.707 < 1, E[a^2] = 1.0
+    ],
+)
+def test_disaster_moments_rejects_mean_stable_variance_unstable(a0, a1, p):
+    model = _make_scalar_disaster_model(
+        a0=a0,
+        a1=a1,
+        sigma0=0.2,
+        p_disaster=p,
+        name="var_unstable",
+    )
+    P, Q = linearize_model(model, verbose=False)
+    assert float(np.max(np.abs(np.linalg.eigvals(np.asarray(Q))))) < 1.0
+
+    with pytest.raises(ValueError, match="var_unstable.*spectral radius"):
+        linearize_mod.linearized_ergodic_moments(model, P, Q)
+    with pytest.raises(ValueError, match="var_unstable.*spectral radius"):
+        ergodic_state_std(model)
+
+
+def test_disaster_moments_branch_dependent_gaussian_loading():
+    a, sigma0, sigma1, p = 0.6, 0.1, 0.9, 0.25
+    model = _make_scalar_disaster_model(
+        a0=a,
+        a1=a,
+        sigma0=sigma0,
+        sigma1=sigma1,
+        p_disaster=p,
+        name="branch_loading",
+    )
+    P, Q = linearize_model(model, verbose=False)
+    _, cov = linearize_mod.linearized_ergodic_moments(model, P, Q)
+
+    expected_var = ((1.0 - p) * sigma0**2 + p * sigma1**2) / (1.0 - a**2)
+    wrong_avg_b_var = (((1.0 - p) * sigma0 + p * sigma1) ** 2) / (1.0 - a**2)
+    assert np.allclose(np.asarray(cov), [[expected_var]], rtol=1e-12, atol=1e-12)
+    assert abs(float(cov[0, 0]) - wrong_avg_b_var) > 0.1
+
+
+def test_disaster_model_p02_table_and_fixed_point_identity():
+    cfg = TrainConfig(
+        model="disaster",
+        constants={"p_disaster": 0.02, "theta_disaster": 0.05},
+        verbose=False,
+    )
+    model = calibrate_model(load_model("disaster"), cfg)
+    ss_state, ss_policy = model.steady_state_fn(model.constants)
+    P, Q = linearize_model(model, verbose=False)
+    mean, cov = linearize_mod.linearized_ergodic_moments(model, P, Q)
+    mean2, std = linearize_mod.ergodic_state_moments(model)
+
+    k_idx = model.state_names.index("k_lag")
+    assert np.isclose(float(std[k_idx]), 1.537437, rtol=1e-5)
+    assert np.isclose(float(mean[k_idx]), 26.90885, rtol=1e-5)
+    np.testing.assert_array_equal(np.asarray(mean), np.asarray(mean2))
+    np.testing.assert_array_equal(np.asarray(std), np.asarray(ergodic_state_std(model)))
+
+    # Full generalized Lyapunov fixed-point identity (eq. 1) and Q = sum q_d A_d.
+    m_np = np.asarray(mean - ss_state, dtype=np.float64)
+    cov_np = np.asarray(cov, dtype=np.float64)
+    Q_np = np.asarray(Q, dtype=np.float64)
+    x0 = jnp.zeros(model.n_states, dtype=ss_state.dtype)
+    e0 = jnp.zeros(model.n_shocks, dtype=ss_state.dtype)
+    A_bar = np.zeros_like(Q_np)
+    a_bar = np.zeros_like(m_np)
+    rhs = np.zeros_like(cov_np)
+    for prob, kw in disaster_branches(model):
+
+        def branch_fn(x, eps, kw=kw):
+            s = ss_state + x
+            u = ss_policy + P @ x
+            return (
+                model.step_fn(
+                    s[None, :], u[None, :], eps[None, :], model.constants, **kw
+                )[0]
+                - ss_state
+            )
+
+        a_d = np.asarray(branch_fn(x0, e0), dtype=np.float64)
+        A_d, B_d = jax.jacobian(branch_fn, argnums=(0, 1))(x0, e0)
+        A_np = np.asarray(A_d, dtype=np.float64)
+        B_np = np.asarray(B_d, dtype=np.float64)
+        b_d = a_d + A_np @ m_np - m_np
+        A_bar += prob * A_np
+        a_bar += prob * a_d
+        rhs += prob * (A_np @ cov_np @ A_np.T + B_np @ B_np.T + np.outer(b_d, b_d))
+
+    assert np.max(np.abs(A_bar - Q_np)) < 1e-12
+    assert np.max(np.abs(m_np - (a_bar + Q_np @ m_np))) < 1e-12
+    assert np.max(np.abs(cov_np - rhs)) < 1e-12
+
+    # Independent rank-one two-Lyapunov solution (eq. 5) agrees with Kronecker solve.
+    from scipy.linalg import solve_discrete_lyapunov
+
+    def no_dis_fn(x, eps):
+        s = ss_state + x
+        u = ss_policy + P @ x
+        return (
+            model.step_fn(
+                s[None, :], u[None, :], eps[None, :], model.constants, d_disaster=0.0
+            )[0]
+            - ss_state
+        )
+
+    a0 = np.asarray(no_dis_fn(x0, e0), dtype=np.float64)
+    A0, B0 = jax.jacobian(no_dis_fn, argnums=(0, 1))(x0, e0)
+    A0_np, B0_np = np.asarray(A0, dtype=np.float64), np.asarray(B0, dtype=np.float64)
+    S = solve_discrete_lyapunov(Q_np, B0_np @ B0_np.T)
+    e_k = np.zeros(model.n_states, dtype=np.float64)
+    e_k[k_idx] = 1.0
+    H = solve_discrete_lyapunov(Q_np, np.outer(e_k, e_k))
+    ell = 1.0 - np.exp(-float(model.constants["theta_disaster"]))
+    p = float(model.constants["p_disaster"])
+    v = p * (1.0 - p) * ell**2
+    r = A0_np[k_idx]
+    K0 = float(ss_state[k_idx]) + float(a0[k_idx])
+    gamma = (
+        v
+        * ((K0 + float(r @ m_np)) ** 2 + float(r @ S @ r))
+        / (1.0 - v * float(r @ H @ r))
+    )
+    sigma_eq5 = S + gamma * H
+    assert np.max(np.abs(cov_np - sigma_eq5)) < 1e-10
+
+    # Exogenous marginal stds are unchanged relative to p = 0.
+    base_std = np.asarray(ergodic_state_std(load_model("disaster")), dtype=np.float64)
+    for exo in ("eps", "mu_ups", "g", "mu_z", "m_p"):
+        idx = model.state_names.index(exo)
+        assert np.isclose(float(std[idx]), base_std[idx], rtol=1e-10)
+
+    # Composite anchor cloud uses corrected covariance and stays centred at s*.
+    comp = prepare_composite_data(model, P, Q, n_anchor_points=12, verbose=False)
+    chol = np.asarray(comp.ergodic_cov_chol, dtype=np.float64)
+    assert np.allclose(
+        chol @ chol.T,
+        cov_np + 1e-8 * np.eye(model.n_states),
+        rtol=1e-10,
+        atol=1e-11,
+    )
+    assert np.allclose(
+        np.asarray(comp.anchor_points),
+        np.asarray(ss_state + comp.anchor_deviations),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+    # Deterministic-anchor ablation recomputes at deterministic SS rather than risky SS.
+    det_cfg = TrainConfig(
+        model="disaster",
+        constants={"p_disaster": 0.02, "theta_disaster": 0.05},
+        use_risky_steady_state=False,
+        verbose=False,
+    )
+    det_model = calibrate_model(load_model("disaster"), det_cfg)
+    det_mean, det_std = linearize_mod.ergodic_state_moments(det_model)
+    assert abs(float(det_mean[k_idx]) - float(mean[k_idx])) > 1e-3
+    assert np.all(np.isfinite(np.asarray(det_std)))
