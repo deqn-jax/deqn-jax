@@ -539,6 +539,7 @@ def _build_custom_loss_fn(config, model: ModelSpec, history_len: int):
             return_horizon=comp_cfg.return_horizon,
             return_n_probes=comp_cfg.return_n_probes,
             return_sigma=comp_cfg.return_sigma,
+            return_every=comp_cfg.return_every,
             res_sobolev_weight=comp_cfg.res_sobolev_weight,
             res_sobolev_n_states=comp_cfg.res_sobolev_n_states,
             res_sobolev_n_dirs=comp_cfg.res_sobolev_n_dirs,

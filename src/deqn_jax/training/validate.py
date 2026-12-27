@@ -374,6 +374,7 @@ def _check_resume_config(saved, requested):
         "composite_loss.return_horizon",
         "composite_loss.return_n_probes",
         "composite_loss.return_sigma",
+        "composite_loss.return_every",
     }
 
     def changed(a, b, prefix=""):

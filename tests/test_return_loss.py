@@ -94,6 +94,23 @@ def test_composite_wiring(brock_mirman):
     )
 
 
+def test_sparse_evaluation_is_all_or_nothing_at_the_stated_rate(brock_mirman):
+    model, data, _ = brock_mirman
+    states = jnp.tile(data.ss_state[None, :], (4, 1))
+    away = lambda s: jnp.broadcast_to(1.5 * data.ss_policy, (*s.shape[:-1], 1))
+    every = make_composite_loss(model, data, return_weight=1.0, return_horizon=20)
+    sparse = make_composite_loss(
+        model, data, return_weight=1.0, return_horizon=20, return_every=5
+    )
+    keys = jax.random.split(jax.random.PRNGKey(0), 400)
+    value = lambda fn: jax.jit(
+        jax.vmap(lambda k: fn(model, away, states, k, mc_samples=2)[1]["aux_return"])
+    )(keys)
+    dense, thin = value(every), value(sparse)
+    assert bool(jnp.all((thin == 0) | (thin == dense)))
+    assert 0.14 < float(jnp.mean(thin > 0)) < 0.26  # 3 standard errors around 1/5
+
+
 def test_resume_may_turn_the_condition_on_but_not_other_loss_terms():
     base = {"model": "disaster", "loss_type": "composite"}
     saved = TrainConfig.from_dict(base)
@@ -113,6 +130,7 @@ def test_resume_may_turn_the_condition_on_but_not_other_loss_terms():
         {"return_weight": -1.0},
         {"return_weight": 1.0, "return_horizon": 0},
         {"return_weight": 1.0, "return_n_probes": 0},
+        {"return_weight": 1.0, "return_every": 0},
         {"return_weight": 1.0, "return_sigma": [2.0, 1.0]},
         {"return_weight": 1.0, "return_sigma": [0.0, 1.0]},
     ],

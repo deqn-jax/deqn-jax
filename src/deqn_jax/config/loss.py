@@ -89,6 +89,10 @@ class CompositeLossConfig(_ConfigBase):
         default=(0.5, 3.0),
         description="Range of starting distances for the return condition, in RMS ergodic standard deviations.",
     )
+    return_every: int = Field(
+        default=1,
+        description="Evaluate the return condition on a random one in this many gradient steps (cost control; the logged `aux_return` averages in the skipped zeros).",
+    )
     res_sobolev_weight: float = Field(
         default=0.0,
         description="Residual-Sobolev loss: penalize directional derivatives of the per-state EXPECTED residual toward zero (the true policy zeroes E[r] on a neighborhood; impostors keep values small with finite gradients). Adds selection information the value loss cannot see. 0 = off, bit-identical. Quadrature expectations + single-stage models only.",
@@ -140,6 +144,7 @@ class CompositeLossConfig(_ConfigBase):
         "drift_n_probes",
         "return_horizon",
         "return_n_probes",
+        "return_every",
         mode="before",
     )
     @classmethod
@@ -207,6 +212,8 @@ class CompositeLossConfig(_ConfigBase):
                 raise ValueError(
                     f"return_n_probes must be > 0, got {self.return_n_probes}"
                 )
+            if self.return_every <= 0:
+                raise ValueError(f"return_every must be > 0, got {self.return_every}")
             if not 0 < self.return_sigma[0] <= self.return_sigma[1] < float("inf"):
                 raise ValueError(
                     f"return_sigma must satisfy 0 < low <= high < inf, got {self.return_sigma}"

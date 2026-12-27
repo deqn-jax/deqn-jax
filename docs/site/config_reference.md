@@ -151,6 +151,7 @@ Composite-loss weights (only active when ``loss_type: composite``); nested under
 | `return_horizon` | `int` | `200` | Steps a path has to return (gradient flows through all of them). |
 | `return_n_probes` | `int` | `32` | Starting states of the return condition, redrawn every gradient step. |
 | `return_sigma` | `tuple[float, float]` | `(0.5, 3.0)` | Range of starting distances for the return condition, in RMS ergodic standard deviations. |
+| `return_every` | `int` | `1` | Evaluate the return condition on a random one in this many gradient steps (cost control; the logged `aux_return` averages in the skipped zeros). |
 | `res_sobolev_weight` | `float` | `0.0` | Residual-Sobolev loss: penalize directional derivatives of the per-state EXPECTED residual toward zero (the true policy zeroes E[r] on a neighborhood; impostors keep values small with finite gradients). Adds selection information the value loss cannot see. 0 = off, bit-identical. Quadrature expectations + single-stage models only. |
 | `res_sobolev_n_states` | `int` | `16` | Batch subsample size for the residual-Sobolev term (cost control). |
 | `res_sobolev_n_dirs` | `int` | `2` | Number of fixed ergodic-shaped unit directions for the JVPs (drawn once at build time). |

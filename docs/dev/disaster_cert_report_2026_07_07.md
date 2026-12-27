@@ -921,6 +921,30 @@ landings scored. Final checkpoints, `fp64`; two runs per arm that differ in the 
 - **Not shown:** what the extra states do in a run trained with them from the start. They were added
   after the branch had formed. The sampling mode used here is not part of the package.
 
+### Requiring return repairs seed 5 (2026-12-27)
+
+Same resume of bounded seed `5` from episode 1600 to 3000, now with `composite_loss.return_weight`:
+from 32 fresh starts at 0.5–3 standard deviations, a path without shocks must be within
+`max(0.5, d/2)` after 200 quarters. The term is exactly zero for paths that return. Final checkpoints,
+`fp64`, same rule as above; the runs without the term are those of the previous section.
+
+| weight | random key | of 32 paths, ever beyond 4 std in 10,000 quarters | own-path error, first order's = 1 | error on first-order paths, first order's = 1 | return without shocks from one ordinary deviation |
+|---|---|---|---|---|---|
+| none | first, second | 32, 32 | over 400 | 0.18, 0.18 | 44%, 44% |
+| 0.01 | first | 0 | 0.18 | 0.14 | 100% |
+| 0.01 | second | 0 | 0.17 | 0.16 | 100% |
+| 1 | first | 0 | 0.16 | 0.20 | 100% |
+| 1 | second | 0 | 0.17 | 0.16 | 100% |
+
+- **All four runs pass.** No path goes beyond 2.9 standard deviations at any time, and the error is that
+  of sound seeds. The weight makes no visible difference.
+- **It acts fast.** In a ten-episode trial the term fell from about 11 to near zero and the restarts from 35
+  to at most 1 per episode.
+- **The term separates known networks before any training:** about 11 for seed `5`, 0 to 0.012 for bounded
+  seeds `4`, `6`, `7`, and 0 for the first-order rule.
+- **Not shown:** that training with the term from the first episode prevents bad runs. This is one bad
+  policy repaired four times, not four seeds.
+
 ### The coverage verdict is withdrawn (2026-12-25)
 
 A check against the paper itself (arXiv:2606.23463) shows that the disaster coverage arms

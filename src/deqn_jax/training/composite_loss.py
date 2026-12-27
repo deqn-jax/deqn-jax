@@ -315,6 +315,7 @@ def make_composite_loss(
     return_horizon: int = 200,
     return_n_probes: int = 32,
     return_sigma: Tuple[float, float] = (0.5, 3.0),
+    return_every: int = 1,
     res_sobolev_weight: float = 0.0,
     res_sobolev_n_states: int = 16,
     res_sobolev_n_dirs: int = 2,
@@ -351,7 +352,7 @@ def make_composite_loss(
     def _return_probes(key: Array) -> Array:
         """Fresh ergodic-shaped deviations at uniform distances in ``return_sigma``."""
         assert return_metric is not None
-        k_dir, k_dist = jax.random.split(jax.random.fold_in(key, _RETURN_KEY_TAG))
+        k_dir, k_dist = jax.random.split(key)
         n = data.ss_state.shape[0]
         dev = jax.random.normal(k_dir, (return_n_probes, n)) @ data.ergodic_cov_chol.T
         dist = jnp.sqrt(return_metric.mean_square(data.ss_state + dev))[:, None]
@@ -442,14 +443,28 @@ def make_composite_loss(
             eq_losses["aux_drift"] = drift
 
         if return_metric is not None:
-            returns = _return_loss(
-                model_,
-                policy_fn,
-                return_metric,
-                _return_probes(key),
-                return_horizon,
-                history_len=history_len,
-            )
+            return_key = jax.random.fold_in(key, _RETURN_KEY_TAG)
+
+            def _returns():
+                return _return_loss(
+                    model_,
+                    policy_fn,
+                    return_metric,
+                    _return_probes(return_key),
+                    return_horizon,
+                    history_len=history_len,
+                )
+
+            if return_every == 1:
+                returns = _returns()
+            else:
+                # Drawn from the step's key: the loss has no step counter.
+                due = jax.random.bernoulli(
+                    jax.random.fold_in(return_key, 1), 1.0 / return_every
+                )
+                returns = jax.lax.cond(
+                    due, _returns, lambda: jnp.zeros((), data.ss_state.dtype)
+                )
             eq_losses["aux_return"] = returns
 
         if _rsob_dirs is not None:
