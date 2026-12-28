@@ -1,4 +1,4 @@
-"""Blanchard-Kahn/QZ policy linearization and Gaussian Lyapunov covariance."""
+"""Blanchard-Kahn/QZ policy linearization and linearized ergodic moments."""
 
 import warnings
 from typing import Tuple
@@ -176,66 +176,148 @@ def compute_ergodic_covariance(
     return jnp.array(Sigma)
 
 
-def ergodic_state_std(model: ModelSpec) -> Array:
-    """Return sqrt(diag(linearized covariance)) for input scaling and SS resets.
+def _moment_error(model: ModelSpec, detail: str) -> ValueError:
+    return ValueError(f"ergodic moments failed for model '{model.name}': {detail}")
 
-    Reject missing SS, active disaster risk (jump variance is omitted), unstable
-    or nonfinite Q, and nonfinite or materially negative covariance diagonals.
-    Roundoff-sized negative variances are clipped to zero.
-    """
+
+def _ergodic_moments(
+    model: ModelSpec,
+    P: Array | None = None,
+    Q: Array | None = None,
+    *,
+    verbose: bool = False,
+) -> Tuple[Array, Array]:
     if model.steady_state_fn is None:
-        raise ValueError(
-            f"ergodic_state_std requires model '{model.name}' to define steady_state_fn"
-        )
+        raise _moment_error(model, "requires steady_state_fn.")
 
+    raw_p = (model.constants or {}).get("p_disaster", 0.0)
+    p = float(raw_p)
+    if not np.isfinite(p) or not (0.0 <= p <= 1.0):
+        raise _moment_error(
+            model, f"invalid p_disaster={raw_p!r} (expected finite value in [0, 1])."
+        )
     branches = disaster_branches(model)
-    if len(branches) > 1:
-        p_disaster = branches[1][0]
-        raise ValueError(
-            f"ergodic_state_std is invalid for model '{model.name}' with "
-            f"p_disaster={p_disaster} > 0: the linearized Lyapunov covariance "
-            "omits the discrete disaster jump, so the resulting standard "
-            "deviations would be far too small."
-        )
 
-    _, Q = linearize_model(model, verbose=False)
+    if Q is None:
+        P, Q = linearize_model(model, verbose=False)
+
     Q_np = np.asarray(Q, dtype=np.float64)
     if not np.all(np.isfinite(Q_np)):
-        raise ValueError(
-            f"ergodic_state_std failed for model '{model.name}': "
-            "linearized transition matrix Q has non-finite entries."
-        )
-    spectral_radius = float(np.max(np.abs(np.linalg.eigvals(Q_np))))
-    if not np.isfinite(spectral_radius) or spectral_radius >= 1.0:
-        raise ValueError(
-            f"ergodic_state_std failed for model '{model.name}': "
-            f"linearized transition matrix Q has spectral radius "
-            f"{spectral_radius:.6g} >= 1 (system is not stationary)."
+        raise _moment_error(model, "linearized transition Q has non-finite entries.")
+    q_radius = float(np.max(np.abs(np.linalg.eigvals(Q_np))))
+    if not np.isfinite(q_radius) or q_radius >= 1.0:
+        raise _moment_error(
+            model, f"transition Q has spectral radius {q_radius:.6g} >= 1."
         )
 
-    sigma = compute_ergodic_covariance(Q, model, verbose=False)
-    diag = jnp.diag(sigma)
-    diag_np = np.asarray(diag)
-    if not np.all(np.isfinite(diag_np)):
-        raise ValueError(
-            f"ergodic_state_std failed for model '{model.name}': "
-            f"ergodic covariance diagonal has non-finite entries ({diag_np})."
-        )
+    ss_state, ss_policy = model.steady_state_fn(model.constants)
+    if len(branches) == 1:
+        mean, sigma = ss_state, compute_ergodic_covariance(Q, model, verbose=verbose)
+    else:
+        n = model.n_states
+        P_arr = jnp.asarray(P)
+        x0 = jnp.zeros(n, dtype=ss_state.dtype)
+        eps0 = jnp.zeros(model.n_shocks, dtype=ss_state.dtype)
 
-    max_abs = float(np.max(np.abs(diag_np))) if diag_np.size else 0.0
+        components = []
+        for prob, kwargs in branches:
+
+            def branch_fn(x, eps, _kw=kwargs):
+                return (
+                    model.step_fn(
+                        (ss_state + x)[None, :],
+                        (ss_policy + P_arr @ x)[None, :],
+                        eps[None, :],
+                        model.constants,
+                        **_kw,
+                    )[0]
+                    - ss_state
+                )
+
+            a_d = np.asarray(branch_fn(x0, eps0), dtype=np.float64)
+            A_d, B_d = jax.jacobian(branch_fn, argnums=(0, 1))(x0, eps0)
+            components.append(
+                (
+                    prob,
+                    a_d,
+                    np.asarray(A_d, dtype=np.float64),
+                    np.asarray(B_d, dtype=np.float64),
+                )
+            )
+
+        A_bar = sum(q * A for q, _, A, _ in components)
+        a_bar = sum(q * a for q, a, _, _ in components)
+        m = np.linalg.solve(np.eye(n) - A_bar, a_bar)
+
+        K = sum(q * np.kron(A, A) for q, _, A, _ in components)
+        W = sum(
+            q * (B @ B.T + np.outer(a + A @ m - m, a + A @ m - m))
+            for q, a, A, B in components
+        )
+        k_radius = (
+            float(np.max(np.abs(np.linalg.eigvals(K))))
+            if np.all(np.isfinite(K))
+            else np.nan
+        )
+        if not np.isfinite(k_radius) or k_radius >= 1.0:
+            raise _moment_error(
+                model,
+                f"second-moment operator K has spectral radius {k_radius:.6g} >= 1 "
+                "(not mean-square stationary).",
+            )
+
+        sigma_np = np.linalg.solve(np.eye(n * n) - K, W.reshape(-1)).reshape(n, n)
+        sigma_np = 0.5 * (sigma_np + sigma_np.T)
+        if verbose:
+            print(
+                f"  Ergodic covariance (branch-adjusted): diag = {np.diag(sigma_np)[:5]}..."
+            )
+        mean = jnp.asarray(
+            np.asarray(ss_state, dtype=np.float64) + m, dtype=ss_state.dtype
+        )
+        sigma = jnp.asarray(sigma_np, dtype=ss_state.dtype)
+
+    sigma_np = np.asarray(sigma)
+    if not np.all(np.isfinite(sigma_np)):
+        raise _moment_error(model, "ergodic covariance has non-finite entries.")
+    diag_np = np.diag(sigma_np)
     eps = float(np.finfo(diag_np.dtype).eps)
-    neg_tol = max(1e-12, 10.0 * eps) * max(1.0, max_abs)
+    neg_tol = max(1e-12, 10.0 * eps) * max(1.0, float(np.max(np.abs(diag_np))))
     neg_idx = np.flatnonzero(diag_np < -neg_tol)
-    if neg_idx.size > 0:
+    if len(neg_idx) > 0:
         names = model.state_names or tuple(f"state_{i}" for i in range(model.n_states))
         bad = ", ".join(f"{names[i]}={diag_np[i]:.3e}" for i in neg_idx)
-        raise ValueError(
-            f"ergodic_state_std failed for model '{model.name}': "
-            f"ergodic covariance diagonal is negative beyond rounding "
-            f"for state(s) {bad}."
+        raise _moment_error(
+            model, f"ergodic covariance diagonal is negative beyond rounding ({bad})."
         )
+    return mean, sigma
 
-    return jnp.sqrt(jnp.maximum(diag, 0.0))
+
+def linearized_ergodic_moments(
+    model: ModelSpec,
+    P: Array,
+    Q: Array,
+    verbose: bool = False,
+) -> Tuple[Array, Array]:
+    """Return stationary (mean, covariance) from branch-specific linearizations.
+
+    Single-branch models keep the Gaussian Lyapunov covariance bit-for-bit and
+    steady state as centre; active disasters solve the generalized Lyapunov
+    system and reject rho(K) >= 1.
+    """
+    return _ergodic_moments(model, P, Q, verbose=verbose)
+
+
+def ergodic_state_moments(model: ModelSpec) -> Tuple[Array, Array]:
+    """Return stationary (mean, std) from branch-specific linearized dynamics."""
+    mean, sigma = _ergodic_moments(model)
+    return mean, jnp.sqrt(jnp.maximum(jnp.diag(sigma), 0.0))
+
+
+def ergodic_state_std(model: ModelSpec) -> Array:
+    """Return sqrt(diag(linearized covariance)) for input scaling and SS resets."""
+    _, std = ergodic_state_moments(model)
+    return std
 
 
 def linear_policy_fn(
