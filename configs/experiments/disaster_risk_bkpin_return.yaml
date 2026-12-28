@@ -1,0 +1,60 @@
+# disaster_unblocked_bkpin_return with disaster risk at the model author's calibration:
+# a 1% chance per quarter of losing 1 - exp(-0.15), about 14%, of capital.
+# Tests whether the bound and the return condition hold once agents price disasters.
+model: disaster
+episodes: 3000
+batch_size: 64
+episode_length: 20
+mc_samples: 2
+seed: 42
+fp64: true
+constants:
+  p_disaster: 0.01
+  theta_disaster: 0.15
+log_every: 100
+warm_start: true
+curriculum_episodes: 200
+curriculum_start: 0.1
+ss_reset_frac: 0.15
+ss_reset_mode: ergodic_std
+rollout_max_sigma: 4.0
+
+network:
+  type: disaster_policy_net
+  hidden_sizes: [128, 128]
+  activation: tanh
+  init: xavier_normal
+  init_scale: 0.0
+  bk_pin: true
+  input_scale_mode: ergodic_std
+  options:
+    kf_names: []
+
+optimizer:
+  name: adam
+  learning_rate: 3e-4
+  lr_schedule: cosine
+  lr_warmup: 100
+  lr_min_factor: 0.05
+  grad_clip: 0.5
+
+shock_mask: [1, 1, 1, 1, 1]
+expectation_type: quadrature
+n_quadrature_points: 3
+
+loss_type: composite
+composite_loss:
+  anchor_weight: 0.0
+  jac_weight: 0.0
+  barrier_weight: 0.01
+  newton_weight: 0.01
+  n_anchor_points: 128
+  anchor_sigma: 1.0
+  aux_decay_floor: 1.0
+  return_weight: 0.01
+  return_every: 10
+
+checkpoint_dir: checkpoints/disaster_risk_bkpin_return
+checkpoint_every: 250
+max_checkpoints: 15
+tensorboard_dir: runs/disaster_risk_bkpin_return
