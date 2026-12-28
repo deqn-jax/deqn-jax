@@ -159,6 +159,13 @@ in any minor version bump.
 
 ### Fixed
 
+- With `p_disaster > 0` the disaster model is anchored at a risky steady state
+  solved together with the slope of the linear policy, with Gaussian and
+  disaster risk priced. The previous point held next period's policy flat and
+  left equation residuals of 3e-3 at `p_disaster: 0.02`, which `bk_pin` fixed
+  into the network. Checkpoints trained at `p_disaster > 0` with the old anchor
+  are refused; those without a `.eqx.json` record load with a warning and must
+  not be used. `risky_steady_state` is replaced by `risky_anchor`.
 - `ergodic_state_std`, `rollout_max_sigma`, and composite-loss anchor clouds
   now support active disaster risk (`p_disaster > 0`) via branch-specific
   linearized moments, centring active-disaster rollout bounds on the mean.

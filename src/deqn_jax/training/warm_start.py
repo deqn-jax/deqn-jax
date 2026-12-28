@@ -189,7 +189,7 @@ def warm_start_network(
         from deqn_jax.training.linearize import linear_policy_fn, linearize_model
 
         if verbose:
-            print("  Computing linearized policy rule (Blanchard-Kahn)...")
+            print("  Computing linearized policy rule...")
         P, Q = linearize_model(model, verbose=verbose)
         lin_fn = linear_policy_fn(P, ss_state, ss_policy)
 

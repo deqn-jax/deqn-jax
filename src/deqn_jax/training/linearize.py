@@ -37,6 +37,7 @@ def linearize_model(
     p_hat = P*s_hat and s_hat_next = Q*s_hat. Average the zero-Gaussian-shock
     transition across disaster branches when active. A Blanchard-Kahn root-count
     mismatch warns and continues; returned matrices do not establish determinacy.
+    A model with anchor_slope_fn supplies P itself.
     """
     constants = model.constants
     assert model.steady_state_fn is not None, (
@@ -61,6 +62,12 @@ def linearize_model(
     def G_vec(s, p):
         shock = neutral_shock(model, s[None, :])
         return _expected_step(model, s[None, :], p[None, :], shock, branches)[0]
+
+    if model.anchor_slope_fn is not None:
+        P = model.anchor_slope_fn(constants)
+        return P, jax.jacobian(lambda s: G_vec(s, ss_policy + P @ (s - ss_state)))(
+            ss_state
+        )
 
     F_s = jax.jacobian(F_vec, argnums=0)(ss_state, ss_policy, ss_state, ss_policy)
     F_p = jax.jacobian(F_vec, argnums=1)(ss_state, ss_policy, ss_state, ss_policy)

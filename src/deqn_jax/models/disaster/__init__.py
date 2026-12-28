@@ -36,7 +36,7 @@ from deqn_jax.types import ModelSpec
 
 
 def _setup(model: ModelSpec, config) -> ModelSpec:
-    """Calibration hook: re-derive Taylor targets ``(R_ss, y_ss)`` when constants change without explicit targets, and swap ``steady_state_fn`` to ``risky_steady_state`` when ``p_disaster > 0`` and ``use_risky_steady_state`` is True."""
+    """Calibration hook: re-derive Taylor targets ``(R_ss, y_ss)`` when constants change without explicit targets, and anchor the model at ``risky_anchor`` when ``p_disaster > 0`` and ``use_risky_steady_state`` is True."""
     overrides = getattr(config, "constants", None) or {}
     set_targets = [name for name in TARGET_NAMES if name in overrides]
     if len(set_targets) == 1:
@@ -56,17 +56,25 @@ def _setup(model: ModelSpec, config) -> ModelSpec:
                 f"R_ss={targets['R_ss']:.7f}, y_ss={targets['y_ss']:.6f}"
             )
 
+    # A model calibrated before may still carry another run's risky anchor.
+    if model.anchor_slope_fn is not None:
+        model = model._replace(steady_state_fn=steady_state, anchor_slope_fn=None)
+
     p = float(model.constants.get("p_disaster", 0.0))
     if p <= 0.0:
         return model
 
     use_risky = getattr(config, "use_risky_steady_state", True)
     if use_risky:
-        from deqn_jax.models.disaster.steady_state import risky_steady_state
+        from deqn_jax.models.disaster.risky_anchor import risky_anchor
 
+        mask = tuple(getattr(config, "shock_mask", None) or ())
         if getattr(config, "verbose", False):
             print(f"  Anchor: risky steady state (p_disaster={p:.4f})")
-        return model._replace(steady_state_fn=risky_steady_state)
+        return model._replace(
+            steady_state_fn=lambda c: risky_anchor(c, mask)[:2],
+            anchor_slope_fn=lambda c: risky_anchor(c, mask)[2],
+        )
     if getattr(config, "verbose", False):
         print(
             f"  Anchor: DETERMINISTIC SS forced "

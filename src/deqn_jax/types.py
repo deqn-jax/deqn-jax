@@ -99,6 +99,10 @@ class ModelSpec(NamedTuple):
     # losses where linearization is invalid, not the SS-only Jacobian term.
     anchor_gate_fn: Optional[Callable[..., Array]] = None
 
+    # anchor_slope_fn(constants) -> P [n_policies, n_states], solved together with
+    # steady_state_fn's point; linearize_model uses it instead of Blanchard-Kahn.
+    anchor_slope_fn: Optional[Callable[..., Array]] = None
+
 
 class ReweightState(NamedTuple):
     """Adaptive equation-weight history; initialized by the first adaptive update."""

@@ -286,7 +286,8 @@ class TrainConfig(_ConfigBase):
         description=(
             "Read by the disaster model's `setup_fn`. "
             "If True and `p_disaster > 0`, anchor composite loss and "
-            "linearization at the risky SS (E_d[F]=0) instead of deterministic SS. "
+            "linear policy at the risky steady state, where agents price shocks and "
+            "disasters but none is realized, instead of deterministic SS. "
             "Set False to force deterministic SS anchor under disaster risk "
             "(for ablation)."
         ),

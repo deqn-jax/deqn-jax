@@ -71,7 +71,7 @@ import json
 import jax
 {switch_before}
 # The registry is lazy: explicitly import the model before the late switch.
-from deqn_jax.models.disaster.steady_state import risky_steady_state as risky
+from deqn_jax.models.disaster.risky_anchor import risky_anchor
 from deqn_jax.models import load_model
 {switch_after}
 model = load_model("disaster")
@@ -79,7 +79,7 @@ risky_constants = {{**model.constants, "p_disaster": 0.02}}
 out = {{}}
 for name, (s, p) in (
     ("deterministic", model.steady_state_fn(model.constants)),
-    ("risky", risky(risky_constants)),
+    ("risky", risky_anchor(risky_constants)[:2]),
 ):
     out[name] = {{"dtypes": [str(s.dtype), str(p.dtype)],
                   "values": [s.tolist(), p.tolist()]}}
