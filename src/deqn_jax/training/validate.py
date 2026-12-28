@@ -369,13 +369,19 @@ def _check_resume_config(saved, requested):
         "log_every",
         "verbose",
         "rollout_max_sigma",  # Applied to loaded seeds, not the saved policy/state.
+        # A loss term from here on, not the saved policy/state.
+        "composite_loss.return_weight",
+        "composite_loss.return_horizon",
+        "composite_loss.return_n_probes",
+        "composite_loss.return_sigma",
+        "composite_loss.return_every",
     }
 
     def changed(a, b, prefix=""):
         result = []
         for name in a.keys() | b.keys():
             field = f"{prefix}.{name}" if prefix else name
-            if not prefix and name in allowed:
+            if field in allowed:
                 continue
             if isinstance(a.get(name), dict) and isinstance(b.get(name), dict):
                 result.extend(changed(a[name], b[name], field))

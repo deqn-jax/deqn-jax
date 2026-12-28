@@ -26,13 +26,16 @@ class RolloutBound(NamedTuple):
     center: Array
     std: Array
 
-    def outside(self, states: Array) -> Array:
+    def mean_square(self, states: Array) -> Array:
+        """Squared RMS distance from the center, in standard deviations."""
         active = self.std > 0
         scaled = (states - self.center) / jnp.where(active, self.std, 1)
-        rms = jnp.sqrt(
-            jnp.sum(jnp.where(active, scaled**2, 0), axis=-1)
-            / jnp.maximum(jnp.sum(active), 1)
+        return jnp.sum(jnp.where(active, scaled**2, 0), axis=-1) / jnp.maximum(
+            jnp.sum(active), 1
         )
+
+    def outside(self, states: Array) -> Array:
+        rms = jnp.sqrt(self.mean_square(states))
         return (rms > self.max_sigma) | ~jnp.all(jnp.isfinite(states), axis=-1)
 
     def replace(self, states: Array, key: Array) -> Tuple[Array, Array]:

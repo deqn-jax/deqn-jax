@@ -3,6 +3,13 @@
 *For the disaster-paper collaboration. Not shipped with the package;
 gitignored `docs/dev/*` is appropriate if needed.*
 
+> **Superseded numbers.** Every number below (training losses, ergodic moments,
+> share of quarters at the floor, residual tail) was computed in April 2026,
+> before the wage equations were corrected. The `p_disaster = 0.1` evaluation
+> also used a best-by-loss checkpoint and may have been read at the `p = 0`
+> calibration. Do not cite them; they have not been re-run. The description of
+> the rate floor itself still matches the code.
+
 ## TL;DR
 
 1. The CMR Taylor rule was **unconstrained** below zero before v0.2.0. Disaster training couldn't converge because trajectories drifted into deeply negative nominal rates (R_lag ≤ 0.95 in the failed runs) — a regime the rest of the calibration isn't designed for.

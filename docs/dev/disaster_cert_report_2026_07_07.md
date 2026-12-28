@@ -921,6 +921,61 @@ landings scored. Final checkpoints, `fp64`; two runs per arm that differ in the 
 - **Not shown:** what the extra states do in a run trained with them from the start. They were added
   after the branch had formed. The sampling mode used here is not part of the package.
 
+### Requiring return repairs seed 5 (2026-12-27)
+
+Same resume of bounded seed `5` from episode 1600 to 3000, now with `composite_loss.return_weight`:
+from 32 fresh starts at 0.5–3 standard deviations, a path without shocks must be within
+`max(0.5, d/2)` after 200 quarters. The term is exactly zero for paths that return. Final checkpoints,
+`fp64`, same rule as above; the runs without the term are those of the previous section.
+
+| weight | random key | of 32 paths, ever beyond 4 std in 10,000 quarters | own-path error, first order's = 1 | error on first-order paths, first order's = 1 | return without shocks from one ordinary deviation |
+|---|---|---|---|---|---|
+| none | first, second | 32, 32 | over 400 | 0.18, 0.18 | 44%, 44% |
+| 0.01 | first | 0 | 0.18 | 0.14 | 100% |
+| 0.01 | second | 0 | 0.17 | 0.16 | 100% |
+| 1 | first | 0 | 0.16 | 0.20 | 100% |
+| 1 | second | 0 | 0.17 | 0.16 | 100% |
+
+- **All four runs pass.** No path goes beyond 2.9 standard deviations at any time, and the error is that
+  of sound seeds. The weight makes no visible difference.
+- **It acts fast.** In a ten-episode trial the term fell from about 11 to near zero and the restarts from 35
+  to at most 1 per episode.
+- **The term separates known networks before any training:** about 11 for seed `5`, 0 to 0.012 for bounded
+  seeds `4`, `6`, `7`, and 0 for the first-order rule.
+- **Limit:** this is one bad policy repaired four times, not four seeds. The next section trains with the
+  term from the first episode.
+
+### Trained with the return condition from the start: 8 of 8 seeds hold (2026-12-27)
+
+`configs/experiments/disaster_unblocked_bkpin_return.yaml`: the bounded arm plus `return_weight: 0.01`,
+evaluated on a random one in ten gradient steps (`return_every: 10`). Seeds `0–7`, 3000 episodes, final
+checkpoints, `fp64`, same rule.
+
+| seed | without either | bound alone | bound and return condition | own-path error, first order's = 1 | stress grid, max per-equation `(E[r])²` | paths restarted in training |
+|---|---|---|---|---|---|---|
+| 0 | holds | holds | holds | 0.17 | 7.6e-5 | 29 |
+| 1 | **fails** (2 of 2 runs) | holds | holds | 0.17 | 5.8e-5 | 56 |
+| 2 | holds | holds | holds | 0.16 | 1.2e-4 | 0 |
+| 3 | not run | holds | holds | 0.18 | 4.6e-5 | 84 |
+| 4 | **fails** | holds | holds | 0.17 | 1.7e-4 | 28 |
+| 5 | **fails** | **fails** | holds | 0.16 | 9.4e-5 | 23 |
+| 6 | holds | holds | holds | 0.21 | 2.1e-4 | 21 |
+| 7 | **fails** | holds | holds | 0.17 | 5.9e-5 | 6,678 |
+
+First order on the stress grid: 1.2e-2. All eight return from every tested distance (0.5 to 3 standard
+deviations) without shocks.
+
+- **Verdict:** no run fails. Against 4 of 7 seeds failing with neither safeguard, one-sided Fisher p = 0.026.
+  Against the bound alone, 1 of 8, eight seeds cannot show a difference; the evidence there is seed `5`,
+  which fails with the bound alone, holds here, and was repaired four times above.
+- **Seed `7` passes with a blemish.** One of its 32 paths went out to 17.5 standard deviations for about
+  30 quarters in 10,000 and came back, and its training paths kept running away between episodes 1369 and
+  2112. The condition is tested without shocks and from at most 3 standard deviations, so it is not a guarantee.
+- **Not earned:** `ρ(s*) = 0.9870`, `max|dSS| = 0` and `‖ŝ − s*‖ = 0.055%` hold for the first-order rule too.
+  At the rest point itself `max|E[r]|` is 1.0e-3 to 1.8e-3, no better than first order's 1.2e-3.
+- **Cost:** about 95 minutes per run with two runs sharing the GPU.
+- **Not shown:** anything at `p_disaster > 0`.
+
 ### The coverage verdict is withdrawn (2026-12-25)
 
 A check against the paper itself (arXiv:2606.23463) shows that the disaster coverage arms
