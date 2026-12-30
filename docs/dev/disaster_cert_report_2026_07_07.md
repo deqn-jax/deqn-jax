@@ -979,7 +979,13 @@ deviations) without shocks.
 - **Cost:** about 95 minutes per run with two runs sharing the GPU.
 - **Not shown:** anything at `p_disaster > 0`.
 
-### With disasters on: 8 of 8 seeds hold (2026-12-29)
+### With disasters on: accurate in ordinary times, but rare deep excursions (2026-12-30)
+
+**Correction.** This section first read "8 of 8 seeds hold". That verdict came from one shock key and an error
+measured on 640 states, which misses excursions that are rare but have large errors. An independent audit on
+fresh shocks (2,000 quarters, 16 paths) found seeds `4` and `7` worse than first order. The check was then
+repeated with `scripts/cert/long_paths.py`: five shock keys, 160 paths of 10,000 quarters per seed, states
+beyond 4 standard deviations scored separately and weighted by their share of time.
 
 `configs/experiments/disaster_risk_bkpin_return.yaml`: the arm above at the author's calibration,
 `p_disaster = 0.01` per quarter and `theta_disaster = 0.15` (a disaster destroys about 14% of capital),
@@ -1001,13 +1007,35 @@ below that of first order at the same calibration. First order itself never goes
 
 First order: own-path error 9.9e-3, stress grid 1.4e-2.
 
-- **Verdict:** no run fails; no path ends far out. Without shocks or disasters every seed returns from 0.5 to
+Those are the original single-key numbers. On five fresh keys, own-path error with first order's = 1:
+
+| seed | error, all keys | keys on which it loses to first order | error within 4 std | paths beyond 6 std, of 160 | largest distance |
+|---|---|---|---|---|---|
+| 0 | 0.15 | 0 | 0.14 | 0 | 5.9 |
+| 1 | 0.25 | 0 | 0.13 | 5 | 21.4 |
+| 2 | 0.10 | 0 | 0.10 | 0 | 3.0 |
+| 3 | 0.11 | 0 | 0.11 | 0 | 4.7 |
+| 4 | **2.19** | 4 of 5 | 0.15 | 28 | 21.9 |
+| 5 | 0.12 | 0 | 0.12 | 0 | 4.3 |
+| 6 | 0.63 | 1 of 5 | 0.14 | 4 | 21.2 |
+| 7 | 0.99 | 2 of 5 | 0.12 | 3 | 21.3 |
+
+- **Verdict:** the arm is not certified at this calibration. Five of eight seeds beat first order on every
+  key; seed `4` is worse than first order, and seeds `6` and `7` are on some keys.
+- **What holds:** no path of 1,280 ends far out, and within 4 standard deviations all eight are 6 to 10 times
+  more accurate than first order.
+- **Where it breaks:** seeds `1`, `4`, `6` and `7` each made excursions to about 21 standard deviations. They
+  are short (at most 0.18% of the time) and end by themselves, but the equations fail badly on them. First
+  order never goes beyond 3.3. The return condition does not test this: its paths start at most 3 standard
+  deviations out and run without shocks or disasters.
+- **The same check at `p_disaster = 0`** leaves the result above standing: every seed beats first order on
+  every key (0.14 to 0.43), and only seed `7` makes excursions (3 of 160 paths, up to 24.7).
+- Without shocks or disasters every seed returns from 0.5 to
   3 standard deviations (seed `7`: 99.8% from 3).
-- **Seed `4` passes with a blemish.** Eight of its 32 paths went beyond 4 standard deviations at some time,
-  one as far as 21.5 with investment on its lower bound, for 0.17% of all quarters; all came back.
 - **At the rest point the networks are worse than first order.** `max|E[r]|` there is 2.2e-3 to 2.6e-3, while
-  the pinned linear rule leaves round-off: the anchor is solved for a linear policy, and `bk_pin` keeps its
-  level and slope although the learned curvature changes tomorrow's policy. That reading is not tested.
+  the pinned linear rule leaves round-off. The cause is the pin: with tomorrow's policy replaced by the linear
+  rule the residual falls to round-off (seeds `0`, `4`, `7`). The anchor is solved for a linear policy, and
+  `bk_pin` keeps its level and slope although the learned curvature changes tomorrow's policy.
 - **Not earned:** `ρ(s*) = 0.9870` and `max|dSS| = 0` hold by construction.
 - **Not shown:** that the safeguards are needed here (no run without them), or that the solution is close to
   an independent one. Other calibrations were not run.
