@@ -12,6 +12,11 @@ in any minor version bump.
 
 ### Added
 
+- `check_solution` and `deqn-jax verify` also ask whether the economy returns to the
+  steady state after a shift of 0.5 to 2 standard deviations. A policy can now be
+  NOT SOLVED with small equation errors.
+- `check_solution(..., trained_on_draws=False)`: networks trained on simulated paths are
+  no longer failed for leaving the model's initial draws; `verify` reads this from the run.
 - Optional `rollout_max_sigma` bounds training rollout continuations and reports replacement counts without changing the residual or evaluation. Training ends with a warning if paths were still running away.
 - Optional `composite_loss.return_weight` penalizes zero-shock paths that do not come back towards the steady state within `return_horizon` steps; it is exactly zero for paths that return.
 - Checkpoints carry a per-snapshot `.eqx.json` record with their config,
