@@ -45,7 +45,7 @@ ALL_CASES: Tuple[str, ...] = (
     "olg_analytic_6",
     "disaster_unblocked_bkpin",
     "coverage",
-    "res_sobolev",
+    "composite_return",
     "p_disaster",
     "replay",
     "moment_matching",
@@ -195,7 +195,7 @@ def _build_case_config(case_name: str, tree_root: Path, moment_dir: Path | None 
             verbose=False,
         )
 
-    if case_name == "res_sobolev":
+    if case_name == "composite_return":
         return TrainConfig(
             model="brock_mirman",
             fp64=True,
@@ -207,9 +207,10 @@ def _build_case_config(case_name: str, tree_root: Path, moment_dir: Path | None 
             seed=5,
             loss_type="composite",
             composite_loss=CompositeLossConfig(
-                anchor_weight=0.0,
-                jac_weight=0.0,
-                res_sobolev_weight=0.1,
+                anchor_weight=0.1,
+                jac_weight=0.01,
+                return_weight=0.1,
+                return_horizon=10,
             ),
             network=NetworkConfig(hidden_sizes=(16,)),
             optimizer=OptimizerConfig(name="adam", learning_rate=1e-3),

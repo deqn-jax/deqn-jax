@@ -23,11 +23,10 @@ def test_every_shipped_config_loads_and_resolves(path):
 
 
 def test_config_coverage_did_not_shrink():
-    # 42 YAMLs before consolidation: 13 retained recipes and 29 experiment arms.
-    assert len(YAMLS) >= 42
+    # 13 recipes and 27 experiment arms; lower only when a config is removed on purpose.
     assert len({p.stem for p in YAMLS}) == len(YAMLS)
     assert len(list(CONFIGS.glob("*.yaml"))) == 13
-    assert len(list((CONFIGS / "experiments").glob("*.yaml"))) >= 29
+    assert len(list((CONFIGS / "experiments").glob("*.yaml"))) >= 27
 
 
 def test_lookup_prefers_recipe_and_accepts_yaml_suffix(tmp_path):

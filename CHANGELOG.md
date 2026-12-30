@@ -51,6 +51,10 @@ in any minor version bump.
 
 ### Removed
 
+- The closed-loop drift, residual-Sobolev and per-anchor Jacobian loss terms
+  (`composite_loss.drift_*`, `res_sobolev_*`, `jac_anchor_weight`) and the four
+  `disaster_gated_drift*` / `disaster_gated_rsob*` configs. Saved configs that
+  list these fields are still read. Commit `49ac92b` is the last to carry the terms.
 - Python 3.10 support: the package requires Python 3.11+ and JAX 0.9.0+.
 - The disaster network's three output reparametrizations (`reparam_*` options);
   no shipped config enabled them. A saved run that did is refused on load.
@@ -73,6 +77,8 @@ in any minor version bump.
 
 ### Changed
 
+- `make_composite_loss` takes a `CompositeLossConfig` instead of one argument per
+  setting. Composite terms with weight zero are no longer computed or logged.
 - Move experiment arms to `configs/experiments/` and remove duplicate example
   notebooks; the public notebooks live only in `docs/site/gallery/`.
 - `save_checkpoint` and `save_best_checkpoint` now require `config` as an

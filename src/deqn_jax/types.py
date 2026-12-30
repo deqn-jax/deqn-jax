@@ -95,8 +95,8 @@ class ModelSpec(NamedTuple):
     composite_aux_constants_fn: Optional[Callable[..., Dict[str, Any]]] = None
 
     # anchor_gate_fn(points [N,S], linear_policy [N,P], constants) -> weights [N].
-    # Computed once when anchor_gate is enabled; gates value/per-anchor Jacobian
-    # losses where linearization is invalid, not the SS-only Jacobian term.
+    # Computed once when anchor_gate is enabled; gates the value anchor where
+    # linearization is invalid, not the SS-only Jacobian term.
     anchor_gate_fn: Optional[Callable[..., Array]] = None
 
     # anchor_slope_fn(constants) -> P [n_policies, n_states], solved together with

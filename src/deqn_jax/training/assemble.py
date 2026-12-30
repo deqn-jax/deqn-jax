@@ -495,7 +495,7 @@ def _build_custom_loss_fn(config, model: ModelSpec, history_len: int):
             print("  Building composite loss (linearize + ergodic cov)...")
         P, Q = linearize_model(model, verbose=config.verbose)
 
-        cov_base_loss_fn = None
+        base_loss_fn = compute_loss
         if cov_enabled:
             from deqn_jax.training.coverage import make_coverage_loss
 
@@ -503,7 +503,7 @@ def _build_custom_loss_fn(config, model: ModelSpec, history_len: int):
                 print(
                     "  Coverage sampling (composite base): base + stress + local pools"
                 )
-            cov_base_loss_fn = make_coverage_loss(compute_loss, model, config.coverage)
+            base_loss_fn = make_coverage_loss(compute_loss, model, config.coverage)
 
         comp_cfg = config.composite_loss
         comp_data = prepare_composite_data(
@@ -519,43 +519,21 @@ def _build_custom_loss_fn(config, model: ModelSpec, history_len: int):
         custom_loss_fn = make_composite_loss(
             model,
             comp_data,
-            anchor_weight=comp_cfg.anchor_weight,
-            jac_weight=comp_cfg.jac_weight,
-            jac_anchor_weight=comp_cfg.jac_anchor_weight,
-            barrier_weight=comp_cfg.barrier_weight,
-            newton_weight=comp_cfg.newton_weight,
-            leverage_mult=comp_cfg.leverage_mult,
-            aux_decay_floor=comp_cfg.aux_decay_floor,
+            comp_cfg,
             history_len=history_len,
-            loss_choice=config.loss_choice,
-            huber_delta=config.huber_delta,
-            base_loss_fn=cov_base_loss_fn,
-            drift_weight=comp_cfg.drift_weight,
-            drift_horizon=comp_cfg.drift_horizon,
-            drift_eps=comp_cfg.drift_eps,
-            drift_n_probes=comp_cfg.drift_n_probes,
-            drift_target=comp_cfg.drift_target,
-            return_weight=comp_cfg.return_weight,
-            return_horizon=comp_cfg.return_horizon,
-            return_n_probes=comp_cfg.return_n_probes,
-            return_sigma=comp_cfg.return_sigma,
-            return_every=comp_cfg.return_every,
-            res_sobolev_weight=comp_cfg.res_sobolev_weight,
-            res_sobolev_n_states=comp_cfg.res_sobolev_n_states,
-            res_sobolev_n_dirs=comp_cfg.res_sobolev_n_dirs,
+            base_loss_fn=partial(
+                base_loss_fn,
+                loss_choice=config.loss_choice,
+                huber_delta=config.huber_delta,
+            ),
         )
         if config.verbose:
-            extras = []
-            if config.loss_choice != "mse":
-                extras.append(
-                    f"loss_choice={config.loss_choice} (δ={config.huber_delta})"
-                )
-            if comp_cfg.jac_anchor_weight > 0:
-                extras.append(f"sobolev-anchor w={comp_cfg.jac_anchor_weight}")
-            extras_str = " · ".join(extras)
-            print(
-                f"  Composite loss ready.{(' · ' + extras_str) if extras_str else ''}"
+            choice = (
+                f" · loss_choice={config.loss_choice} (δ={config.huber_delta})"
+                if config.loss_choice != "mse"
+                else ""
             )
+            print(f"  Composite loss ready.{choice}")
 
     barrier_weight = config.barrier_weight
     if (
