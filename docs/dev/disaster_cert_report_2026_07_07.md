@@ -976,6 +976,40 @@ deviations) without shocks.
 - **Cost:** about 95 minutes per run with two runs sharing the GPU.
 - **Not shown:** anything at `p_disaster > 0`.
 
+### With disasters on: 8 of 8 seeds hold (2026-12-29)
+
+`configs/experiments/disaster_risk_bkpin_return.yaml`: the arm above at the author's calibration,
+`p_disaster = 0.01` per quarter and `theta_disaster = 0.15` (a disaster destroys about 14% of capital),
+pinned at the risky anchor solved together with the policy slope. Seeds `0–7`, 3000 episodes, final
+checkpoints, `fp64`. The rule was fixed before the runs: 32 paths of 10,000 quarters with disasters realized;
+a run fails if a path ends beyond 4 standard deviations of the stationary mean or its own-path error is not
+below that of first order at the same calibration. First order itself never goes beyond 3.3.
+
+| seed | own-path error, first order's = 1 | stress grid, max per-equation `(E[r])²` | paths ever beyond 4 std | largest distance | paths restarted in training |
+|---|---|---|---|---|---|
+| 0 | 0.13 | 6.4e-5 | 4 | 4.9 | 19 |
+| 1 | 0.12 | 1.6e-4 | 2 | 4.9 | 105 |
+| 2 | 0.10 | 3.3e-4 | 0 | 2.8 | 6,418 |
+| 3 | 0.11 | 1.3e-4 | 1 | 4.3 | 587 |
+| 4 | 0.16 | 7.0e-5 | 8 | **21.5** | 405 |
+| 5 | 0.11 | 3.9e-5 | 0 | 3.4 | 422 |
+| 6 | 0.15 | 1.3e-4 | 3 | 4.7 | 225 |
+| 7 | 0.11 | 3.1e-4 | 1 | 5.1 | 3,489 |
+
+First order: own-path error 9.9e-3, stress grid 1.4e-2.
+
+- **Verdict:** no run fails; no path ends far out. Without shocks or disasters every seed returns from 0.5 to
+  3 standard deviations (seed `7`: 99.8% from 3).
+- **Seed `4` passes with a blemish.** Eight of its 32 paths went beyond 4 standard deviations at some time,
+  one as far as 21.5 with investment on its lower bound, for 0.17% of all quarters; all came back.
+- **At the rest point the networks are worse than first order.** `max|E[r]|` there is 2.2e-3 to 2.6e-3, while
+  the pinned linear rule leaves round-off: the anchor is solved for a linear policy, and `bk_pin` keeps its
+  level and slope although the learned curvature changes tomorrow's policy. That reading is not tested.
+- **Not earned:** `ρ(s*) = 0.9870` and `max|dSS| = 0` hold by construction.
+- **Not shown:** that the safeguards are needed here (no run without them), or that the solution is close to
+  an independent one. Other calibrations were not run.
+- **Cost:** about 2 h 20 min per run with two runs sharing the GPU.
+
 ### The coverage verdict is withdrawn (2026-12-25)
 
 A check against the paper itself (arXiv:2606.23463) shows that the disaster coverage arms

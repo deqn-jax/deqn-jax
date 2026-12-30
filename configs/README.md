@@ -11,6 +11,7 @@ Headers record the original hypotheses; their historical claims need the current
 - `disaster_gated_pcgrad*`: per-equation conflict surgery, wider capacity and BK level/tangent pinning.
 - `disaster_log`, `disaster_noanchor`, `disaster_sqrtw`: multiplicative log outputs, removing the linearization pull, and BK-residual-based equation weights.
 - `disaster_pdis`, `disaster_p001`, `disaster_p005`, `disaster_p05`: disaster-risk probability and anchor-displacement comparisons.
+- `disaster_risk_bkpin_return`: the author's disaster calibration with the rollout bound and the return condition.
 - `disaster_p*_zlb*`: risky steady state with a soft rate floor; ReLU and explicit regime-feature kink probes at p=0.1.
 - `irbc_plain`, `irbc_ewm*`: unanchored baseline, coverage alone and coverage composed with BK anchoring.
 
