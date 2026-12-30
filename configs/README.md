@@ -7,7 +7,6 @@ Headers record the original hypotheses; their historical claims need the current
 
 - `disaster_gated`: kink-aware anchor gating near the rate floor.
 - `disaster_elbcov`, `disaster_gated_elbcov*`: ELB-targeted coverage and composition with gating; the path-seeded arm varies stress seeding.
-- `disaster_gated_drift*`, `disaster_gated_rsob*`: closed-loop drift, expected-residual derivatives, their composition and stronger Sobolev weight/directions.
 - `disaster_gated_pcgrad*`: per-equation conflict surgery, wider capacity and BK level/tangent pinning.
 - `disaster_log`, `disaster_noanchor`, `disaster_sqrtw`: multiplicative log outputs, removing the linearization pull, and BK-residual-based equation weights.
 - `disaster_pdis`, `disaster_p001`, `disaster_p005`, `disaster_p05`: disaster-risk probability and anchor-displacement comparisons.

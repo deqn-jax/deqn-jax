@@ -5,7 +5,6 @@ from typing import Tuple
 
 from deqn_jax.optimizers._step_common import step_variant
 from deqn_jax.optimizers.registry import create_optimizer
-from deqn_jax.training.loss import QUADRATURE_EXPECTATION_TYPES
 from deqn_jax.training.shocks import has_discrete_chain
 from deqn_jax.types import ModelSpec
 
@@ -152,18 +151,6 @@ def _validate_train_config(config) -> None:
                 "mixture. Disable one."
             )
 
-    if (
-        config.loss_type == "composite"
-        and config.composite_loss.res_sobolev_weight > 0
-        and config.expectation_type not in QUADRATURE_EXPECTATION_TYPES
-    ):
-        raise ValueError(
-            "composite_loss.res_sobolev_weight > 0 requires quadrature "
-            "expectations in v1 (the residual-Sobolev term rebuilds the "
-            "per-state expected residual from quadrature nodes). Set "
-            "expectation_type: gauss_hermite or monomial."
-        )
-
     if config.episode_length == 1 and not config.initialize_each_episode:
         raise ValueError(
             "episode_length=1 requires initialize_each_episode=True. "
@@ -278,19 +265,6 @@ def _resolve_model_for_training(config) -> Tuple[ModelSpec, int]:
             raise ValueError(
                 f"coverage.stress_ranges/repair_ranges names {sorted(unknown)} are "
                 f"not in model.state_names {model.state_names!r} (model={model.name})."
-            )
-
-    if config.loss_type == "composite" and config.composite_loss.res_sobolev_weight > 0:
-        if model.combine_fn is not None:
-            raise ValueError(
-                "composite_loss.res_sobolev_weight > 0 is v1-single-stage: "
-                f"model '{model.name}' declares inside_fn/combine_fn (two-stage "
-                "E[fb] vs fb(E) path), which the residual-Sobolev term bypasses."
-            )
-        if getattr(model, "transition_matrix", None) is not None:
-            raise ValueError(
-                "composite_loss.res_sobolev_weight > 0 does not support "
-                "discrete-chain shock models in v1 (Gaussian quadrature only)."
             )
 
     model = calibrate_model(model, config)

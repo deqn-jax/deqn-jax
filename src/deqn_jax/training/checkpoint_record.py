@@ -99,10 +99,45 @@ _REMOVED_DISASTER_REPARAM_FLAGS = (
 )
 
 
+_REMOVED_LOSS_FIELDS = (
+    "jac_anchor_weight",
+    "drift_weight",
+    "drift_horizon",
+    "drift_eps",
+    "drift_n_probes",
+    "drift_target",
+    "res_sobolev_weight",
+    "res_sobolev_n_states",
+    "res_sobolev_n_dirs",
+)
+
+
+def _drop_removed_loss_terms(cfg):
+    """Every saved config lists these fields; the policy does not depend on them."""
+    comp = cfg.get("composite_loss")
+    if not isinstance(comp, dict) or not comp.keys() & set(_REMOVED_LOSS_FIELDS):
+        return cfg
+    used = [w for w in _REMOVED_LOSS_FIELDS if w.endswith("_weight") and comp.get(w)]
+    if used and cfg.get("loss_type") == "composite":
+        warnings.warn(
+            f"Saved run trained with removed loss terms {used}. Its policy loads "
+            "unchanged; resumed training would continue without them.",
+            UserWarning,
+            stacklevel=3,
+        )
+    kept = {k: v for k, v in comp.items() if k not in _REMOVED_LOSS_FIELDS}
+    return {**cfg, "composite_loss": kept}
+
+
 def migrate_saved_config(cfg):
-    """Migrate saved-run config dicts only (not fresh configs): move ``options.bk_pin``, drop False ``reparam_*``, raise on True."""
+    """Migrate saved-run config dicts only (not fresh configs).
+
+    Drops removed loss fields, moves ``options.bk_pin``, drops False ``reparam_*``
+    and raises on True.
+    """
     if not isinstance(cfg, dict):
         return cfg
+    cfg = _drop_removed_loss_terms(cfg)
     net = cfg.get("network")
     if not isinstance(net, dict):
         return cfg

@@ -6,12 +6,14 @@ import numpy as np
 import pytest
 
 from deqn_jax.config import TrainConfig
+from deqn_jax.config.loss import CompositeLossConfig
 from deqn_jax.training.composite_loss import (
     _return_loss,
     make_composite_loss,
     prepare_composite_data,
 )
 from deqn_jax.training.episode import RolloutBound
+from deqn_jax.training.loss import compute_loss
 from deqn_jax.training.validate import _check_resume_config
 from deqn_jax.types import ModelSpec
 
@@ -75,7 +77,7 @@ def test_composite_wiring(brock_mirman):
     states = jnp.tile(data.ss_state[None, :], (4, 1))
     key = jax.random.PRNGKey(1)
     off = make_composite_loss(model, data)
-    on = make_composite_loss(model, data, return_weight=2.0)
+    on = make_composite_loss(model, data, CompositeLossConfig(return_weight=2.0))
 
     total_off, eq_off = off(model, stable, states, key, mc_samples=2)
     total_on, eq_on = on(model, stable, states, key, mc_samples=2)
@@ -94,13 +96,25 @@ def test_composite_wiring(brock_mirman):
     )
 
 
+def test_zero_weights_leave_terms_out(brock_mirman):
+    model, data, stable = brock_mirman
+    states = jnp.tile(data.ss_state[None, :], (4, 1))
+    key = jax.random.PRNGKey(1)
+    off = CompositeLossConfig(anchor_weight=0.0, jac_weight=0.0)
+    total, logged = make_composite_loss(model, data, off)(model, stable, states, key)
+    base, base_logged = compute_loss(model, stable, states, key)
+    assert float(total) == float(base)
+    assert logged.keys() == base_logged.keys()
+
+
 def test_sparse_evaluation_is_all_or_nothing_at_the_stated_rate(brock_mirman):
     model, data, _ = brock_mirman
     states = jnp.tile(data.ss_state[None, :], (4, 1))
     away = lambda s: jnp.broadcast_to(1.5 * data.ss_policy, (*s.shape[:-1], 1))
-    every = make_composite_loss(model, data, return_weight=1.0, return_horizon=20)
+    cfg = CompositeLossConfig(return_weight=1.0, return_horizon=20)
+    every = make_composite_loss(model, data, cfg)
     sparse = make_composite_loss(
-        model, data, return_weight=1.0, return_horizon=20, return_every=5
+        model, data, cfg.model_copy(update={"return_every": 5})
     )
     keys = jax.random.split(jax.random.PRNGKey(0), 400)
     value = lambda fn: jax.jit(

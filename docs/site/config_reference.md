@@ -137,24 +137,15 @@ Composite-loss weights (only active when ``loss_type: composite``); nested under
 |---|---|---|---|
 | `anchor_weight` | `float` | `0.1` | Weight on the anchor loss (mean squared difference π_net(x) - π_lin(x) over the anchor points sampled near SS and the policies). |
 | `jac_weight` | `float` | `0.01` | Weight on the Jacobian-match loss (mean squared entry of J_net(SS) - P at the steady state). |
-| `jac_anchor_weight` | `float` | `0.0` | Weight on the per-anchor Jacobian match (mean squared entry of J_net(x_i) - P, averaged over anchors). 0 = off. ~d× more expensive than `jac_weight`. |
 | `barrier_weight` | `float` | `0.01` | Weight on economic feasibility barriers (net worth, leverage, consumption positivity). Read by the model's `composite_aux_fn`; only the disaster model defines one. |
 | `newton_weight` | `float` | `0.01` | Weight on Newton-step auxiliary losses (condition number, residual) for kink-approximation stabilization. Read by the model's `composite_aux_fn`; only the disaster model defines one. |
 | `n_anchor_points` | `int` | `64` | Number of anchor points sampled near SS at setup time (deterministic). |
 | `anchor_gate` | `bool` | `False` | Kink-aware anchor: down-weight anchor points where the model declares its linearization invalid (requires the model to define `anchor_gate_fn`, e.g. disaster's interest-rate floor). Off = legacy unweighted anchor, bit-identical. |
-| `drift_weight` | `float` | `0.0` | Certificate-in-the-loop stability loss: penalize average per-period log growth of the deterministic closed loop from small SS perturbations (≈ log rho(SS)). 0 = off, bit-identical. Does not decay with curriculum. |
-| `drift_horizon` | `int` | `20` | Closed-loop rollout length T for the drift loss (gradient flows through all T steps). |
-| `drift_eps` | `float` | `0.001` | Scale of the ergodic-shaped SS perturbations used as drift probes. |
-| `drift_n_probes` | `int` | `4` | Number of fixed probe directions (drawn once at build time, a priori). |
-| `drift_target` | `float` | `0.99` | Per-period growth-factor target; penalize log growth minus log(drift_target) with a smooth hinge. 0.99 targets mild contraction. |
 | `return_weight` | `float` | `0.0` | Weight on the return condition: without shocks, a path from distance d must end within max(0.5, d/2) of the steady state after `return_horizon` steps (RMS ergodic standard deviations). Squared log excess, exactly zero for paths that return. 0 = off, bit-identical. |
 | `return_horizon` | `int` | `200` | Steps a path has to return (gradient flows through all of them). |
 | `return_n_probes` | `int` | `32` | Starting states of the return condition, redrawn every gradient step. |
 | `return_sigma` | `tuple[float, float]` | `(0.5, 3.0)` | Range of starting distances for the return condition, in RMS ergodic standard deviations. |
 | `return_every` | `int` | `1` | Evaluate the return condition on a random one in this many gradient steps (cost control; the logged `aux_return` averages in the skipped zeros). |
-| `res_sobolev_weight` | `float` | `0.0` | Residual-Sobolev loss: penalize directional derivatives of the per-state EXPECTED residual toward zero (the true policy zeroes E[r] on a neighborhood; impostors keep values small with finite gradients). Adds selection information the value loss cannot see. 0 = off, bit-identical. Quadrature expectations + single-stage models only. |
-| `res_sobolev_n_states` | `int` | `16` | Batch subsample size for the residual-Sobolev term (cost control). |
-| `res_sobolev_n_dirs` | `int` | `2` | Number of fixed ergodic-shaped unit directions for the JVPs (drawn once at build time). |
 | `anchor_sigma` | `float` | `1.0` | Scale of the Gaussian spread around SS for anchor-point sampling. |
 | `leverage_mult` | `float` | `5.0` | Leverage barrier fires when `L > leverage_mult * L_ss`. Higher = more permissive. Read by the disaster model's `composite_aux_fn`. |
 | `aux_decay_floor` | `float` | `0.2` | Minimum retained weight of anchor+jac auxiliaries as curriculum progresses. Set to 1.0 to keep aux terms fully active throughout. |

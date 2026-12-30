@@ -62,6 +62,7 @@ def _train_state(params, opt_state, batch_size=4):
 
 
 def test_composite_loss_barrier_weight_affects_total_loss():
+    from deqn_jax.config.loss import CompositeLossConfig
     from deqn_jax.training.composite_loss import CompositeData, make_composite_loss
 
     def definitions(state, policy, constants):
@@ -123,21 +124,18 @@ def test_composite_loss_barrier_weight_affects_total_loss():
     common = dict(
         anchor_weight=0.0,
         jac_weight=0.0,
-        jac_anchor_weight=0.0,
         newton_weight=0.0,
         leverage_mult=2.0,
     )
     loss_no_barrier = make_composite_loss(
         model,
         data,
-        barrier_weight=0.0,
-        **common,
+        CompositeLossConfig(barrier_weight=0.0, **common),
     )
     loss_with_barrier = make_composite_loss(
         model,
         data,
-        barrier_weight=3.0,
-        **common,
+        CompositeLossConfig(barrier_weight=3.0, **common),
     )
 
     total0, eq0 = loss_no_barrier(
@@ -151,7 +149,8 @@ def test_composite_loss_barrier_weight_affects_total_loss():
     assert float(barrier_sum) > 0.0
     assert float(total0) == pytest.approx(0.0)
     assert float(total3 - total0) == pytest.approx(3.0 * float(barrier_sum), rel=1e-6)
-    assert set(k for k in eq0 if k.startswith("aux_barrier_")) == {
+    assert not any(k.startswith("aux_") for k in eq0)
+    assert set(k for k in eq3 if k.startswith("aux_barrier_")) == {
         "aux_barrier_n",
         "aux_barrier_L",
         "aux_barrier_c",

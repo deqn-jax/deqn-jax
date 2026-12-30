@@ -13,15 +13,14 @@ degenerate self-referential fixed points.
 | `aux_jac`           | $\lVert \partial \pi_{\text{net}}/\partial s\,(s^*) - P\rVert^2$ |
 | `aux_barrier_*`     | Model-supplied feasibility penalties (disaster: net worth, leverage, consumption) |
 | `aux_newton_*`      | Model-supplied Newton conditioning/residual penalties on the current batch |
-| `aux_jac_anchor`    | Policy-Jacobian match at anchor points (optional) |
-| `aux_drift`         | Closed-loop growth from steady-state perturbations (optional) |
-| `aux_res_sobolev`   | Directional derivatives of the expected residual, including disaster risk (optional) |
+| `aux_return`        | Zero-shock paths that do not come back towards the steady state (optional) |
+
+A term with weight zero is left out: it is neither computed nor logged.
 
 The `aux_` prefix is a logging convention. Adaptive reweighting and
 per-equation surgery select explicit `model.equation_names`, not a prefix.
 PCGrad with composite loss adds the auxiliary gradient unprojected; MAO
-rejects composite loss. The residual-Sobolev term currently requires
-quadrature and a single-stage model without a discrete chain.
+rejects composite loss.
 
 ## Why anchor
 
@@ -50,7 +49,8 @@ composite_loss:
 
 ## Source
 
-`src/deqn_jax/training/composite_loss.py`. Pre-computed linearization
+`src/deqn_jax/training/composite_loss.py`: one builder per term, listed in
+`_build_terms`. Pre-computed linearization
 data flows in via `prepare_composite_data(model, P, Q)` once before
 training, then is reused inside the JIT-compiled minibatch gradient step. The rollout
 has its own JIT boundary; the cycle is composed in Python.

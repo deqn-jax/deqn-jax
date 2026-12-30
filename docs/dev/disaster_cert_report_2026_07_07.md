@@ -116,6 +116,9 @@ and leave, the objective is indicted, not the starting point.
 > moved ρ(SS) to 1.14 before episode 1. The μP/init elimination is retracted; the walk was
 > *back toward* the linearization, not out of it.
 
+> The drift and residual-Sobolev terms and their four `disaster_gated_*` configs were
+> removed from the code; commit `49ac92b` is the last to carry them.
+
 **Residual-Sobolev, weight 1 (the first "change what the loss sees" arm):** implemented as
 `aux_res_sobolev` — directional derivatives of the per-state *expected* residual via JVPs
 along fixed ergodic directions; the true policy zeroes E[r] on a neighborhood, impostors keep

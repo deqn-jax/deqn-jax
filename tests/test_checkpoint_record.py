@@ -1,6 +1,7 @@
 """A snapshot must reconstruct the policy/model it actually recorded."""
 
 import json
+import warnings
 from pathlib import Path
 
 import equinox as eqx
@@ -309,6 +310,32 @@ def test_legacy_saved_options_bk_pin_migrates_on_checkpoint_load(tmp_path):
         )
     with pytest.raises(ValueError, match="reparam_q_as_m"):
         migrate_saved_config({"network": {"options": {"reparam_q_as_m": True}}})
+
+
+@pytest.mark.parametrize("weight", [0.0, 1.0])
+def test_checkpoint_from_before_the_loss_terms_were_removed_loads(tmp_path, weight):
+    """Every older record lists the removed fields, whether or not a run used them."""
+    path, state, _ = snapshot(tmp_path)
+    rec = json.loads(record_path(path).read_text())
+    rec["config"]["loss_type"] = "composite"
+    rec["config"]["composite_loss"] |= {
+        "jac_anchor_weight": 0.0,
+        "drift_weight": weight,
+        "drift_horizon": 20,
+        "drift_eps": 1e-3,
+        "drift_n_probes": 4,
+        "drift_target": 0.99,
+        "res_sobolev_weight": 0.0,
+        "res_sobolev_n_states": 16,
+        "res_sobolev_n_dirs": 2,
+    }
+    record_path(path).write_text(json.dumps(rec))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        net, _ = load_policy_from_checkpoint(str(path))
+    np.testing.assert_array_equal(net(jnp.ones(2)), state.params(jnp.ones(2)))
+    said = [w for w in caught if "removed loss terms" in str(w.message)]
+    assert len(said) == (1 if weight else 0)
 
 
 def test_old_lr_annealing_checkpoint_refused_on_resume_but_policy_loads(tmp_path):
