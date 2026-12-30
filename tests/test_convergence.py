@@ -22,18 +22,16 @@ def _production_fp32():
     JAX-SILENT-06), forcing an fp32 re-solve. Pinning fp32 makes these tests
     reflect production behaviour and be robust to cross-module contamination.
     """
-    from deqn_jax.models.disaster.steady_state import _risky_ss_cache, _ss_cache
+    from deqn_jax.models.disaster.steady_state import _ss_cache
 
     prev = jax.config.read("jax_enable_x64")
     jax.config.update("jax_enable_x64", False)
     _ss_cache.clear()
-    _risky_ss_cache.clear()
     try:
         yield
     finally:
         jax.config.update("jax_enable_x64", prev)
         _ss_cache.clear()
-        _risky_ss_cache.clear()
 
 
 class TestBrockMirmanConvergence:

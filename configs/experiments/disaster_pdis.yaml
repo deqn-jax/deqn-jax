@@ -6,9 +6,9 @@
 # Differences from disaster.yaml:
 #   - constants.p_disaster = 0.02 enables the discrete mixture branch in
 #     compute_residuals: E[x'] = (1-p)·E[x'|no disaster] + p·E[x'|disaster].
-#   - Trainer detects p_disaster > 0 and anchors composite-loss /
-#     Blanchard-Kahn linearization to the RISKY steady state (Gourio-style
-#     locally-flat solver in disaster.steady_state.risky_steady_state).
+#   - Model setup detects p_disaster > 0 and anchors the network and the
+#     composite loss at the risky steady state, solved together with the
+#     slope of the linear policy (models/disaster/risky_anchor.py).
 #
 # theta_disaster = 0.05 inherited from variables.py CONSTANTS — capital
 # destruction magnitude (1 - exp(-0.05) ≈ 4.9% of K destroyed in disaster).

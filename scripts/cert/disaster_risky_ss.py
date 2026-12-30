@@ -194,19 +194,18 @@ def main() -> None:
     x_rss, r_rss, it_rss, ok_rss = newton(F_risk, x0)
     print(f"[risky SS] converged={ok_rss} iters={it_rss} residual={r_rss:.2e}\n")
 
-    # --- compare with the model's own flat-next-policy heuristic anchor -----
+    # --- compare with the training anchor, whose slope is solved jointly -----
     if float(model.constants.get("p_disaster", 0.0)) > 0.0:
-        from deqn_jax.models.disaster.steady_state import risky_steady_state
+        from deqn_jax.models.disaster.risky_anchor import risky_anchor
 
-        h_s, _h_p = risky_steady_state(model.constants)
-        h_s = jnp.asarray(h_s)
+        h_s = risky_anchor(model.constants)[0]
         d_heur = np.asarray((h_s - ss_state) / (jnp.abs(ss_state) + 1e-12))
         d_gap = np.asarray((h_s - x_rss[:n_s]) / (jnp.abs(ss_state) + 1e-12))
         print(
-            f"[heuristic anchor] model's flat-next-policy risky SS: "
+            f"[training anchor] point and slope solved jointly: "
             f"max-rel shift vs s* = {np.abs(d_heur).max():.4%}; "
             f"max-rel gap vs CRW risky SS = {np.abs(d_gap).max():.4%} "
-            f"(the flat-vs-linear future-rules wedge)"
+            f"(Blanchard-Kahn vs joint slope)"
         )
 
     # Component decomposition, all scaled by |s*| (resp. |p*|):

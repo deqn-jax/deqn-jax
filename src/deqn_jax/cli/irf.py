@@ -49,8 +49,8 @@ def add_parser(subparsers):
         action="store_true",
         help="Generalized IRF: subtract a no-shock baseline trajectory "
         "(same initial state, zero shocks) from the shocked path. "
-        "Required for nonlinear models where the initial state is not "
-        "a fixed point of step(·, 0, d=0) — e.g. disaster with risky SS.",
+        "Required when the initial state is not a rest point of the "
+        "trained policy without shocks.",
     )
     irf_parser.set_defaults(func=run)
 

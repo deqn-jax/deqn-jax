@@ -60,8 +60,8 @@ references are to `src/deqn_jax/`.
                 │
   ┌─────────────▼─────────────────────┐
   │ model wants risky steady state?   │
-  │   yes → swap steady_state_fn for  │
-  │         model.risky_steady_state  │
+  │   yes → set steady_state_fn and   │
+  │         anchor_slope_fn together  │
   │   (e.g. disaster + p_disaster>0)  │
   └─────────────┬─────────────────────┘
                 │

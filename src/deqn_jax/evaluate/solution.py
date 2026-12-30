@@ -150,7 +150,7 @@ def check_solution(
             )
             gates.append(
                 Gate(
-                    "Policy at the deterministic steady state",
+                    "Policy at the steady state",
                     None,
                     _pct(gap),
                     "Gap between the network at the steady state and the steady-state policy; "

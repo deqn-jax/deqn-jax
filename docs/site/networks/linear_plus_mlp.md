@@ -200,7 +200,7 @@ correction). Everything else — optimizer, loss, expectation — is the standar
 
 ??? abstract "Source"
     - `src/deqn_jax/networks/linear_plus_mlp.py` — the `LinearPlusMLP` module and `create_linear_plus_mlp` factory (model-agnostic).
-    - `src/deqn_jax/training/linearize.py` — `linearize_model(model)` returns `(P, Q)` via QZ (`scipy.linalg.ordqz`) for any model with a `steady_state_fn`.
+    - `src/deqn_jax/training/linearize.py` — `linearize_model(model)` returns `(P, Q)` via QZ (`scipy.linalg.ordqz`) for any model with a `steady_state_fn`; a model with an `anchor_slope_fn` (disaster at `p_disaster > 0`) supplies `P` itself.
     - `src/deqn_jax/networks/factory.py` — `network.type` dispatch.
     - `tests/test_linear_plus_mlp.py` — tests.
 

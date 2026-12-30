@@ -35,10 +35,14 @@ $$
 In disaster, capital is destroyed by factor $\exp(-\theta_{\text{disaster}})$.
 
 When `p_disaster > 0` and `use_risky_steady_state` is true (the default),
-the model setup swaps to the
-**risky steady state** (`risky_steady_state`) for composite-loss anchor
-and Blanchard-Kahn linearization. This uses a Gourio-style
-locally-flat policy approximation.
+the model setup anchors the network and the composite loss at the
+**risky steady state** (`risky_anchor`): the point where the economy rests
+when agents price Gaussian shocks and disasters but none is realized. The
+point and the slope of the linear policy there are solved together, with
+next period's policy linear in both the disaster and the no-disaster branch.
+The run stops with an error if no such point can be reached for the calibration.
+At `p_disaster: 0` the anchor stays the deterministic steady state, which
+prices no risk at all.
 
 Example config: [`configs/experiments/disaster_pdis.yaml`](https://github.com/deqn-jax/deqn-jax/blob/master/configs/experiments/disaster_pdis.yaml).
 
