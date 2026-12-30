@@ -992,7 +992,7 @@ beyond 4 standard deviations scored separately and weighted by their share of ti
 pinned at the risky anchor solved together with the policy slope. Seeds `0–7`, 3000 episodes, final
 checkpoints, `fp64`. The rule was fixed before the runs: 32 paths of 10,000 quarters with disasters realized;
 a run fails if a path ends beyond 4 standard deviations of the stationary mean or its own-path error is not
-below that of first order at the same calibration. First order itself never goes beyond 3.3.
+below that of first order at the same calibration. First order itself never goes beyond 3.5.
 
 | seed | own-path error, first order's = 1 | stress grid, max per-equation `(E[r])²` | paths ever beyond 4 std | largest distance | paths restarted in training |
 |---|---|---|---|---|---|
@@ -1026,7 +1026,7 @@ Those are the original single-key numbers. On five fresh keys, own-path error wi
   more accurate than first order.
 - **Where it breaks:** seeds `1`, `4`, `6` and `7` each made excursions to about 21 standard deviations. They
   are short (at most 0.18% of the time) and end by themselves, but the equations fail badly on them. First
-  order never goes beyond 3.3. The return condition does not test this: its paths start at most 3 standard
+  order never goes beyond 3.5. The return condition does not test this: its paths start at most 3 standard
   deviations out and run without shocks or disasters.
 - **The same check at `p_disaster = 0`** leaves the result above standing: every seed beats first order on
   every key (0.14 to 0.43), and only seed `7` makes excursions (3 of 160 paths, up to 24.7).
