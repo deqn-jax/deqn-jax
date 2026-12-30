@@ -461,6 +461,8 @@ that training found anything.
 
 **Update 2026-12-27: requiring return repairs it.** The same resume with a penalty on paths that do not come back without shocks (`composite_loss.return_weight`) passes in 4 of 4 runs: no path of 32 leaves in 10,000 quarters, and the error is that of sound seeds. Trained with the term from the first episode, seeds `0–7` all hold, where the bound alone lost seed `5` and no safeguard lost seeds `1`, `4`, `5` and `7`. Seed `7` passes with one excursion that came back. All at `p_disaster = 0`.
 
+**Update 2026-12-29: it holds with disasters on.** At the author's calibration (`p = 1%`, `theta = 15%`) seeds `0–7` all pass the same rule with disasters realized, with 0.10 to 0.16 of first order's error; one path of seed `4` went far out and came back. At the rest point itself the networks are less accurate than the linear rule they are pinned to.
+
 Diagnosed why the corrected disaster arm stayed pinned to `π_BK`: `input_scale = max(|ss|, 0.01)` distorted normalized `1σ` inputs by `67.8×` (`mu_z` `0.0072` vs `m_p` `0.49`), multiplicative `±5%` `ss_reset` threw `mu_z`/`eps` `6–7σ` (`87×` loss jump), `kf_names` froze the Calvo heads, and `anchor_weight = 1.0` (`aux_anchor = 3.42e-3` vs `base_loss = 4.57e-7` at the nonlinear solution) locked the optimum onto `π_BK`.
 
 Removing all five bottlenecks (`configs/disaster_unblocked_bkpin.yaml`: `bk_pin: true`, `anchor/jac_weight = 0`, `kf_names: []`, `network.input_scale_mode: ergodic_std`, `ss_reset_mode: ergodic_std`, 3000 episodes, `GH-243`, `fp64`, DGX GB10, seeds `0–2`):
