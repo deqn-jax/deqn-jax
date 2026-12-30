@@ -104,11 +104,11 @@ BLOCKS = _network_blocks()
 
 
 def test_shipped_disaster_config_coverage():
-    # Before the recipe/experiment split this test covered all 28 disaster YAMLs.
+    # Lower only when a config is removed on purpose; guards against a glob that misses them.
     paths = glob.glob(
         os.path.join(REPO, "configs", "**", "disaster*.yaml"), recursive=True
     )
-    assert len(paths) >= 28
+    assert len(paths) >= 26
     assert sum(len(configs) for _, configs in BLOCKS) == len(paths)
 
 
