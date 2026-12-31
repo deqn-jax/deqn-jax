@@ -28,7 +28,13 @@ def _verify_exact(folder):
 
     resolve_runtime(config_path=Path(folder) / "train.yaml")
 
-    from deqn_jax.evaluate.solution import check_solution, print_solution_check
+    import yaml
+
+    from deqn_jax.evaluate.solution import (
+        check_solution,
+        print_solution_check,
+        trains_on_draws,
+    )
     from deqn_jax.models.folder import (
         folder_model_name,
         load_exact_policy,
@@ -44,6 +50,9 @@ def _verify_exact(folder):
         model,
         exact,
         getattr(module, "SHOCK_NODES_PER_DIM", None),
+        trained_on_draws=trains_on_draws(
+            yaml.safe_load((Path(folder) / "train.yaml").read_text()) or {}
+        ),
     )
     print("Check of the exact solution (exact.py) against model.py:")
     print_solution_check(check)

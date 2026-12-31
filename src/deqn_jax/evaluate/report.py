@@ -15,7 +15,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 from deqn_jax.evaluate.irf import run_irf  # noqa: E402
-from deqn_jax.evaluate.solution import SolutionCheck, check_solution  # noqa: E402
+from deqn_jax.evaluate.solution import (  # noqa: E402
+    SolutionCheck,
+    check_solution,
+    trains_on_draws,
+)
 from deqn_jax.models.folder import (  # noqa: E402
     folder_model_name,
     load_exact_policy,
@@ -28,6 +32,7 @@ from deqn_jax.plots.solution import (  # noqa: E402
     plot_policies_on_path,
     plot_simulated_states,
 )
+from deqn_jax.training.checkpoint_record import read_checkpoint_config  # noqa: E402
 from deqn_jax.training.checkpointing import (  # noqa: E402
     best_checkpoint_path,
     load_policy_from_checkpoint,
@@ -57,8 +62,13 @@ def check_run(run: Path):
     ckpt = best if best.exists() else sorted(ckpts.glob("checkpoint_*.eqx"))[-1]
     # The loader's model carries the run's calibration (checkpoint sidecar or config.yaml).
     net, model = load_policy_from_checkpoint(str(ckpt))
+    config, _ = read_checkpoint_config(str(ckpt))
     check = check_solution(
-        net, model, load_exact_policy(run), getattr(module, "SHOCK_NODES_PER_DIM", None)
+        net,
+        model,
+        load_exact_policy(run),
+        getattr(module, "SHOCK_NODES_PER_DIM", None),
+        trained_on_draws=trains_on_draws(config),
     )
     (run / "check.json").write_text(json.dumps(check.summary(), indent=2))
     return check, net, model

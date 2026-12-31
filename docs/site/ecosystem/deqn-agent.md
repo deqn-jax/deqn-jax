@@ -47,13 +47,16 @@ The workflow has five practical stages:
 | **Validate** | confirm the economic description and check the model's equations and shapes; where an exact policy exists, check it before training | model-folder loading and `deqn-jax verify <model-folder> --exact` |
 | **Smoke** | a short training attempt to catch errors; the workspace instructions suggest 200 episodes, not an automatic two-episode gate | `deqn-jax train <model-folder> -n 200` |
 | **Train** | a run from the folder's training configuration | `deqn-jax train <model-folder>` |
-| **Verify** | fixed equation-error, finiteness, training-region and optional exact-policy gates | `deqn-jax verify <model-folder>` and `check_solution` |
+| **Verify** | fixed equation-error, finiteness, training-region, return-to-steady-state and optional exact-policy gates | `deqn-jax verify <model-folder>` and `check_solution` |
 | **Report** | an HTML report with figures and the check's verdict | `deqn_jax.evaluate.report` |
 
 !!! note "What a verdict means (and does not)"
     The verification gates are **threshold checks, not proofs**. They inherit
     deqn-jax's caveat: low residuals are necessary but not sufficient, and
-    nothing enforces global equilibrium selection. The current verdict is
+    nothing enforces global equilibrium selection. The return gate rejects a
+    policy whose economy does not come back after a small shift; it reads
+    "not checked" for models without a steady state or with discrete shocks.
+    The current verdict is
     `SOLVED` or `NOT SOLVED`, not the former pass/warn/fail panel.
 
 ## Two surfaces

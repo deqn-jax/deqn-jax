@@ -160,19 +160,35 @@ def _jac_loss(
     return jnp.mean((J_net - data.P) ** 2)
 
 
-def _return_loss(
+def draw_return_probes(
+    key: Array,
+    metric: RolloutBound,
+    cov_chol: Array,
+    n: int,
+    distances: Tuple[float, float],
+) -> Array:
+    """Ergodic-shaped states [n, states] at uniform distances from ``metric.center``."""
+    k_dir, k_dist = jax.random.split(key)
+    z = jax.random.normal(k_dir, (n, metric.center.shape[0]))
+    dev = z @ cov_chol.T
+    dist = jnp.sqrt(metric.mean_square(metric.center + dev))[:, None]
+    low, high = distances
+    target = jax.random.uniform(k_dist, (n, 1), minval=low, maxval=high)
+    return metric.center + dev * target / dist
+
+
+def return_excess(
     model: ModelSpec,
     policy_fn: Callable[[Array], Array],
     metric: RolloutBound,
     probes: Array,
     horizon: int,
 ) -> Array:
-    """Penalize zero-shock paths that do not come back within ``horizon`` steps.
+    """How far each zero-shock path [n] is from having returned after ``horizon`` steps.
 
     A path from distance d0 has returned if d_T <= max(0.5, d0 / 2), in RMS ergodic
-    standard deviations. The penalty is the squared log excess over that limit and is
-    exactly zero, with zero gradient, for paths that return. Small equation residuals
-    do not imply return, so this term selects among policies that satisfy them.
+    standard deviations. The value is the log excess over that limit: exactly zero,
+    with zero gradient, for a path that returned.
     """
     batched_policy = jax.vmap(policy_fn)
 
@@ -182,8 +198,22 @@ def _return_loss(
 
     sT, _ = jax.lax.scan(_step, probes, None, length=horizon)
     limit_sq = jnp.maximum(_RETURN_FLOOR**2, metric.mean_square(probes) / 4)
-    excess = 0.5 * jnp.log(jnp.maximum(metric.mean_square(sT) / limit_sq, 1.0))
-    return jnp.mean(excess**2)
+    return 0.5 * jnp.log(jnp.maximum(metric.mean_square(sT) / limit_sq, 1.0))
+
+
+def _return_loss(
+    model: ModelSpec,
+    policy_fn: Callable[[Array], Array],
+    metric: RolloutBound,
+    probes: Array,
+    horizon: int,
+) -> Array:
+    """Mean squared ``return_excess``.
+
+    Small equation residuals do not imply return, so this term selects among
+    policies that satisfy them.
+    """
+    return jnp.mean(return_excess(model, policy_fn, metric, probes, horizon) ** 2)
 
 
 class TermInputs(NamedTuple):
@@ -225,27 +255,21 @@ def _return_term(
 ) -> Term:
     from deqn_jax.training.linearize import ergodic_state_std
 
-    low, high = cfg.return_sigma
-    metric = RolloutBound(high, data.ss_state, ergodic_state_std(model))
-
-    def draw_probes(key: Array) -> Array:
-        """Fresh ergodic-shaped deviations at uniform distances in ``return_sigma``."""
-        k_dir, k_dist = jax.random.split(key)
-        n = data.ss_state.shape[0]
-        z = jax.random.normal(k_dir, (cfg.return_n_probes, n))
-        dev = z @ data.ergodic_cov_chol.T
-        dist = jnp.sqrt(metric.mean_square(data.ss_state + dev))[:, None]
-        target = jax.random.uniform(
-            k_dist, (cfg.return_n_probes, 1), minval=low, maxval=high
-        )
-        return data.ss_state + dev * target / dist
+    metric = RolloutBound(cfg.return_sigma[1], data.ss_state, ergodic_state_std(model))
 
     def term(x: TermInputs):
         key = jax.random.fold_in(x.key, _RETURN_KEY_TAG)
 
         def evaluate():
+            probes = draw_return_probes(
+                key,
+                metric,
+                data.ergodic_cov_chol,
+                cfg.return_n_probes,
+                cfg.return_sigma,
+            )
             return _return_loss(
-                x.model, x.policy_fn, metric, draw_probes(key), cfg.return_horizon
+                x.model, x.policy_fn, metric, probes, cfg.return_horizon
             )
 
         if cfg.return_every == 1:
